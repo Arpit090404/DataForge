@@ -32,27 +32,27 @@ colors:
   error-border: "#7f5353"
 typography:
   title:
-    fontFamily: 'Inter, "Segoe UI", Arial, sans-serif'
+    fontFamily: '"Inter Variable", Inter, "Segoe UI", Arial, sans-serif'
     fontSize: "30px"
     fontWeight: 650
   section:
-    fontFamily: 'Inter, "Segoe UI", Arial, sans-serif'
+    fontFamily: '"Inter Variable", Inter, "Segoe UI", Arial, sans-serif'
     fontSize: "20px"
     fontWeight: 650
   component:
-    fontFamily: 'Inter, "Segoe UI", Arial, sans-serif'
+    fontFamily: '"Inter Variable", Inter, "Segoe UI", Arial, sans-serif'
     fontSize: "13px"
     fontWeight: 550
   body:
-    fontFamily: 'Inter, "Segoe UI", Arial, sans-serif'
+    fontFamily: '"Inter Variable", Inter, "Segoe UI", Arial, sans-serif'
     fontSize: "12px"
     fontWeight: 400
   secondary:
-    fontFamily: 'Inter, "Segoe UI", Arial, sans-serif'
+    fontFamily: '"Inter Variable", Inter, "Segoe UI", Arial, sans-serif'
     fontSize: "11px"
     fontWeight: 400
   meta:
-    fontFamily: 'Inter, "Segoe UI", Arial, sans-serif'
+    fontFamily: '"Inter Variable", Inter, "Segoe UI", Arial, sans-serif'
     fontSize: "10px"
     fontWeight: 550
   code:
