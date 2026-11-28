@@ -1,7 +1,13 @@
 # DataForge progress
 
-**Updated:** 2026-11-27
+**Updated:** 2026-11-28
 **Current state:** The local CSV, typed DuckDB analytics, and explicit trusted-user Notebook SQL/Python slices are implemented. Notebook Code cells can access multiple registered datasets and published bounded results by name. The Notebook left Sources rail has one Session Results drop-up and compact search. Full Milestone 1 and autonomous code execution remain incomplete.
+
+## Inline Session Results refinement (2026-11-28)
+
+The Session Results control now expands a scrollable list inside the left rail, immediately above the control; expanding it takes space from the scrollable Sources list rather than opening a floating popover. Python DataFrames use a table glyph and SQL tables use a spreadsheet glyph, with type labels. Notebook source names, result names, and the control use existing muted text tokens. The shared popover component returned to its earlier API. Registry, release, copy, and Notebook execution behavior are unchanged.
+
+**Verification:** `node tests/notebook-session-results.cjs` passed inline structure, distinct glyph, muted-token, result status, and reference checks. `node tests/notebook-sql.cjs` passed SQL/Python output rendering checks. `npm.cmd run tauri:build` passed design/form checks, TypeScript, Vite, and native release compilation. `git diff --check` passed with Git line-ending warnings only. The local executable is 39,564,288 bytes with SHA-256 `D8F3E00223CC0AA6EB0F47B0CB04F4B66162243C800A545A5B86995B8D3109BE`. Native click-through and visual alignment were not exercised in this pass.
 
 ## Notebook sidebar consolidation (2026-11-27)
 
