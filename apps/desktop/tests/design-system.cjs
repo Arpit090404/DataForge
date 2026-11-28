@@ -4,10 +4,19 @@ const path = require('node:path');
 
 const root = path.resolve(__dirname, '../src');
 const css = fs.readFileSync(path.join(root, 'styles.css'), 'utf8');
+const entry = fs.readFileSync(path.join(root, 'main.tsx'), 'utf8');
 const tailwind = fs.readFileSync(path.join(root, 'tailwind.css'), 'utf8');
 const button = fs.readFileSync(path.join(root, 'components/ui/button.tsx'), 'utf8');
 const tokens = css.slice(0, css.indexOf('}') + 1);
 const rules = css.slice(tokens.length);
+assert.match(entry, /import '@fontsource-variable\/inter'/, 'Inter Variable must be bundled for offline desktop use');
+assert.match(tokens, /--font-family-ui:"Inter Variable",Inter,"Segoe UI",Arial,sans-serif/, 'UI font stack must use the bundled Inter Variable font');
+for (const selector of ['.sidebar-search-trigger', '.left-sidebar .source-name', '.session-results-trigger', '.session-result-name']) {
+  assert.match(rules, new RegExp(`${selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\{[^}]*font-size:var\\(--font-size-component\\)`), `${selector} must use the sidebar primary text role`);
+}
+for (const selector of ['.left-sidebar .source-meta', '.session-result-meta,.session-result-types']) {
+  assert.match(rules, new RegExp(`${selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\{[^}]*font-size:var\\(--font-size-secondary\\)`), `${selector} must use the sidebar supporting text role`);
+}
 for (const token of ['app-bg', 'sidebar', 'surface', 'surface-secondary', 'surface-elevated', 'hover', 'selected', 'text', 'text-secondary', 'text-muted', 'border', 'input-border', 'focus-ring', 'action', 'destructive', 'success', 'warning', 'error']) {
   assert.match(tokens, new RegExp(`--color-${token}:`), `Missing semantic color ${token}`);
 }

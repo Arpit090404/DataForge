@@ -3,6 +3,12 @@
 **Updated:** 2026-11-28
 **Current state:** The local CSV, typed DuckDB analytics, and explicit trusted-user Notebook SQL/Python slices are implemented. Notebook Code cells can access multiple registered datasets and published bounded results by name. The Notebook left Sources rail has one Session Results drop-up and compact search. Full Milestone 1 and autonomous code execution remain incomplete.
 
+## T3 Code inspired sidebar typography (2026-11-28)
+
+Inspected T3 Code's UI font stack, bundled Inter Variable import, and sidebar text hierarchy. DataForge now bundles Inter Variable for offline desktop use and uses it as the first UI font. The existing left rail keeps its dimensions, structure, glyphs, and color palette; source/result names and Search/Session Results controls use the 13 px component role at medium weight, while supporting metadata uses the 11 px secondary role and subtle text token. The Inter font license ships with the frontend assets. No Notebook data or execution behavior changed.
+
+**Verification:** `npm.cmd run tauri:build` passed design/form checks, TypeScript, Vite, and native release compilation; Vite generated local WOFF2 assets and included the font license. Focused `node tests/notebook-session-results.cjs` and `node tests/notebook-sql.cjs` passed. `git diff --check` passed with line-ending warnings only. The refreshed local executable is 39,785,984 bytes with SHA-256 `BA2C41A512FA256DDEB8AC07ACF7B36C7D463A815F226BB7638E311BF45A2D70`. Native visual comparison has not been exercised.
+
 ## Inline Session Results refinement (2026-11-28)
 
 The Session Results control now expands a scrollable list inside the left rail, immediately above the control; expanding it takes space from the scrollable Sources list rather than opening a floating popover. Python DataFrames use a table glyph and SQL tables use a spreadsheet glyph, with type labels. Notebook source names, result names, and the control use existing muted text tokens. The shared popover component returned to its earlier API. Registry, release, copy, and Notebook execution behavior are unchanged.

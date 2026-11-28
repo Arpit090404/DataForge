@@ -48,7 +48,7 @@ Status includes text or an icon as well as color. Small text tokens maintain at 
 
 ## Typography, spacing, and shape
 
-`--font-family-ui` is Inter, Segoe UI, Arial, sans-serif; `--font-family-code` is Cascadia Code, Consolas, monospace. Use font roles, not one-off sizes. Normal text is weight 400, controls and labels 500–600, headings 600–650.
+`--font-family-ui` starts with the locally bundled Inter Variable font, then Inter, Segoe UI, Arial, and sans-serif fallbacks; `--font-family-code` is Cascadia Code, Consolas, monospace. Use font roles, not one-off sizes. Normal text is weight 400, controls and labels 500–600, headings 600–650. In the left rail, source and result names and the Search and Session Results controls use the 13 px component role at medium weight; supporting source and result metadata uses the 11 px secondary role. Use the existing secondary, muted, and subtle text colors for this hierarchy. Keep the existing rail dimensions and interaction patterns.
 
 | Role | Token | Size |
 | --- | --- | --- |
