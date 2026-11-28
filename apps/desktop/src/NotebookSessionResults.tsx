@@ -1,10 +1,9 @@
 import { useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { ChevronUp, Table2 } from 'lucide-react';
+import { ChevronDown, ChevronUp, FileSpreadsheet, Table2 } from 'lucide-react';
 import { Badge } from './components/ui/badge';
 import { Button } from './components/ui/button';
 import { ConfirmationDialog } from './components/ui/dialog';
-import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from './components/ui/popover';
 import { pythonReference, resultAccessName, sqlReference } from './notebookDataRefs';
 
 type Column = { name: string; data_type: string };
@@ -31,9 +30,10 @@ export function SessionResultItem({ item, selected, onSelect, onCopy, onRelease 
   onCopy: (language: 'SQL' | 'Python') => void; onRelease: () => void;
 }) {
   return <div className="session-result-item">
+    <span className="session-result-glyph" title={item.operation_type === 'python' ? 'Python DataFrame' : 'SQL table'}>{item.operation_type === 'python' ? <Table2 size={16} aria-hidden="true"/> : <FileSpreadsheet size={16} aria-hidden="true"/>}</span>
     <button className="session-result-select" aria-pressed={selected} onClick={onSelect}>
       <span className="session-result-name">{item.name ?? `result_${item.id.replaceAll('-', '')}`}</span>
-      <span className="session-result-meta">{item.row_count === null ? 'Rows unavailable' : `${item.row_count.toLocaleString()} complete rows`} · {item.columns.length ? `${item.columns.length} columns` : 'Schema unavailable'}</span>
+      <span className="session-result-meta">{item.operation_type === 'python' ? 'DataFrame' : 'SQL table'} · {item.row_count === null ? 'Rows unavailable' : `${item.row_count.toLocaleString()} complete rows`} · {item.columns.length ? `${item.columns.length} columns` : 'Schema unavailable'}</span>
     </button>
     <Badge status={!item.available ? 'missing' : item.stale ? 'changed' : 'ready'}>{!item.available ? 'Unavailable' : item.stale ? 'Stale' : 'Complete'}</Badge>
     {!!item.columns.length && <div className="session-result-types">{item.columns.map(column => `${column.name}: ${column.data_type}`).join(' · ')}</div>}
@@ -51,6 +51,7 @@ export default function NotebookSessionResults({ projectId, datasets, revision, 
 }) {
   const [results, setResults] = useState<SessionResult[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [expanded, setExpanded] = useState(false);
   const [releaseTarget, setReleaseTarget] = useState<SessionResult | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -81,19 +82,16 @@ export default function NotebookSessionResults({ projectId, datasets, revision, 
   }
 
   const visible = results.filter(item => matchesResult(search.trim(), item));
-  return <div className="session-results-rail">
-    <Popover>
-      <PopoverTrigger render={<Button variant="ghost" size="small" className="session-results-trigger" aria-label={`Session Results, ${visible.length}`} />}>
-        <Table2 aria-hidden="true"/><span>Session Results</span><span className="session-results-count">{visible.length}</span><ChevronUp aria-hidden="true"/>
-      </PopoverTrigger>
-      <PopoverContent side="top" align="start" className="session-results-popup">
-        <PopoverTitle className="session-results-title">Session Results</PopoverTitle>
+  return <section className="session-results-rail" aria-label="Session Results">
+      {expanded && <div className="session-results-list" id="session-results-list" role="region" aria-label="Named results">
         {error && <p className="inline-error" role="alert">{error}</p>}{notice && <p className="session-results-notice" role="status">{notice}</p>}
         {loading ? <p className="session-results-empty" role="status">Loading results…</p> : visible.length ? visible.map(item =>
           <SessionResultItem key={item.id} item={item} selected={selectedId === item.id} onSelect={() => setSelectedId(item.id)} onCopy={language => void copy(item, language)} onRelease={() => setReleaseTarget(item)}/>)
           : <p className="session-results-empty">{search ? 'No matching results.' : 'No named results yet.'}</p>}
-      </PopoverContent>
-    </Popover>
+      </div>}
+      <Button variant="ghost" size="small" className="session-results-trigger" aria-expanded={expanded} aria-controls={expanded ? 'session-results-list' : undefined} onClick={() => setExpanded(open => !open)}>
+        <Table2 aria-hidden="true"/><span>Session Results</span><span className="session-results-count">{visible.length}</span>{expanded ? <ChevronDown aria-hidden="true"/> : <ChevronUp aria-hidden="true"/>}
+      </Button>
     <ConfirmationDialog open={releaseTarget !== null} title="Release named result?" description={`Release ${releaseTarget?.name ?? releaseTarget?.id ?? ''}? Its name and stable handle will stop resolving. Saved execution output remains until cleared; unused storage can then be cleaned up.`} confirmLabel="Release" destructive onCancel={() => setReleaseTarget(null)} onConfirm={() => void release()}/>
-  </div>;
+  </section>;
 }
