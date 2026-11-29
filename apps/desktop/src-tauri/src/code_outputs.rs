@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::collections::HashSet;
 
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -180,6 +180,18 @@ pub(super) fn load(project: &Path, notebook: &str) -> Result<Vec<SavedOutput>> {
 pub(super) fn sql_for_python(project: &Path, execution_id: &str) -> Result<PythonTable> {
     let conn=db(project)?;
     let unavailable=||error("sql_output_unavailable","Choose a successful SQL execution with saved output in this project.");
+    let named:Option<(String,String,String,String)>=conn.query_row(
+        "SELECT n.id,e.source_fingerprint,e.representation_id,e.duckdb_version FROM named_results n
+         JOIN executions e ON e.id=n.execution_id WHERE n.execution_id=?1 AND n.payload_hash IS NOT NULL
+         AND n.project_id=(SELECT id FROM project LIMIT 1) AND e.operation_type='sql' AND e.status='succeeded'
+         ORDER BY n.created_at DESC LIMIT 1",[execution_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))
+        .optional().map_err(|_|unavailable())?;
+    if let Some((id,fingerprint,representation,version))=named {
+        let stable=format!("result_{}",id.replace('-',""));
+        let (_,table)=crate::named_results::resolve(&conn,&stable)?;
+        return Ok(PythonTable{kind:"sql_result".into(),id:execution_id.into(),name:None,columns:table.columns,rows:table.rows,
+            has_more:false,source_fingerprint:fingerprint,representation_id:representation,duckdb_version:version});
+    }
     let (hash,payload,fingerprint,representation,version): (String,Vec<u8>,String,String,String)=conn.query_row(
         "SELECT o.payload_hash,b.payload,e.source_fingerprint,e.representation_id,e.duckdb_version
          FROM executions e JOIN code_execution_outputs o ON o.execution_id=e.id

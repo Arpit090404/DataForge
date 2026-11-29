@@ -112,7 +112,7 @@ pub(super) struct Execution {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(super) struct ResultColumn { pub(super) name: String, pub(super) data_type: String }
 #[derive(Debug, Serialize)]
-pub(super) struct AnalyticsResult { pub(super) execution: Execution, columns: Vec<ResultColumn>, pub(super) rows: Vec<Vec<Option<String>>>, total_rows: Option<u64>, pub(super) has_more: bool }
+pub(super) struct AnalyticsResult { pub(super) execution: Execution, columns: Vec<ResultColumn>, pub(super) rows: Vec<Vec<Option<String>>>, pub(super) total_rows: Option<u64>, pub(super) has_more: bool }
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct PythonTable {
     pub(super) kind: String, pub(super) id: String, pub(super) name: Option<String>, pub(super) columns: Vec<ResultColumn>,
@@ -417,7 +417,7 @@ fn sql_value(value: ValueRef<'_>) -> Option<String> {
     }
 }
 fn read_sql_result(conn: &DuckConnection, sql: &str,
-    cancelled: &AtomicBool, timed_out: &AtomicBool, deadline: Instant) -> Result<(Vec<ResultColumn>,Vec<Vec<Option<String>>>,bool)> {
+    cancelled: &AtomicBool, timed_out: &AtomicBool, deadline: Instant) -> Result<(Vec<ResultColumn>,Vec<Vec<Option<String>>>)> {
     let query = sql.trim().trim_end_matches(';');
     check(cancelled, timed_out, deadline)?;
     let mut statement = conn.prepare(query).map_err(|e| error("sql_error", e.to_string().chars().take(500).collect::<String>()))?;
@@ -429,12 +429,14 @@ fn read_sql_result(conn: &DuckConnection, sql: &str,
         let mut cells = Vec::with_capacity(row.as_ref().column_count());
         for index in 0..row.as_ref().column_count() {
             let value = sql_value(row.get_ref(index).map_err(|_| analytics_error())?);
-            bytes += value.as_ref().map_or(0, String::len);
-            if bytes > MAX_RESULT_BYTES { return Err(error("result_limit", "The SQL result exceeds 1 MB. Select fewer or narrower values.")); }
+            bytes=bytes.saturating_add(value.as_ref().map_or(4,String::len)+8);
+            if bytes > crate::named_results::MAX_TABLE_BYTES { return Err(error("result_limit", "The complete SQL result exceeds the 8 MiB reusable-result budget.")); }
             cells.push(value);
         }
         rows.push(cells);
-        if rows.len() > 200 { break; }
+        if rows.len() > 100_000 || rows.len().saturating_mul(row.as_ref().column_count())>crate::named_results::MAX_TABLE_CELLS {
+            return Err(error("result_limit", "The complete SQL result exceeds the 100,000-row or 1,000,000-cell memory budget."));
+        }
     }
     drop(cursor);
     let names = statement.column_names();
@@ -445,9 +447,20 @@ fn read_sql_result(conn: &DuckConnection, sql: &str,
             else if data_type.starts_with("Float") || data_type.starts_with("Decimal") { "decimal" }
             else if data_type.starts_with("Boolean") { "boolean" } else { "text" }.into() }
     }).collect();
-    let has_more = rows.len() > 200;
-    rows.truncate(200);
-    Ok((output,rows,has_more))
+    let table=crate::named_results::Table{columns:output,rows};
+    crate::named_results::validate_table(&table)?;
+    let crate::named_results::Table{columns:output,rows}=table;
+    Ok((output,rows))
+}
+
+fn sql_preview(rows: &[Vec<Option<String>>]) -> Vec<Vec<Option<String>>> {
+    let mut bytes=0usize;
+    rows.iter().take(200).take_while(|row| {
+        let next=row.iter().map(|cell|cell.as_ref().map_or(4,|value|value.len()+8)).sum::<usize>();
+        if bytes+next>MAX_RESULT_BYTES/2 { return false; }
+        bytes+=next;
+        true
+    }).cloned().collect()
 }
 
 #[derive(Serialize, Deserialize)]
@@ -457,7 +470,7 @@ struct SqlWorkerRequest { protocol_version: u32, database: PathBuf, relations: V
 #[derive(Serialize, Deserialize)]
 struct SqlWorkerResponse {
     protocol_version: u32,
-    columns: Vec<ResultColumn>, rows: Vec<Vec<Option<String>>>, has_more: bool,
+    columns: Vec<ResultColumn>, rows: Vec<Vec<Option<String>>>,
     error_code: Option<String>, error_message: Option<String>,
 }
 const WORKER_MARKER: &str = "DATAFORGE_SQL_WORKER:";
@@ -465,9 +478,9 @@ const WORKER_MARKER: &str = "DATAFORGE_SQL_WORKER:";
 pub fn sql_worker_main() -> i32 {
     let response = (|| -> Result<SqlWorkerResponse> {
         let mut input = String::new();
-        std::io::stdin().take(4 * 1024 * 1024).read_to_string(&mut input).map_err(|_| analytics_error())?;
+        std::io::stdin().take(32 * 1024 * 1024).read_to_string(&mut input).map_err(|_| analytics_error())?;
         let request: SqlWorkerRequest = serde_json::from_str(&input).map_err(|_| analytics_error())?;
-        if request.protocol_version != 2 { return Err(analytics_error()); }
+        if request.protocol_version != 3 { return Err(analytics_error()); }
         let config = Config::default().access_mode(duckdb::AccessMode::ReadOnly)
             .and_then(|c|c.enable_external_access(false)).and_then(|c|c.enable_autoload_extension(false))
             .and_then(|c|c.max_memory("256MB")).and_then(|c|c.threads(2))
@@ -486,7 +499,8 @@ pub fn sql_worker_main() -> i32 {
             if relation.rows.is_none() && !temporary.contains(&relation.table) { validate_representation(&relation.table, &relation.columns)?; }
             if relation.name.is_empty() || relation.name.len() > 255 || !seen.insert(relation.name.to_lowercase()) { return Err(analytics_error()); }
             let table=if let Some(rows)=&relation.rows {
-                if rows.len()>200 || rows.iter().any(|row|row.len()!=relation.columns.len()) {return Err(analytics_error());}
+                if rows.len()>100_000 || rows.len().saturating_mul(relation.columns.len())>crate::named_results::MAX_TABLE_CELLS ||
+                    rows.iter().any(|row|row.len()!=relation.columns.len()) {return Err(analytics_error());}
                 let name=format!("temporary_result_{index}");
                 let fields=relation.columns.iter().map(|column|format!("{} VARCHAR",column.physical)).collect::<Vec<_>>().join(",");
                 conn.execute_batch(&format!("CREATE TEMP TABLE {name} ({fields})")).map_err(|_|error("sql_worker_error","Could not create a temporary result table."))?;
@@ -508,11 +522,11 @@ pub fn sql_worker_main() -> i32 {
             conn.execute_batch(&format!("CREATE TEMP VIEW \"{}\" AS SELECT {projection} FROM {table}", relation.name.replace('"', "\"\"")))
                 .map_err(|_| error("sql_worker_error", "Could not expose the registered dataset to SQL."))?;
         }
-        let (columns, rows, has_more) = read_sql_result(&conn, &request.sql,
+        let (columns, rows) = read_sql_result(&conn, &request.sql,
             &cancelled, &timed_out, Instant::now() + QUERY_DEADLINE)?;
-        Ok(SqlWorkerResponse { protocol_version: 2, columns, rows, has_more, error_code: None, error_message: None })
+        Ok(SqlWorkerResponse { protocol_version: 3, columns, rows, error_code: None, error_message: None })
     })().unwrap_or_else(|failure| SqlWorkerResponse {
-        protocol_version: 2, columns: vec![], rows: vec![], has_more: false,
+        protocol_version: 3, columns: vec![], rows: vec![],
         error_code: Some(failure.code.into()), error_message: Some(failure.message),
     });
     let Ok(json) = serde_json::to_string(&response) else { return 1 };
@@ -538,7 +552,7 @@ fn sql_worker_command() -> Result<Command> {
 fn execute_sql_worker(request: &SqlWorkerRequest, control: &AnalyticsControl, execution_id: &str,
     cancelled: &AtomicBool, timed_out: &AtomicBool, deadline: Instant) -> Result<SqlWorkerResponse> {
     let payload = serde_json::to_vec(request).map_err(|_| analytics_error())?;
-    if payload.len() > 4 * 1024 * 1024 { return Err(error("result_limit", "The referenced SQL tables exceed the 4 MiB transfer limit.")); }
+    if payload.len() > 32 * 1024 * 1024 { return Err(error("result_limit", "The referenced SQL tables exceed the 32 MiB combined transfer budget.")); }
     let mut child = sql_worker_command()?.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())
         .spawn().map_err(|_| error("sql_worker_error", "The SQL worker could not start."))?;
     let stdout = child.stdout.take().ok_or_else(analytics_error)?;
@@ -548,7 +562,7 @@ fn execute_sql_worker(request: &SqlWorkerRequest, control: &AnalyticsControl, ex
     stdin.write_all(&payload).map_err(|_| error("sql_worker_error", "The SQL worker stopped before reading the query."))?;
     drop(stdin);
     let reader = std::thread::spawn(move || { let mut output = Vec::new();
-        stdout.take((MAX_RESULT_BYTES * 8) as u64).read_to_end(&mut output).map(|_| output) });
+        stdout.take((crate::named_results::MAX_TABLE_BYTES * 4) as u64).read_to_end(&mut output).map(|_| output) });
     let status = loop {
         if let Err(failure) = check(cancelled, timed_out, deadline) {
             if let Ok(mut process) = child.lock() { let _ = process.kill(); let _ = process.wait(); }
@@ -566,9 +580,9 @@ fn execute_sql_worker(request: &SqlWorkerRequest, control: &AnalyticsControl, ex
     let json = text.lines().find_map(|line| line.strip_prefix(WORKER_MARKER))
         .ok_or_else(|| error("sql_worker_error", "The SQL worker returned no result."))?;
     let response: SqlWorkerResponse = serde_json::from_str(json).map_err(|_| analytics_error())?;
-    if response.protocol_version != 2 || response.rows.len() > 200 || response.columns.len() > MAX_COLUMNS ||
+    if response.protocol_version != 3 || response.rows.len() > 100_000 || response.columns.len() > MAX_COLUMNS ||
         response.rows.iter().any(|row| row.len() != response.columns.len()) ||
-        response.rows.iter().flatten().flatten().map(String::len).sum::<usize>() > MAX_RESULT_BYTES {
+        response.rows.iter().flatten().flatten().map(String::len).sum::<usize>() > crate::named_results::MAX_TABLE_BYTES {
         return Err(error("sql_worker_error", "The SQL worker returned an invalid result."));
     }
     if let Some(code) = &response.error_code {
@@ -626,7 +640,7 @@ pub(super) fn run_notebook_sql_named_inner(project: &Path, dataset_id: &str, blo
     let input_ids: Vec<_> = datasets.iter().map(|item| serde_json::json!({"dataset_id":item.id,"source_fingerprint":item.fingerprint,"names":names[&item.id]})).collect();
     let publication_name=result_name.filter(|name|!name.is_empty()).map(str::to_string)
         .unwrap_or_else(||format!("cell_{}",block_id.replace('-',"")));
-    let mut parameters = serde_json::json!({"version":3,"sql":sql,"code_block_id":block_id,"inputs":input_ids,"result_name":publication_name,"limit":200}).to_string();
+    let mut parameters = serde_json::json!({"version":4,"sql":sql,"code_block_id":block_id,"inputs":input_ids,"result_name":publication_name,"preview_limit":200,"analytical_limit_bytes":crate::named_results::MAX_TABLE_BYTES}).to_string();
     let started_at = now();
     metadata.execute("INSERT INTO executions (id,project_id,dataset_id,source_fingerprint,operation_type,parameters,started_at,status,schema_version)
         VALUES (?1,?2,?3,?4,'sql',?5,?6,'running',2)", params![execution_id,project_id,datasets.first().map_or("",|d|d.id.as_str()),datasets.first().map_or("",|d|d.fingerprint.as_str()),parameters,started_at])
@@ -664,7 +678,7 @@ pub(super) fn run_notebook_sql_named_inner(project: &Path, dataset_id: &str, blo
             result_inputs.push((item.clone(),table));
         }
         let result_provenance:Vec<_>=result_inputs.iter().map(|(item,_)|serde_json::json!({"result_id":item.id,"execution_id":item.execution_id,"name":item.name})).collect();
-        parameters = serde_json::json!({"version":3,"sql":sql,"code_block_id":block_id,"inputs":pinned,"result_inputs":result_provenance,"result_name":publication_name,"limit":200}).to_string();
+        parameters = serde_json::json!({"version":4,"sql":sql,"code_block_id":block_id,"inputs":pinned,"result_inputs":result_provenance,"result_name":publication_name,"preview_limit":200,"analytical_limit_bytes":crate::named_results::MAX_TABLE_BYTES}).to_string();
         let mut relations = Vec::new();
         for (dataset, (_, table, columns, _)) in datasets.iter().zip(&materialized) {
             for name in &names[&dataset.id] { relations.push(SqlRelation { name:name.clone(),table:table.clone(),columns:columns.clone(),rows:None }); }
@@ -681,24 +695,23 @@ pub(super) fn run_notebook_sql_named_inner(project: &Path, dataset_id: &str, blo
         check(&cancelled,&timed_out,deadline)?;
         metadata.execute("UPDATE executions SET representation_id=?1,duckdb_version=?2,parameters=?3 WHERE id=?4",
             params![representation_id,version,parameters,execution_id]).map_err(|_| analytics_error())?;
-        let response = execute_sql_worker(&SqlWorkerRequest { protocol_version: 2, database: project.join("analytics.duckdb"), relations,
+        let response = execute_sql_worker(&SqlWorkerRequest { protocol_version: 3, database: project.join("analytics.duckdb"), relations,
             version: version.clone(), sql: sql.into() }, control, &execution_id, &cancelled, &timed_out, deadline)?;
         check(&cancelled,&timed_out,deadline)?;
+        let table=crate::named_results::Table{columns:response.columns.clone(),rows:response.rows};
+        let preview=sql_preview(&table.rows);
+        let has_more=preview.len()<table.rows.len();
         crate::code_outputs::store(&metadata,block_id,&execution_id,"sql",&serde_json::json!({
-            "columns":response.columns,"rows":response.rows,"total_rows":null,"has_more":response.has_more
+            "columns":table.columns,"rows":preview,"total_rows":table.rows.len(),"has_more":has_more
         }))?;
         let completed_at = now();
         metadata.execute("UPDATE executions SET representation_id=?1,completed_at=?2,status='succeeded',result_row_count=?3,duckdb_version=?4 WHERE id=?5",
-            params![representation_id,completed_at,response.rows.len() as i64,version,execution_id]).map_err(|_| analytics_error())?;
-        if !response.has_more {
-            let table=crate::named_results::Table{columns:response.columns.clone(),rows:response.rows.clone()};
-            let hash:String=metadata.query_row("SELECT payload_hash FROM code_execution_outputs WHERE execution_id=?1",[&execution_id],|r|r.get(0)).map_err(|_|analytics_error())?;
-            crate::named_results::publish(&metadata,&publication_name,&execution_id,&table,Some(&hash))?;
-        }
+            params![representation_id,completed_at,table.rows.len() as i64,version,execution_id]).map_err(|_| analytics_error())?;
+        crate::named_results::publish(&metadata,&publication_name,&execution_id,&table,None)?;
         Ok(AnalyticsResult { execution:Execution { id:execution_id.clone(),dataset_id:datasets.first().map_or(String::new(),|d|d.id.clone()),operation_type:"sql".into(),
             parameters:parameters.clone(),started_at:started_at.clone(),completed_at:Some(completed_at),status:"succeeded".into(),
-            result_row_count:Some(response.rows.len() as u64),error_summary:None,duckdb_version:Some(version.clone()),source_fingerprint:datasets.first().map_or(String::new(),|d|d.fingerprint.clone()) },
-            columns:response.columns,rows:response.rows,total_rows:None,has_more:response.has_more })
+            result_row_count:Some(table.rows.len() as u64),error_summary:None,duckdb_version:Some(version.clone()),source_fingerprint:datasets.first().map_or(String::new(),|d|d.fingerprint.clone()) },
+            columns:table.columns,rows:preview,total_rows:Some(table.rows.len() as u64),has_more })
     })().or_else(|failure| {
         if timed_out.load(Ordering::Relaxed) { Err(error("timeout", "The SQL query exceeded the 30-second limit.")) }
         else if cancelled.load(Ordering::Relaxed) { Err(error("cancelled", "The SQL query was cancelled.")) }
@@ -791,10 +804,17 @@ pub(super) fn dataset_for_python(project: &Path, name: &str, control: &Analytics
     std::thread::spawn(move || if wake.recv_timeout(QUERY_DEADLINE).is_err() { timeout_flag.store(true,Ordering::Relaxed); interrupt.interrupt(); });
     guard.stop_timer=Some(stop);
     let (representation_id,table,columns,duckdb_version) = representation_for(&metadata,&conn,&dataset,&cancelled,&timed_out,deadline)?;
-    let request=AnalyticsRequest { kind:"rows".into(),filters:None,sort:Vec::new(),group_by:Vec::new(),aggregations:Vec::new(),limit:Some(200),offset:Some(0) };
-    let (output,rows,has_more)=read_result(&conn,&request,&columns,&table,&cancelled,&timed_out,deadline)?;
+    let projection=columns.iter().map(|column| {
+        let expression=match column.data_type.as_str() {
+            "integer"=>format!("TRY_CAST({} AS BIGINT)",column.physical),
+            "decimal"=>format!("TRY_CAST({} AS DOUBLE)",column.physical),
+            "boolean"=>format!("TRY_CAST({} AS BOOLEAN)",column.physical),
+            _=>column.physical.clone(),
+        };
+        format!("{expression} AS \"{}\"",column.name.replace('"',"\"\""))
+    }).collect::<Vec<_>>().join(",");
+    let (output,rows)=read_sql_result(&conn,&format!("SELECT {projection} FROM {table}"),&cancelled,&timed_out,deadline)?;
     check(&cancelled,&timed_out,deadline)?;
-    if has_more { return Err(error("input_limit", "This dataset exceeds the 200-row Python transfer limit. Use SQL to filter or aggregate it before transfer; no rows were silently omitted.")); }
     Ok(PythonTable { kind:"dataset".into(),id:dataset.id.clone(),name:Some(name.into()),columns:output,rows,has_more:false,
         source_fingerprint:dataset.fingerprint.clone(),representation_id,duckdb_version })
 }
@@ -1218,7 +1238,8 @@ mod tests {
         crate::notebook::update_block_inner(p,block_id,"SELECT Name FROM source, range(1000)",Some("sql")).unwrap();
         let bounded=run("SELECT Name FROM source, range(1000)").unwrap();
         assert_eq!(bounded.rows.len(),200); assert!(bounded.has_more);
-        assert_eq!(crate::code_outputs::sql_for_python(p,&bounded.execution.id).unwrap_err().code,"input_limit");
+        assert_eq!(bounded.total_rows,Some(2000));
+        assert_eq!(crate::code_outputs::sql_for_python(p,&bounded.execution.id).unwrap().rows.len(),2000);
         let wide = format!("SELECT {} FROM source",(0..129).map(|n|format!("1 AS c{n}")).collect::<Vec<_>>().join(","));
         crate::notebook::update_block_inner(p,block_id,&wide,Some("sql")).unwrap();
         assert_eq!(run(&wide).unwrap_err().code,"result_limit");
@@ -1226,8 +1247,8 @@ mod tests {
         assert_eq!(failed[0].code,wide);
         assert_eq!(failed[0].status,"failed");
         assert!(failed[0].value["error"].as_str().is_some());
-        crate::notebook::update_block_inner(p,block_id,"SELECT repeat('x', 600000) FROM source",Some("sql")).unwrap();
-        assert_eq!(run("SELECT repeat('x', 600000) FROM source").unwrap_err().code,"result_limit");
+        crate::notebook::update_block_inner(p,block_id,"SELECT repeat('x', 4500000) FROM source",Some("sql")).unwrap();
+        assert_eq!(run("SELECT repeat('x', 4500000) FROM source").unwrap_err().code,"result_limit");
         for forbidden in ["DELETE FROM source", "SELECT * FROM read_text('C:/Windows/win.ini')", "SELECT 1; DELETE FROM source", "SELECT FROM source"] {
             crate::notebook::update_block_inner(p,block_id,forbidden,Some("sql")).unwrap();
             let failure=run(forbidden).unwrap_err();
@@ -1300,9 +1321,9 @@ mod tests {
     fn python_dataset_transfer_rejects_partial_input() {
         let root=std::env::temp_dir().join(format!("dataforge-transfer-test-{}",uuid::Uuid::new_v4())); fs::create_dir(&root).unwrap();
         let project=create_project_inner("Limits",root.to_str().unwrap()).unwrap(); let p=Path::new(&project.project.path);
-        let source=root.join("large.csv"); let mut csv=String::from("Value\n"); for value in 0..201 { csv.push_str(&format!("{value}\n")); }
+        let source=root.join("large.csv"); let mut csv=String::from("Value\n"); for _ in 0..2000 { csv.push_str(&"x".repeat(5000)); csv.push('\n'); }
         fs::write(&source,csv).unwrap(); register_csv_inner(p,source.to_str().unwrap()).unwrap();
-        assert_eq!(dataset_for_python(p,"large.csv",&AnalyticsControl::default()).unwrap_err().code,"input_limit");
+        assert_eq!(dataset_for_python(p,"large.csv",&AnalyticsControl::default()).unwrap_err().code,"result_limit");
         fs::remove_dir_all(root).unwrap();
     }
 }

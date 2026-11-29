@@ -6,7 +6,9 @@ use sha2::{Digest, Sha256};
 
 use crate::{analytics::{PythonTable, ResultColumn}, db, error, now, storage_error, Result};
 
-const MAX_TABLE_BYTES: usize = 1024 * 1024;
+pub(super) const MAX_TABLE_BYTES: usize = 8 * 1024 * 1024;
+const MAX_TABLE_ROWS: usize = 100_000;
+pub(super) const MAX_TABLE_CELLS: usize = 1_000_000;
 
 #[derive(Clone, Debug, Serialize)]
 pub(super) struct NamedResult {
@@ -39,7 +41,28 @@ pub(super) fn create_tables(conn: &Connection) -> Result<()> {
     conn.execute_batch("CREATE TABLE IF NOT EXISTS named_results (
         id TEXT PRIMARY KEY, project_id TEXT NOT NULL, name TEXT COLLATE NOCASE UNIQUE,
         execution_id TEXT NOT NULL REFERENCES executions(id), payload_hash TEXT REFERENCES code_output_blobs(hash),
+        row_count INTEGER, columns_json TEXT,
         created_at TEXT NOT NULL, deleted_at TEXT);") .map_err(|_|storage_error())
+}
+
+pub(super) fn migrate_v6_to_v7(conn: &Connection) -> Result<()> {
+    conn.execute_batch("ALTER TABLE named_results ADD COLUMN row_count INTEGER;
+        ALTER TABLE named_results ADD COLUMN columns_json TEXT;").map_err(|_|storage_error())?;
+    let ids:Vec<String>={
+        let mut stmt=conn.prepare("SELECT id FROM named_results WHERE payload_hash IS NOT NULL").map_err(|_|storage_error())?;
+        let found=stmt.query_map([],|row|row.get(0)).map_err(|_|storage_error())?
+            .collect::<std::result::Result<_,_>>().map_err(|_|storage_error())?;
+        found
+    };
+    for id in ids {
+        let stable=format!("result_{}",id.replace('-',""));
+        if let Ok((_,table))=resolve(conn,&stable) {
+            conn.execute("UPDATE named_results SET row_count=?1,columns_json=?2 WHERE id=?3",
+                params![table.rows.len() as i64,serde_json::to_string(&table.columns).map_err(|_|storage_error())?,id])
+                .map_err(|_|storage_error())?;
+        }
+    }
+    Ok(())
 }
 
 fn valid_name(name: &str) -> bool {
@@ -51,12 +74,13 @@ fn valid_name(name: &str) -> bool {
 
 pub(super) fn validate_table(table: &Table) -> Result<()> {
     let mut names=HashSet::new();
-    if table.columns.is_empty() || table.columns.len()>128 || table.rows.len()>200 ||
+    if table.columns.is_empty() || table.columns.len()>128 || table.rows.len()>MAX_TABLE_ROWS ||
+        table.rows.len().saturating_mul(table.columns.len())>MAX_TABLE_CELLS ||
         table.columns.iter().any(|c|c.name.is_empty() || c.name.len()>255 || !names.insert(c.name.to_lowercase()) ||
             !matches!(c.data_type.as_str(),"text"|"integer"|"decimal"|"boolean")) ||
         table.rows.iter().any(|row|row.len()!=table.columns.len()) ||
         serde_json::to_vec(table).map_err(|_|storage_error())?.len()>MAX_TABLE_BYTES {
-        return Err(error("result_limit","A named result must be a complete table of at most 200 rows, 128 unique columns, and 1 MiB."));
+        return Err(error("result_limit","A named result must be complete, have at most 100,000 rows, 1,000,000 cells, 128 unique columns, and fit in 8 MiB."));
     }
     Ok(())
 }
@@ -82,8 +106,8 @@ pub(super) fn publish_many(conn: &Connection, execution: &str, items: &[(String,
         }
         let id=uuid::Uuid::new_v4().to_string(); let created_at=now();
         tx.execute("UPDATE named_results SET name=NULL WHERE name=?1 COLLATE NOCASE",[name]).map_err(|_|storage_error())?;
-        tx.execute("INSERT INTO named_results(id,project_id,name,execution_id,payload_hash,created_at) VALUES (?1,?2,?3,?4,?5,?6)",
-            params![id,project_id,name,execution,hash,created_at]).map_err(|_|storage_error())?;
+        tx.execute("INSERT INTO named_results(id,project_id,name,execution_id,payload_hash,row_count,columns_json,created_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+            params![id,project_id,name,execution,hash,table.rows.len() as i64,serde_json::to_string(&table.columns).map_err(|_|storage_error())?,created_at]).map_err(|_|storage_error())?;
         published.push(NamedResult{id,name:Some(name.clone()),execution_id:execution.into(),created_at,available:true,stale:false});
     }
     tx.commit().map_err(|_|storage_error())?;
@@ -106,7 +130,7 @@ pub(super) fn validate_publications(conn: &Connection, items: &[(String,Table,Op
 pub(super) fn list(project: &Path) -> Result<Vec<NamedResult>> {
     let conn=db(project)?;
     let datasets=crate::list_datasets_inner(&conn)?;
-    let mut stmt=conn.prepare("SELECT n.id,n.name,n.execution_id,n.created_at,n.payload_hash IS NOT NULL,e.parameters FROM named_results n JOIN executions e ON e.id=n.execution_id WHERE n.project_id=(SELECT id FROM project LIMIT 1) ORDER BY n.created_at DESC,n.id DESC").map_err(|_|storage_error())?;
+    let mut stmt=conn.prepare("SELECT n.id,n.name,n.execution_id,n.created_at,b.hash IS NOT NULL,e.parameters FROM named_results n JOIN executions e ON e.id=n.execution_id LEFT JOIN code_output_blobs b ON b.hash=n.payload_hash WHERE n.project_id=(SELECT id FROM project LIMIT 1) ORDER BY n.created_at DESC,n.id DESC").map_err(|_|storage_error())?;
     let results=stmt.query_map([],|r|{
         let name:Option<String>=r.get(1)?;
         let parameters:String=r.get(5)?;
@@ -128,18 +152,19 @@ pub(super) fn explore(project: &Path) -> Result<Vec<ExplorerResult>> {
         let (operation_type, parameters):(String,String)=conn.query_row(
             "SELECT operation_type,parameters FROM executions WHERE id=?1 AND project_id=(SELECT id FROM project LIMIT 1)",
             [&result.execution_id],|row|Ok((row.get(0)?,row.get(1)?))).map_err(|_|storage_error())?;
-        let table=if result.available {
-            let handle=format!("result_{}",result.id.replace('-',""));
-            match resolve(&conn,&handle) { Ok((_,table))=>Some(table), Err(_)=>{result.available=false;None} }
-        } else { None };
+        let (row_count,columns_json):(Option<i64>,Option<String>)=conn.query_row(
+            "SELECT row_count,columns_json FROM named_results WHERE id=?1",[&result.id],|row|Ok((row.get(0)?,row.get(1)?)))
+            .map_err(|_|storage_error())?;
+        let columns:Vec<ResultColumn>=columns_json.as_deref().map(serde_json::from_str).transpose().unwrap_or(None).unwrap_or_default();
+        if result.available && (row_count.is_none() || columns.is_empty()) { result.available=false; }
         let provenance:serde_json::Value=serde_json::from_str(&parameters).unwrap_or(serde_json::Value::Null);
         let notebook_id=if let Some(id)=provenance["notebook_id"].as_str() { Some(id.to_string()) }
             else if let Some(block_id)=provenance["code_block_id"].as_str() {
                 conn.query_row("SELECT notebook_id FROM notebook_blocks WHERE id=?1",[block_id],|row|row.get(0))
                     .optional().map_err(|_|storage_error())?
             } else { None };
-        Ok(ExplorerResult{result,columns:table.as_ref().map_or_else(Vec::new,|table|table.columns.clone()),
-            row_count:table.as_ref().map(|table|table.rows.len()),operation_type,notebook_id,provenance})
+        Ok(ExplorerResult{result,columns,
+            row_count:row_count.and_then(|count|usize::try_from(count).ok()),operation_type,notebook_id,provenance})
     }).collect()
 }
 
@@ -178,4 +203,15 @@ pub(super) fn referenced_hashes(conn: &Connection, keep: &mut HashSet<String>) -
     let mut stmt=conn.prepare("SELECT payload_hash FROM named_results WHERE payload_hash IS NOT NULL").map_err(|_|storage_error())?;
     for hash in stmt.query_map([],|r|r.get::<_,String>(0)).map_err(|_|storage_error())? { keep.insert(hash.map_err(|_|storage_error())?); }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn rejects_many_null_cells_even_when_value_bytes_are_small() {
+        let columns=(0..101).map(|index|ResultColumn{name:format!("c{index}"),data_type:"text".into()}).collect();
+        let rows=vec![vec![None;101];10_000];
+        assert_eq!(validate_table(&Table{columns,rows}).unwrap_err().code,"result_limit");
+    }
 }

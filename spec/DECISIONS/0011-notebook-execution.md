@@ -3,6 +3,14 @@
 - Status: Proposed for review.
 - Date: 2026-11-23
 
+## Bounded analytical access amendment (2026-11-29)
+
+Tables also have a 1,000,000-cell cap to bound row-object allocation independently of byte size.
+
+For explicit trusted-user Notebook runs, separate complete analytical tables from saved display previews. A successful SQL query publishes the complete table within an 8 MiB/100,000-row budget; the 200-row/roughly 0.5 MiB Code preview is a separate snapshot. SQL result references may use up to 32 MiB combined worker-message bytes. Python resolves dataset/result names on demand through the existing Jupyter stdin channel, supporting variables without preloading every registration. Each host-resolved typed table is bounded to 8 MiB/100,000 rows and all inputs or publications together to 16 MiB. Oversize requests fail rather than sampling or truncating. The host retains stable IDs, provenance, validation, and reference-aware blob cleanup. Schema version 7 adds row count and schema metadata to named-result records so list views do not deserialize large blobs. The selected SQL-result helper reads the complete named result when present.
+
+Arrow IPC was evaluated against [DuckDB's Arrow exchange](https://duckdb.org/docs/stable/clients/python/overview) and [Arrow's IPC format](https://arrow.apache.org/docs/format/Columnar.html). It could reduce copying at higher limits, but requires a Rust IPC writer/reader and PyArrow in the user's chosen Python environment. The present budgets are small enough for the existing typed JSON contract, so this amendment adds no dependency or Arrow file lifecycle. Revisit with measured memory and latency evidence at larger transfer sizes. These limits are process-level checks, not OS isolation; the accepted trusted-user scope and autonomous-execution gates remain intact.
+
 ## Named registered dataset amendment (2026-11-27)
 
 For deliberate local-user Code runs, the Rust host now resolves multiple registered datasets by name or stable dataset-derived handle. SQL uses query-local relations over pinned on-demand representations in the disposable read-only child. The execution records all bound dataset identities, fingerprints, representation IDs, and engine versions; those bindings are conservative context, not proven exact SQL lineage. Case-insensitive duplicate display names require stable handles. The Python bridge requests syntactically named datasets from the host before executing a cell and receives bounded typed values. Python inputs over 200 rows or the byte/combined transfer limits fail rather than silently becoming previews. A truncated saved SQL output is rejected as a complete Python input. This extends the trusted local-user path only; the autonomous-agent and OS-isolation gates remain unchanged. No Data Explorer or Python result publication is implemented by this amendment.
