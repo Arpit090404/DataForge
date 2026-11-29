@@ -6,13 +6,13 @@ use serde::{Deserialize, Serialize};
 use crate::{db, error, now, storage_error, AppError, Result};
 
 const BRIDGE: &str = include_str!("python_kernel.py");
+const MAX_PYTHON_TRANSFER_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Clone, Serialize)]
 pub(super) struct PythonEnvironment { path: String, version: String }
 #[derive(Deserialize)]
-struct BridgeReply { version: u32, id: String, status: String, count: Option<u64>, outputs: Option<Vec<PythonOutput>>, names: Option<Vec<String>>,
-    result_names: Option<Vec<String>>, publications: Option<Vec<PythonPublication>> }
-#[derive(Deserialize)]
+struct BridgeReply { version: u32, id: String, status: String, count: Option<u64>, outputs: Option<Vec<PythonOutput>>, kind: Option<String>, name: Option<String>, publications: Option<Vec<PythonPublication>> }
+#[derive(Serialize, Deserialize)]
 struct PythonPublication { name: String, columns: Vec<crate::analytics::ResultColumn>, rows: Vec<Vec<Option<String>>> }
 #[derive(Deserialize, Serialize)]
 pub(super) struct PythonOutput {
@@ -52,9 +52,9 @@ fn command(path: &Path) -> Command {
 }
 fn reply(reader: &mut BufReader<ChildStdout>) -> Result<BridgeReply> {
     let mut line = String::new();
-    reader.take(8 * 1024 * 1024).read_line(&mut line).map_err(|_| kernel_error("Python kernel output could not be read."))?;
+    reader.take(48 * 1024 * 1024).read_line(&mut line).map_err(|_| kernel_error("Python kernel output could not be read."))?;
     let reply: BridgeReply = serde_json::from_str(&line).map_err(|_| kernel_error("Python kernel stopped or returned invalid output."))?;
-    if reply.version != 2 { return Err(kernel_error("Unsupported Python kernel protocol.")); }
+    if reply.version != 3 { return Err(kernel_error("Unsupported Python kernel protocol.")); }
     Ok(reply)
 }
 fn send(session: &Session, value: serde_json::Value) -> Result<()> {
@@ -144,13 +144,13 @@ impl PythonKernels {
         let slot = self.0.lock().map_err(|_| kernel_error("Python kernel state is unavailable."))?;
         let session = slot.as_ref().filter(|s| s.notebook == notebook).ok_or_else(|| kernel_error("No Python kernel is active for this notebook."))?;
         session.interrupted.store(true, Ordering::Release);
-        send(session, serde_json::json!({"version":2,"id":"interrupt","action":"interrupt"}))
+        send(session, serde_json::json!({"version":3,"id":"interrupt","action":"interrupt"}))
     }
     pub(super) fn restart(&self, notebook: &str) -> Result<()> {
         let slot = self.0.lock().map_err(|_| kernel_error("Python kernel state is unavailable."))?;
         let session = slot.as_ref().filter(|s| s.notebook == notebook).ok_or_else(|| kernel_error("No Python kernel is active for this notebook."))?;
         if session.running.load(Ordering::Acquire) { return Err(kernel_error("Interrupt the running cell before restarting.")); }
-        send(session, serde_json::json!({"version":2,"id":"restart","action":"restart"}))?;
+        send(session, serde_json::json!({"version":3,"id":"restart","action":"restart"}))?;
         let mut output = session.output.lock().map_err(|_| kernel_error("Python kernel is unavailable."))?;
         let response = reply(&mut output)?;
         if response.status != "restarted" { return Err(kernel_error("Python kernel restart failed.")); }
@@ -162,7 +162,7 @@ impl PythonKernels {
 }
 impl Session {
     fn close(&self) {
-        let _ = send(self, serde_json::json!({"version":2,"id":"shutdown","action":"shutdown"}));
+        let _ = send(self, serde_json::json!({"version":3,"id":"shutdown","action":"shutdown"}));
         if let Ok(mut child) = self.child.lock() {
             let until = Instant::now() + Duration::from_secs(2);
             while Instant::now() < until { if child.try_wait().ok().flatten().is_some() { return; } std::thread::sleep(Duration::from_millis(20)); }
@@ -187,8 +187,8 @@ pub(super) fn execute(kernels: &PythonKernels, project: &Path, notebook: &str, b
     if let Some(sql_id) = sql_execution_id.filter(|id| !id.is_empty()) {
         inputs.push(crate::code_outputs::sql_for_python(project,sql_id)?);
     }
-    if serde_json::to_vec(&inputs).map_err(|_| kernel_error("Python input could not be serialized."))?.len()>3*1024*1024 {
-        return Err(error("input_limit","Selected Python inputs exceed the 3 MiB transfer limit."));
+    if serde_json::to_vec(&inputs).map_err(|_| kernel_error("Python input could not be serialized."))?.len()>MAX_PYTHON_TRANSFER_BYTES {
+        return Err(error("input_limit","Selected Python inputs exceed the 16 MiB combined transfer budget."));
     }
     let session = kernels.session(project,notebook,python)?;
     if session.running.swap(true,Ordering::AcqRel) { return Err(kernel_error("Another Python cell is running.")); }
@@ -201,31 +201,30 @@ pub(super) fn execute(kernels: &PythonKernels, project: &Path, notebook: &str, b
     let provenance: Vec<_> = inputs.iter().map(|item|serde_json::json!({"kind":item.kind,"id":item.id,"name":item.name,
         "source_fingerprint":item.source_fingerprint,"representation_id":item.representation_id,
         "duckdb_version":item.duckdb_version,"has_more":item.has_more})).collect();
-    let mut parameters = serde_json::json!({"version":2,"notebook_id":notebook,"code_block_id":block,"code":code,"python":session.environment.version,"inputs":provenance}).to_string();
+    let mut parameters = serde_json::json!({"version":3,"notebook_id":notebook,"code_block_id":block,"code":code,"python":session.environment.version,"inputs":provenance,"analytical_limit_bytes":crate::named_results::MAX_TABLE_BYTES}).to_string();
     metadata.execute("INSERT INTO executions (id,project_id,dataset_id,source_fingerprint,operation_type,parameters,started_at,status,schema_version) VALUES (?1,?2,'','','python',?3,?4,'running',3)",params![id,project_id,parameters,started])
         .map_err(|_| kernel_error("Python execution could not be recorded."))?;
     let work = (|| {
-        send(&session,serde_json::json!({"version":2,"id":id,"action":"execute","code":code,"inputs":&inputs}))?;
+        send(&session,serde_json::json!({"version":3,"id":id,"action":"execute","code":code,"inputs":&inputs}))?;
         let mut output = session.output.lock().map_err(|_| kernel_error("Python kernel is unavailable."))?;
         let response = loop {
             let response = reply(&mut output)?;
             if response.id != id { return Err(kernel_error("Python kernel response did not match the cell.")); }
             if response.status != "input_request" { break response; }
-            let names = response.names.unwrap_or_default();
-            let result_names=response.result_names.unwrap_or_default();
-            if names.len()+result_names.len()==0 || names.len()+result_names.len()>16 || names.iter().chain(&result_names).any(|name| name.is_empty() || name.len() > 255) {
-                return Err(kernel_error("Python requested too many or invalid dataset names."));
-            }
-            let resolved = names.iter().map(|name| crate::analytics::dataset_for_python(project,name,analytics))
-                .chain(result_names.iter().map(|name|crate::named_results::for_python(project,name))).collect::<Result<Vec<_>>>();
+            let kind=response.kind.as_deref().unwrap_or_default();
+            let name=response.name.as_deref().unwrap_or_default();
+            let resolved=if inputs.len()>=16 || name.is_empty() || name.len()>255 || !matches!(kind,"dataset"|"named_result") {
+                Err(kernel_error("Python requested too many or invalid analytical inputs."))
+            } else if kind=="dataset" { crate::analytics::dataset_for_python(project,name,analytics) }
+                else { crate::named_results::for_python(project,name) };
             let answer = match resolved {
-                Ok(tables) if serde_json::to_vec(&inputs.iter().chain(tables.iter()).collect::<Vec<_>>()).map_err(|_| kernel_error("Python inputs could not be serialized."))?.len() <= 3*1024*1024 => {
-                    let response = serde_json::json!({"version":2,"id":id,"action":"inputs","inputs":&tables});
-                    inputs.extend(tables);
+                Ok(table) if serde_json::to_vec(&inputs.iter().chain(std::iter::once(&table)).collect::<Vec<_>>()).map_err(|_| kernel_error("Python inputs could not be serialized."))?.len() <= MAX_PYTHON_TRANSFER_BYTES => {
+                    let response = serde_json::json!({"version":3,"id":id,"action":"inputs","input":&table});
+                    inputs.push(table);
                     response
                 },
-                Ok(_) => serde_json::json!({"version":2,"id":id,"action":"inputs","error":"Named datasets exceed the 3 MiB Python transfer limit."}),
-                Err(failure) => serde_json::json!({"version":2,"id":id,"action":"inputs","error":failure.message}),
+                Ok(_) => serde_json::json!({"version":3,"id":id,"action":"inputs","error":"Analytical inputs exceed the 16 MiB combined Python transfer budget."}),
+                Err(failure) => serde_json::json!({"version":3,"id":id,"action":"inputs","error":failure.message}),
             };
             send(&session,answer)?;
         };
@@ -233,7 +232,7 @@ pub(super) fn execute(kernels: &PythonKernels, project: &Path, notebook: &str, b
         let provenance: Vec<_> = inputs.iter().map(|item|serde_json::json!({"kind":item.kind,"id":item.id,"name":item.name,
             "source_fingerprint":item.source_fingerprint,"representation_id":item.representation_id,
             "duckdb_version":item.duckdb_version,"has_more":item.has_more})).collect();
-        parameters = serde_json::json!({"version":2,"notebook_id":notebook,"code_block_id":block,"code":code,"python":session.environment.version,"inputs":provenance}).to_string();
+        parameters = serde_json::json!({"version":3,"notebook_id":notebook,"code_block_id":block,"code":code,"python":session.environment.version,"inputs":provenance,"analytical_limit_bytes":crate::named_results::MAX_TABLE_BYTES}).to_string();
         metadata.execute("UPDATE executions SET parameters=?1 WHERE id=?2",params![parameters,id]).map_err(|_| kernel_error("Python input provenance could not be recorded."))?;
         let outputs = response.outputs.unwrap_or_default();
         let mut bytes = 0usize;
@@ -261,7 +260,8 @@ pub(super) fn execute(kernels: &PythonKernels, project: &Path, notebook: &str, b
         let status = if session.interrupted.load(Ordering::Acquire) { "interrupted" } else { response.status.as_str() };
         if !matches!(status,"succeeded"|"failed"|"interrupted") { return Err(kernel_error("Invalid Python execution status.")); }
         let publications=response.publications.unwrap_or_default();
-        if publications.len()>4 || publications.iter().any(|item|crate::named_results::validate_table(&crate::named_results::Table{columns:item.columns.clone(),rows:item.rows.clone()}).is_err()) {
+        if publications.len()>4 || serde_json::to_vec(&publications).map_err(|_|kernel_error("Python publications could not be serialized."))?.len()>MAX_PYTHON_TRANSFER_BYTES ||
+            publications.iter().any(|item|crate::named_results::validate_table(&crate::named_results::Table{columns:item.columns.clone(),rows:item.rows.clone()}).is_err()) {
             return Err(error("result_limit","Python published an invalid or oversized table."));
         }
         let candidates=publications.iter().map(|item|(item.name.clone(),crate::named_results::Table{columns:item.columns.clone(),rows:item.rows.clone()},None)).collect::<Vec<_>>();
@@ -319,7 +319,7 @@ mod tests {
         assert_eq!(explored.iter().find(|item|item.result.id==first_result.id).unwrap().row_count,Some(2));
         assert_eq!(explored.iter().find(|item|item.result.id==first_result.id).unwrap().columns[1].data_type,"integer");
         let stable=format!("result_{}",first_result.id.replace('-',""));
-        let code="a=dataforge.result('base_values'); dataforge.publish('doubled', a.assign(Double=a['Amount']*2)); print(a['Amount'].dtype, a.attrs['dataforge']['extent'])";
+        let code="result_name='base_values'; a=dataforge.result(result_name); dataforge.publish('doubled', a.assign(Double=a['Amount']*2)); print(a['Amount'].dtype, a.attrs['dataforge']['extent'])";
         let py_block=serde_json::to_value(crate::notebook::add_block_inner(path,note_id,"code",code,None,None,None,Some("python")).unwrap()).unwrap();
         let py_block_id=py_block["id"].as_str().unwrap();
         let kernels=PythonKernels::default();
@@ -386,7 +386,7 @@ mod tests {
         let control=crate::analytics::AnalyticsControl::default();
         let sql_result=crate::analytics::run_notebook_sql_inner(path,&dataset.id,sql_block["id"].as_str().unwrap(),sql,&control,uuid::Uuid::new_v4().to_string()).unwrap();
         let sql_id=serde_json::to_value(&sql_result).unwrap()["execution"]["id"].as_str().unwrap().to_string();
-        let code="a=dataforge.dataset('sample.csv'); c=dataforge.dataset('lookup.csv'); b=dataforge.sql_result(); joined=a.merge(c,on='Name'); print(a['Value'].dtype, a['Active'].dtype, c['Weight'].dtype, b['total'].dtype, joined.iloc[0]['Weight'], a.iloc[0]['Value'] + b.iloc[0]['total'], a.attrs['dataforge']['source_fingerprint'], c.attrs['dataforge']['id'])";
+        let code="left_name='sample.csv'; right_name='lookup.csv'; a=dataforge.dataset(left_name); c=dataforge.dataset(right_name); b=dataforge.sql_result(); joined=a.merge(c,on='Name'); print(a['Value'].dtype, a['Active'].dtype, c['Weight'].dtype, b['total'].dtype, joined.iloc[0]['Weight'], a.iloc[0]['Value'] + b.iloc[0]['total'], a.attrs['dataforge']['source_fingerprint'], c.attrs['dataforge']['id'])";
         let block=serde_json::to_value(crate::notebook::add_block_inner(path,note_id,"code",code,None,None,None,Some("python")).unwrap()).unwrap();
         let block_id=block["id"].as_str().unwrap();
         let kernels=PythonKernels::default();
@@ -408,30 +408,71 @@ mod tests {
         crate::notebook::update_block_inner(path,block_id,"dataforge.dataset()",Some("python")).unwrap();
         let cleared=execute(&kernels,path,note_id,block_id,"dataforge.dataset()",&python,&uuid::Uuid::new_v4().to_string(),None,None,&control).unwrap();
         assert_eq!(cleared.status,"failed");
-        assert!(cleared.outputs.iter().any(|o|o.text.contains("literal registered dataset name")));
+        assert!(cleared.outputs.iter().any(|o|o.text.contains("Dataset unavailable or ambiguous")));
         assert!(crate::code_outputs::sql_for_python(path,"missing").is_err());
         let large=root.join("many.csv");
-        std::fs::write(&large,format!("Value\n{}",(0..250).map(|n|format!("{n}\n")).collect::<String>())).unwrap();
+        std::fs::write(&large,format!("Value\n{}",(0..2000).map(|_|format!("{}\n","x".repeat(5000))).collect::<String>())).unwrap();
         let large_dataset=crate::register_csv_inner(path,large.to_str().unwrap()).unwrap();
-        assert_eq!(crate::analytics::dataset_for_python(path,&large_dataset.id,&control).unwrap_err().code,"input_limit");
+        assert_eq!(crate::analytics::dataset_for_python(path,&large_dataset.id,&control).unwrap_err().code,"result_limit");
         crate::notebook::update_block_inner(path,block_id,"dataforge.dataset('many.csv')",Some("python")).unwrap();
         let limited=execute(&kernels,path,note_id,block_id,"dataforge.dataset('many.csv')",&python,&uuid::Uuid::new_v4().to_string(),None,None,&control).unwrap();
         assert_eq!(limited.status,"failed");
-        assert!(limited.outputs.iter().any(|o|o.text.contains("200-row Python transfer limit")));
+        assert!(limited.outputs.iter().any(|o|o.text.contains("8 MiB")));
         let mut combined_code=String::new();
         for index in 0..5 {
             let name=format!("bulk{index}.csv");
             let file=root.join(&name);
-            std::fs::write(&file,format!("Text\n{}",(0..200).map(|_|format!("{}\n","x".repeat(3500))).collect::<String>())).unwrap();
+            std::fs::write(&file,format!("Text\n{}",(0..1000).map(|_|format!("{}\n","x".repeat(3500))).collect::<String>())).unwrap();
             crate::register_csv_inner(path,file.to_str().unwrap()).unwrap();
-            combined_code.push_str(&format!("dataforge.dataset('{name}')\n"));
+            combined_code.push_str(&format!("t{index}=dataforge.dataset('{name}')\n"));
         }
         crate::notebook::update_block_inner(path,block_id,&combined_code,Some("python")).unwrap();
         let combined=execute(&kernels,path,note_id,block_id,&combined_code,&python,&uuid::Uuid::new_v4().to_string(),None,None,&control).unwrap();
         assert_eq!(combined.status,"failed");
-        assert!(combined.outputs.iter().any(|o|o.text.contains("3 MiB Python transfer limit")));
+        assert!(combined.outputs.iter().any(|o|o.text.contains("16 MiB combined Python transfer budget")));
         std::fs::write(&source,"Name,Value,Active\nChanged,99,true\n").unwrap();
         assert_eq!(crate::analytics::dataset_for_python(path,&dataset.id,&control).err().unwrap().code,"dataset_unavailable");
+        kernels.close(); std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn large_join_flows_sql_to_python_and_back_without_using_the_preview() {
+        let Ok(python)=std::env::var("DATAFORGE_TEST_PYTHON") else { return };
+        let root=std::env::temp_dir().join(format!("dataforge-large-interop-{}",uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        let project=crate::create_project_inner("LargeInterop",root.to_str().unwrap()).unwrap();
+        let path=Path::new(&project.project.path);
+        let left=root.join("left.csv"); let right=root.join("right.csv");
+        let mut left_csv=String::from("ID,Amount,Active\n"); let mut right_csv=String::from("ID,Weight,Label\n");
+        let label="x".repeat(1000);
+        for id in 0..1500 { left_csv.push_str(&format!("{id},1.25,{}\n",id%2==0)); right_csv.push_str(&format!("{id},2.50,{}\n",if id==0 {"Café"} else {&label})); }
+        std::fs::write(&left,left_csv).unwrap(); std::fs::write(&right,right_csv).unwrap();
+        crate::register_csv_inner(path,left.to_str().unwrap()).unwrap();
+        crate::register_csv_inner(path,right.to_str().unwrap()).unwrap();
+        let note=serde_json::to_value(crate::notebook::create_notebook_inner(path,"Large").unwrap()).unwrap();
+        let note_id=note["id"].as_str().unwrap();
+        let sql="SELECT l.ID,l.Amount,l.Active,r.Weight,r.Label FROM \"left.csv\" l JOIN \"right.csv\" r ON l.ID=r.ID ORDER BY l.ID";
+        let sql_block=serde_json::to_value(crate::notebook::add_block_inner(path,note_id,"code",sql,None,None,None,Some("sql")).unwrap()).unwrap();
+        let sql_block_id=sql_block["id"].as_str().unwrap();
+        let control=crate::analytics::AnalyticsControl::default();
+        let joined=crate::analytics::run_notebook_sql_named_inner(path,"",sql_block_id,sql,Some("joined_data"),&control,uuid::Uuid::new_v4().to_string()).unwrap();
+        assert_eq!(joined.rows.len(),200); assert_eq!(joined.total_rows,Some(1500)); assert!(joined.has_more);
+        let complete=crate::named_results::resolve(&db(path).unwrap(),"joined_data").unwrap().1;
+        assert_eq!(complete.rows.len(),1500); assert_eq!(complete.rows[0][4].as_deref(),Some("Café")); assert_eq!(complete.rows[1][4].as_ref().unwrap().len(),1000);
+        assert!(serde_json::to_vec(&complete).unwrap().len()>1024*1024);
+        let code="left_name='left.csv'; right_name='right.csv'; left=dataforge.dataset(left_name); right=dataforge.dataset(right_name); assert len(left.merge(right,on='ID'))==1500; name='joined_data'; frame=dataforge.result(name); assert len(frame)==1500; assert frame.Label.iloc[0]=='Café'; assert str(frame.ID.dtype)=='Int64'; assert str(frame.Active.dtype)=='boolean'; assert str(frame.Amount.iloc[0])=='1.25'; assert frame.attrs['dataforge']['extent']=='complete'; dataforge.publish('python_large',frame.assign(Double=frame.Amount*2)); print(len(frame))";
+        let py_block=serde_json::to_value(crate::notebook::add_block_inner(path,note_id,"code",code,None,None,None,Some("python")).unwrap()).unwrap();
+        let kernels=PythonKernels::default();
+        let result=execute(&kernels,path,note_id,py_block["id"].as_str().unwrap(),code,&python,&uuid::Uuid::new_v4().to_string(),None,None,&control).unwrap();
+        assert_eq!(result.status,"succeeded","{:?}",result.outputs.iter().map(|o|o.text.as_str()).collect::<Vec<_>>());
+        assert!(result.outputs.iter().any(|o|o.text.contains("1500")));
+        let parameters:String=db(path).unwrap().query_row("SELECT parameters FROM executions WHERE id=?1",[&result.execution_id],|row|row.get(0)).unwrap();
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&parameters).unwrap()["inputs"].as_array().unwrap().len(),3);
+        assert_eq!(crate::named_results::resolve(&db(path).unwrap(),"python_large").unwrap().1.rows.len(),1500);
+        let final_sql="SELECT COUNT(*) AS n,SUM(p.Double) AS total FROM python_large p JOIN joined_data j ON p.ID=j.ID";
+        crate::notebook::update_block_inner(path,sql_block_id,final_sql,Some("sql")).unwrap();
+        let final_result=crate::analytics::run_notebook_sql_named_inner(path,"",sql_block_id,final_sql,Some("final_large"),&control,uuid::Uuid::new_v4().to_string()).unwrap();
+        assert_eq!(final_result.rows[0][0].as_deref(),Some("1500"));
+        assert_eq!(final_result.rows[0][1].as_deref(),Some("3750"));
         kernels.close(); std::fs::remove_dir_all(root).unwrap();
     }
     #[test]

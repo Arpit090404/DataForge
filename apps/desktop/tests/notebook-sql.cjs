@@ -54,7 +54,14 @@ assert.match(published, /Result name/); assert.match(published, /value="totals"/
 assert.doesNotMatch(renderToStaticMarkup(React.createElement(SqlCodePanel, { ...props, result: { ...props.result, has_more: true }, execution: { ...execution,
   parameters: JSON.stringify({ sql, result_name: 'totals' }),
 } })), /Published as/);
-assert.match(renderToStaticMarkup(React.createElement(SqlCodePanel, { ...props, result: { ...props.result, has_more: true } })), /TRUNCATED at 200 rows/);
+assert.match(renderToStaticMarkup(React.createElement(SqlCodePanel, { ...props, result: { ...props.result, has_more: true } })), /truncated legacy output/);
+const largePublished = renderToStaticMarkup(React.createElement(SqlCodePanel, { ...props,
+  result: { ...props.result, has_more: true, total_rows: 2000 },
+  execution: { ...execution, parameters: JSON.stringify({ version: 4, sql, result_name: 'large_values' }) },
+}));
+assert.match(largePublished, /Published as/);
+assert.match(largePublished, /1 of 2000 rows shown/);
+assert.match(largePublished, /bounded display preview; complete named result was published separately/);
 assert.match(html, /100 ms/);
 assert.match(html, /fingerprint/);
 assert.match(html, /&quot;sample\.csv&quot;/);

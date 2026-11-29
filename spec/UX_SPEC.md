@@ -2,6 +2,8 @@
 
 **Status:** Draft baseline. The user-supplied dark three-panel mockup is the primary reference.
 
+**Revised 2026-11-29:** Notebook SQL Code displays at most 200 preview rows while complete SQL and Python named results may be larger within explicit analytical byte and row budgets. The Code preview states its relationship to the complete table. Python dataset and result references may use variables. The sidebar layout and design tokens remain as revised below.
+
 ## Notebook Data Explorer amendment (2026-11-27)
 
 **Revised 2026-11-28:** Notebook keeps the resizable left Sources rail and central canvas without a right inspector. Sources retains its refresh and register glyphs, while the duplicate Add CSV footer is removed. A compact search glyph opens an inline search field that filters source names and named results. One Session Results row above the rail footer expands an inline list upward, shrinking the scrollable Sources area rather than opening a floating popup. It contains all project-backed named results, including persisted historical and unavailable records, without a second section. Distinct table and spreadsheet glyphs identify Python DataFrames and SQL tables; names and metadata use muted colors. Result entries show known complete row counts, typed columns, status, copyable SQL/Python references, and provenance; release uses the shared destructive confirmation. The section refreshes on publication, release, source changes, and project switches, and is hidden in Chat and Dashboard. Display previews remain within Code cells and are never reusable results. This revision supersedes the earlier right-inspector and popup layouts in this section and older Notebook inspector wording below.

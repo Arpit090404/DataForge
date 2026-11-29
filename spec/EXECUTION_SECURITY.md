@@ -2,11 +2,21 @@
 
 **Status:** Requirements baseline. Typed analytics and explicit trusted-user Notebook SQL/Python are implemented; autonomous code and OS-confined execution remain unavailable.
 
+## Larger trusted Notebook handoff (2026-11-29)
+
+Each complete table also has a 1,000,000-cell cap so small null values cannot bypass the memory budget.
+
+SQL and Python analytical tables are complete only after the host validates the 8 MiB/100,000-row per-table budget. SQL worker requests containing named result rows are capped at 32 MiB; Python has a 16 MiB combined input and publication budget. Oversize tables fail without a reusable result. SQL display output remains a separately bounded 200-row preview with an exact complete row count; its `has_more` flag describes only that preview. The version-3 Python bridge resolves dynamic names through Jupyter stdin requests to the Rust host during execution. The host still checks active-project ownership, ready source status, aliases, stable IDs, and transfer size and records the resolved identities in execution provenance. Other interactive Python prompts are rejected by this bridge. Named results remain content-addressed project-owned blobs with explicit release and reference-aware cleanup; schema version 7 stores small row-count/schema metadata for listing. No external project path or storage write handle is supplied by the DataForge input helper. The Python kernel retains its normal user privileges, and neither it nor the SQL child has tested OS memory isolation.
+
 ## Named result handoff (2026-11-27)
+
+This records the initial small-table handoff; the 2026-11-29 section supersedes its transfer and preview bounds.
 
 Named results are host-owned project records backed by validated content-addressed blobs. A SQL query child receives only explicitly referenced complete table rows and query-local view names; it cannot publish directly to project storage. The trusted Python bridge may stage a bounded DataFrame, but the Rust host commits it only after a successful matching execution. Names and result IDs are resolved within the active project. A release tombstones the record and removes its blob reference; cleanup does not remove bytes still referenced by a saved Code output or another result. A preview with `has_more=true` cannot be published or transferred as complete input. These controls preserve the existing trusted local-user boundary; the Python kernel retains normal account privileges and the SQL child is not an OS sandbox.
 
 ## Named dataset handoff (2026-11-27)
+
+This records the initial literal-name handoff; the 2026-11-29 section supersedes its Python request and size bounds.
 
 The Rust host resolves project dataset names and stable IDs, checks ready status and source limits, and pins existing on-demand DuckDB representations before trusted local-user SQL or Python execution. SQL query children create temporary named views on a read-only DuckDB connection; the host records all exposed input identities and versions. The Python bridge requests only literal dataset names found during source preflight. The host returns bounded typed rows with provenance and rejects a dataset over 200 rows, a table over 1 MiB, or combined inputs over 3 MiB. It also rejects a truncated saved SQL result as a complete Python input. No dataset path, project database connection, or project write handle is passed through this API. The trusted Python kernel still has the user's normal OS privileges independently of the handoff; SQL's query-local views and name matching are not an authorization parser or an OS sandbox. Dynamic Python name expressions are unavailable in this phase.
 

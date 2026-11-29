@@ -1,4 +1,4 @@
-"""Trusted local Notebook bridge. Protocol: one JSON object per line, version 2."""
+"""Trusted local Notebook bridge. Protocol: one JSON object per line, version 3."""
 import ast
 import base64
 import binascii
@@ -115,13 +115,13 @@ def output_size(item):
 
 def send(value):
     with lock:
-        sys.stdout.write(json.dumps({"version": 2, **value}, ensure_ascii=True) + "\n")
+        sys.stdout.write(json.dumps({"version": 3, **value}, ensure_ascii=True) + "\n")
         sys.stdout.flush()
 
 
 def install_inputs(inputs):
     # Silent setup does not consume a user execution count or echo transferred values.
-    payload = json.dumps(inputs, ensure_ascii=True)
+    payload = json.dumps(inputs, ensure_ascii=False)
     setup = '''import json as _df_json
 from decimal import Decimal as _df_Decimal
 class _DataForgeInputs:
@@ -130,8 +130,17 @@ class _DataForgeInputs:
         self._publications = {}
     def _frame(self, kind, selected_id=None):
         import pandas as _df_pd
+        if selected_id is not None and not isinstance(selected_id, str):
+            raise ValueError("Use a registered dataset or result name")
         matches = [item for item in self._inputs if item["kind"] == kind and
                    (selected_id is None or selected_id in (item["id"], item.get("name")))]
+        if not matches and selected_id is not None:
+            response = _df_json.loads(input("DATAFORGE_INPUT:" + kind + ":" + selected_id))
+            if response.get("error"):
+                raise ValueError(response["error"])
+            item = response["input"]
+            self._inputs.append(item)
+            matches = [item]
         if len(matches) != 1:
             raise ValueError("Dataset unavailable or ambiguous. Use a registered name or stable dataset_<id> handle")
         item = matches[0]
@@ -168,8 +177,8 @@ class _DataForgeInputs:
             raise ValueError("Publish requires a result name and Pandas DataFrame")
         if name in self._publications:
             raise ValueError("Publish each result name once per cell")
-        if len(frame) > 200 or len(frame.columns) == 0 or len(frame.columns) > 128:
-            raise ValueError("Published results require 1-128 columns and at most 200 complete rows")
+        if len(frame) > 100000 or len(frame.columns) == 0 or len(frame.columns) > 128 or len(frame) * len(frame.columns) > 1000000:
+            raise ValueError("Published results require 1-128 columns, at most 100,000 complete rows, and at most 1,000,000 cells")
         names = list(frame.columns)
         if any(not isinstance(n, str) or not n or len(n) > 255 for n in names) or len({n.lower() for n in names}) != len(names):
             raise ValueError("Published results require unique nonempty text column names")
@@ -200,12 +209,15 @@ class _DataForgeInputs:
                     raise ValueError("Published DataFrames must contain scalar values")
             rows.append(values)
         item = {"name": name, "columns": columns, "rows": rows}
-        if len(_df_json.dumps(item).encode("utf-8")) > 1024 * 1024:
-            raise ValueError("Published result exceeds the 1 MiB limit")
+        if len(_df_json.dumps(item).encode("utf-8")) > 8 * 1024 * 1024:
+            raise ValueError("Published result exceeds the 8 MiB analytical limit")
         self._publications[name] = item
         return frame
     def _export(self):
-        return _df_json.dumps(list(self._publications.values()), ensure_ascii=True)
+        payload = _df_json.dumps(list(self._publications.values()), ensure_ascii=True)
+        if len(payload.encode("utf-8")) > 16 * 1024 * 1024:
+            raise ValueError("Published results exceed the 16 MiB combined budget")
+        return payload
 dataforge = _DataForgeInputs(''' + repr(payload) + ''')'''
     message_id = client.execute(setup, silent=True, store_history=False, allow_stdin=False)
     deadline = time.monotonic() + 15
@@ -231,39 +243,33 @@ def execute(command):
     publications = []
     try:
         inputs = list(command.get("inputs", []))
-        names = []
-        result_names = []
-        try:
-            parsed = ast.parse(command["code"])
-        except SyntaxError:
-            parsed = None  # IPython syntax remains the kernel's responsibility.
-        for node in ast.walk(parsed) if parsed is not None else ():
-            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name) and node.func.value.id == "dataforge" and node.func.attr == "dataset":
-                if not node.args or not isinstance(node.args[0], ast.Constant) or not isinstance(node.args[0].value, str):
-                    if not inputs:
-                        raise ValueError("Use a literal registered dataset name in dataforge.dataset(\"name\")")
-                    continue
-                if node.args[0].value not in names and not any(item.get("name") == node.args[0].value or item["id"] == node.args[0].value for item in inputs):
-                    names.append(node.args[0].value)
-            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name) and node.func.value.id == "dataforge" and node.func.attr == "result":
-                if not node.args or not isinstance(node.args[0], ast.Constant) or not isinstance(node.args[0].value, str):
-                    raise ValueError("Use a literal published result name in dataforge.result(\"name\")")
-                if node.args[0].value not in result_names:
-                    result_names.append(node.args[0].value)
-        if names or result_names:
-            input_ready.clear()
-            input_response.clear()
-            pending_input_id = command["id"]
-            send({"id": command["id"], "status": "input_request", "names": names, "result_names": result_names})
-            if not input_ready.wait(30):
-                raise TimeoutError("Dataset input request timed out")
-            if input_response.get("error"):
-                raise ValueError(input_response["error"])
-            inputs.extend(input_response.get("inputs", []))
         install_inputs(inputs)
-        message_id = client.execute(command["code"], store_history=True, allow_stdin=False, stop_on_error=True)
+        message_id = client.execute(command["code"], store_history=True, allow_stdin=True, stop_on_error=True)
         deadline = time.monotonic() + 60
         while time.monotonic() < deadline:
+            try:
+                request = client.get_stdin_msg(timeout=0.01)
+            except Exception:
+                request = None
+            if request and request.get("parent_header", {}).get("msg_id") == message_id:
+                prompt = request.get("content", {}).get("prompt", "")
+                parts = prompt.split(":", 2)
+                if len(parts) != 3 or parts[0] != "DATAFORGE_INPUT" or parts[1] not in ("dataset", "named_result") or not parts[2]:
+                    client.input(json.dumps({"error": "Interactive input is unavailable in Notebook cells"}))
+                    continue
+                input_ready.clear()
+                input_response.clear()
+                pending_input_id = command["id"]
+                send({"id": command["id"], "status": "input_request", "kind": parts[1], "name": parts[2]})
+                if not input_ready.wait(30):
+                    client.input(json.dumps({"error": "Analytical input request timed out"}))
+                elif input_response.get("error"):
+                    client.input(json.dumps({"error": input_response["error"]}))
+                else:
+                    item = input_response["input"]
+                    inputs.append(item)
+                    client.input(json.dumps({"input": item}, ensure_ascii=False))
+                pending_input_id = None
             try:
                 event = client.get_iopub_msg(timeout=0.2)
             except Exception:
@@ -328,7 +334,7 @@ try:
         command = {}
         try:
             command = json.loads(line)
-            if command.get("version") != 2:
+            if command.get("version") != 3:
                 raise ValueError("Unsupported bridge version")
             action = command.get("action")
             if action == "execute":

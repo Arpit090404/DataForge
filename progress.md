@@ -1,7 +1,17 @@
 # DataForge progress
 
-**Updated:** 2026-11-28
-**Current state:** The local CSV, typed DuckDB analytics, and explicit trusted-user Notebook SQL/Python slices are implemented. Notebook Code cells can access multiple registered datasets and published bounded results by name. The Notebook left Sources rail has one Session Results drop-up and compact search. Full Milestone 1 and autonomous code execution remain incomplete.
+**Updated:** 2026-11-29
+**Current state:** The local CSV, typed DuckDB analytics, and explicit trusted-user Notebook SQL/Python slices are implemented. Notebook Code cells can access multiple registered datasets and complete, byte-bounded named results by name or stable handle. Python names may be dynamic variables; SQL Code displays only a bounded preview of its separate analytical result. The Notebook left Sources rail retains one Session Results drop-up and compact search. Full Milestone 1 and autonomous code execution remain incomplete.
+
+## Bounded analytical tables and dynamic references (2026-11-29)
+
+Complete tables also have a 1,000,000-cell cap so small values cannot cause unbounded row-object allocation.
+
+SQL Code runs now reject a complete table above 8 MiB or 100,000 rows and publish successful complete tables under stable named-result IDs. Their Code snapshots and frontend responses remain bounded to 200 preview rows and about 0.5 MiB of values, with exact complete row counts and explicit preview state. SQL result-to-result joins can read larger saved tables under a 32 MiB combined worker-message budget. Python's version-3 bridge resolves `dataforge.dataset(name)` and `dataforge.result(name)` during execution through the host, allowing variables, multi-source joins, and missing-name errors without loading all registrations first. Each typed Python input or publication is capped at 8 MiB/100,000 rows; combined per-cell inputs and publications are capped at 16 MiB. The selected `sql_result()` helper reads the complete named table, not its preview. Project schema version 7 stores result row count and column metadata for Explorer listing without loading full blobs; existing result metadata is backfilled during migration. Stable IDs, source/result provenance, alias history, release, and reference-aware blob cleanup remain host-owned. The sidebar and font changes were retained.
+
+**Arrow decision:** Reviewed DuckDB/Arrow exchange and Arrow IPC. No new dependency was added: the current typed JSON exchange is explicitly bounded, while Arrow IPC would require a Rust writer/reader and PyArrow in each chosen Python environment. Revisit if measured workloads need transfers above the present budgets.
+
+**Verification:** `cargo test --lib` passed all 45 tests with a temporary real Python kernel, including a 1,500-row multi-source SQL/Python join, a complete result over 1 MiB, Unicode text and integer/decimal/boolean preservation within the current type model, dynamic references, explicit 8/16 MiB rejection, schema-version-6 migration, and named-result release/cleanup. `npm.cmd run tauri:build` passed design/form checks, TypeScript, Vite, and native release compilation. Focused `node tests/notebook-sql.cjs` and `node tests/notebook-session-results.cjs` passed after the final preview copy change. `git diff --check` passed with line-ending warnings only. The refreshed executable is 39,804,928 bytes with SHA-256 `57C50F59151F1B663EF5B0D19EEE2CEE588FA5D14E76F16796F096C97903E807`. The ignored test environment was removed. Native UI click-through and measured memory use at the configured limits remain untested.
 
 ## T3 Code inspired sidebar typography (2026-11-28)
 

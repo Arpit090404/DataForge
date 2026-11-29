@@ -12,7 +12,7 @@ mod notebook;
 mod python_kernel;
 mod code_outputs;
 
-const SCHEMA_VERSION: i64 = 6;
+const SCHEMA_VERSION: i64 = 7;
 const MAX_SCAN_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_SCAN_ROWS: usize = 20_000;
 const MAX_COLUMNS: usize = 128;
@@ -92,7 +92,8 @@ fn db(project: &Path) -> Result<Connection> {
         else if current == 3 { notebook::migrate_v3_to_v4(&conn)?; }
         if current <= 4 { code_outputs::create_tables(&conn)?; }
         if current <= 5 { named_results::create_tables(&conn)?; }
-        conn.execute_batch("PRAGMA user_version = 6; COMMIT").map_err(|_| storage_error())?;
+        else if current == 6 { named_results::migrate_v6_to_v7(&conn)?; }
+        conn.execute_batch("PRAGMA user_version = 7; COMMIT").map_err(|_| storage_error())?;
     } else if version != SCHEMA_VERSION {
         return Err(error("unsupported_project", "This project uses an unsupported metadata version."));
     }
@@ -138,7 +139,7 @@ fn create_project_inner(name: &str, location: &str) -> Result<ProjectState> {
     notebook::create_tables(&conn)?;
     code_outputs::create_tables(&conn)?;
     named_results::create_tables(&conn)?;
-    conn.execute_batch("PRAGMA user_version = 6; COMMIT;").map_err(|_| storage_error())?;
+    conn.execute_batch("PRAGMA user_version = 7; COMMIT;").map_err(|_| storage_error())?;
     conn.execute("INSERT INTO project (id,name,created_at) VALUES (?1,?2,?3)",
         params![uuid::Uuid::new_v4().to_string(), name, now()]).map_err(|_| storage_error())?;
     Ok(ProjectState { project: project_record(&conn, &path)?, datasets: Vec::new() })
@@ -543,7 +544,7 @@ mod tests {
         assert_eq!(open_project_inner(&created.project.path).unwrap().project.id, created.project.id);
         assert_eq!(create_project_inner("Study", root.to_str().unwrap()).unwrap_err().code, "project_exists");
         let conn = db(Path::new(&created.project.path)).unwrap();
-        conn.pragma_update(None, "user_version", 7).unwrap();
+        conn.pragma_update(None, "user_version", 8).unwrap();
         drop(conn);
         assert_eq!(open_project_inner(&created.project.path).unwrap_err().code, "unsupported_project");
         fs::remove_dir_all(root).unwrap();
@@ -566,9 +567,29 @@ mod tests {
         let reopened=open_project_inner(&project.project.path).unwrap();
         assert_eq!(reopened.project.id,project.project.id);
         let conn=db(path).unwrap();
-        assert_eq!(conn.pragma_query_value(None,"user_version",|row|row.get::<_,i64>(0)).unwrap(),6);
+        assert_eq!(conn.pragma_query_value(None,"user_version",|row|row.get::<_,i64>(0)).unwrap(),7);
         assert_eq!(crate::named_results::list(path).unwrap().len(),0);
         drop(conn); fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn version_six_named_results_gain_lightweight_explorer_metadata() {
+        let root=fixture(); let project=create_project_inner("ResultMigration",root.to_str().unwrap()).unwrap();
+        let path=Path::new(&project.project.path); let conn=db(path).unwrap();
+        let execution=uuid::Uuid::new_v4().to_string();
+        conn.execute("INSERT INTO executions(id,project_id,dataset_id,source_fingerprint,operation_type,parameters,started_at,status,schema_version)
+            VALUES (?1,?2,'','','sql','{}',?3,'succeeded',3)",params![execution,project.project.id,now()]).unwrap();
+        let table=named_results::Table{columns:vec![analytics::ResultColumn{name:"Value".into(),data_type:"integer".into()}],
+            rows:vec![vec![Some("1".into())],vec![Some("2".into())]]};
+        named_results::publish(&conn,"saved_values",&execution,&table,None).unwrap();
+        conn.execute_batch("ALTER TABLE named_results DROP COLUMN row_count;
+            ALTER TABLE named_results DROP COLUMN columns_json; PRAGMA user_version = 6;").unwrap();
+        drop(conn);
+        open_project_inner(&project.project.path).unwrap();
+        let explored=named_results::explore(path).unwrap();
+        assert_eq!(explored[0].row_count,Some(2));
+        assert_eq!(explored[0].columns[0].data_type,"integer");
+        assert_eq!(named_results::resolve(&db(path).unwrap(),"saved_values").unwrap().1.rows,table.rows);
+        fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn legacy_project_gains_analytics_tables() {
@@ -579,7 +600,7 @@ mod tests {
         let reopened = open_project_inner(&project.project.path).unwrap();
         assert_eq!(reopened.project.id, project.project.id);
         let conn = db(Path::new(&project.project.path)).unwrap();
-        assert_eq!(conn.pragma_query_value::<i64, _>(None, "user_version", |r| r.get(0)).unwrap(), 6);
+        assert_eq!(conn.pragma_query_value::<i64, _>(None, "user_version", |r| r.get(0)).unwrap(), 7);
         assert!(conn.prepare("SELECT id FROM representations").is_ok());
         drop(conn); fs::remove_dir_all(root).unwrap();
     }
@@ -591,7 +612,7 @@ mod tests {
         drop(conn);
         assert!(notebook::create_notebook_inner(Path::new(&project.project.path), "Notes").is_ok());
         let conn = db(Path::new(&project.project.path)).unwrap();
-        assert_eq!(conn.pragma_query_value::<i64, _>(None, "user_version", |r| r.get(0)).unwrap(), 6);
+        assert_eq!(conn.pragma_query_value::<i64, _>(None, "user_version", |r| r.get(0)).unwrap(), 7);
         drop(conn); fs::remove_dir_all(root).unwrap();
     }
     #[test]
@@ -602,7 +623,7 @@ mod tests {
         drop(conn);
         open_project_inner(&project.project.path).unwrap();
         let conn=db(path).unwrap();
-        assert_eq!(conn.pragma_query_value::<i64,_>(None,"user_version",|r|r.get(0)).unwrap(),6);
+        assert_eq!(conn.pragma_query_value::<i64,_>(None,"user_version",|r|r.get(0)).unwrap(),7);
         assert!(conn.prepare("SELECT payload_hash FROM code_execution_outputs").is_ok());
         drop(conn); fs::remove_dir_all(root).unwrap();
     }
@@ -627,7 +648,7 @@ mod tests {
         drop(conn);
         notebook::get_notebook_inner(path,"old-note").unwrap();
         let conn=db(path).unwrap();
-        assert_eq!(conn.pragma_query_value::<i64, _>(None,"user_version",|r|r.get(0)).unwrap(),6);
+        assert_eq!(conn.pragma_query_value::<i64, _>(None,"user_version",|r|r.get(0)).unwrap(),7);
         let rows:Vec<(String,String,String,Option<String>,Option<String>)>=conn.prepare(
             "SELECT id,kind,content,execution_id,language FROM notebook_blocks WHERE notebook_id='old-note' ORDER BY position"
         ).unwrap().query_map([],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?)))
