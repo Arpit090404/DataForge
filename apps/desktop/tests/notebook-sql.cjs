@@ -43,6 +43,7 @@ const props = { sqlText: sql, sources: [{ id: 'dataset', name: 'sample.csv', sta
   execution, error: undefined, running: false, disabled: false, canCancel: false, onRun() {}, onCancel() {} };
 const html = renderToStaticMarkup(React.createElement(SqlCodePanel, props));
 assert.match(html, /Run SQL/);
+assert.match(html, /<summary>SQL access and trust<\/summary>/);
 assert.match(html, /local.*privileges/);
 assert.match(html, /not an OS sandbox/);
 assert.match(html, /Ada/);
@@ -64,14 +65,8 @@ assert.match(largePublished, /1 of 2000 rows shown/);
 assert.match(largePublished, /bounded display preview; complete named result was published separately/);
 assert.match(html, /100 ms/);
 assert.match(html, /fingerprint/);
-assert.match(html, /&quot;sample\.csv&quot;/);
 assert.doesNotMatch(html, /Choose source/);
-const collisions = renderToStaticMarkup(React.createElement(SqlCodePanel, { ...props, sources: [
-  { id: '11111111-1111-1111-1111-111111111111', name: 'shared.csv', status: 'ready' },
-  { id: '22222222-2222-2222-2222-222222222222', name: 'shared.csv', status: 'ready' },
-] }));
-assert.match(collisions, /dataset_11111111111111111111111111111111/);
-assert.match(collisions, /dataset_22222222222222222222222222222222/);
+assert.doesNotMatch(html, /Available datasets/);
 const multi = renderToStaticMarkup(React.createElement(SqlCodePanel, { ...props, execution: { ...execution,
   parameters: JSON.stringify({ sql, inputs: [
     { dataset_id: 'first', source_fingerprint: 'hash-a', representation_id: 'rep-a' },
@@ -85,20 +80,17 @@ assert.match(renderToStaticMarkup(React.createElement(SqlCodePanel, { ...props, 
 assert.match(renderToStaticMarkup(React.createElement(SqlCodePanel, { ...props, result: { ...props.result, restored: true } })), /Stored output from an earlier execution/);
 console.log('Notebook SQL output and provenance rendering passed.');
 const pythonHtml = renderToStaticMarkup(React.createElement(PythonCodePanel, {
-  environments: [{ path: 'C:/python.exe', version: '3.12' }], selected: 'C:/python.exe', onSelect() {}, onBrowse() {},
-  onRun() {}, onInterrupt() {}, onRestart() {}, running: false, disabled: false, code: 'print(1)',
-  sources: [{ id: 'dataset', name: 'sample.csv', status: 'ready' }],
-  sqlExecutions: [execution], sqlExecutionId: execution.id, onSqlExecutionChange() {},
+  selected: 'C:/python.exe', running: false, code: 'print(1)',
   result: { status: 'succeeded', count: 2, duration_ms: 15, python: '3.12', outputs: [{ kind: 'stdout', text: 'hello' }, { kind: 'result', text: '7' }] },
 }));
-assert.match(pythonHtml, /Run Python/);
+assert.doesNotMatch(pythonHtml, /Run Python|SQL result|Available datasets/);
+assert.match(pythonHtml, /<summary>Python access and trust<\/summary>/);
 assert.match(pythonHtml, /local.*privileges|full file and network privileges/); assert.match(pythonHtml, /hello/); assert.match(pythonHtml, /7/);
-assert.match(pythonHtml, /dataforge\.dataset\(&quot;sample\.csv&quot;\)/); assert.doesNotMatch(pythonHtml, /<label>Dataset/);
+assert.match(pythonHtml, /In \[2\]/); assert.doesNotMatch(pythonHtml, /<label>Dataset/);
 assert.match(pythonHtml, /dataforge\.result/); assert.match(pythonHtml, /dataforge\.publish/);
-assert.match(pythonHtml, /sample\.csv/); assert.match(pythonHtml, /execution/);
+assert.match(pythonHtml, /dataforge\.file/); assert.match(pythonHtml, /pd\.read_csv/);
 const restoredPython = renderToStaticMarkup(React.createElement(PythonCodePanel, {
-  environments: [], selected: '', onSelect() {}, onBrowse() {}, onRun() {}, onInterrupt() {}, onRestart() {},
-  running: false, disabled: false, code: 'print(2)',
+  selected: '', running: false, code: 'print(2)',
   result: { status: 'succeeded', count: 1, duration_ms: 10, python: '3.12', recorded_code: 'print(1)', restored: true,
     outputs: [{ kind: 'stdout', text: '1' }] },
 }));
@@ -106,10 +98,13 @@ assert.match(restoredPython, /Code changed since run/);
 assert.match(restoredPython, /kernel state was not restored/);
 assert.match(restoredPython, /Notebook options.*Choose executable/);
 const missingPython = renderToStaticMarkup(React.createElement(PythonCodePanel, {
-  selected: '', onRun() {}, onInterrupt() {}, running: false, disabled: false, code: 'print(1)',
+  selected: '', running: false, code: 'print(1)',
   error: 'No compatible Python was found automatically. Open Notebook options, then Python environment, then Choose executable.',
 }));
 assert.equal((missingPython.match(/No compatible Python was found automatically/g) ?? []).length, 1);
+const notebookSource = fs.readFileSync(filename, 'utf8');
+assert.match(notebookSource, /sqlExecutionId: null/);
+assert.doesNotMatch(notebookSource, /pythonSqlInputs|setPythonSqlInputs|onSqlExecutionChange|RunningÃ|Ã‚Â·/);
 console.log('Notebook Python controls and output rendering passed.');
 const table = renderToStaticMarkup(React.createElement(PythonOutputView, { output: {
   kind: 'table', text: 'plain fallback', columns: ['name'], rows: [['<script>window.evil=true</script>']], truncated: true,

@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { ChevronDown, ChevronUp, FileSpreadsheet, Table2 } from 'lucide-react';
-import { Badge } from './components/ui/badge';
+import { Braces, ChevronDown, ChevronUp, Database, Table2 } from 'lucide-react';
 import { Button } from './components/ui/button';
 import { ConfirmationDialog } from './components/ui/dialog';
 import { pythonReference, resultAccessName, sqlReference } from './notebookDataRefs';
@@ -12,8 +11,21 @@ export type SessionResult = { id: string; name: string | null; execution_id: str
   available: boolean; stale: boolean; columns: Column[]; row_count: number | null; operation_type: string;
   provenance: { inputs?: unknown[]; result_inputs?: unknown[] } | null };
 
-export function matchesResult(term: string, result: SessionResult): boolean {
-  return !term || `${result.name ?? ''} ${result.id} ${result.columns.map(column => `${column.name} ${column.data_type}`).join(' ')}`.toLowerCase().includes(term.toLowerCase());
+export function matchesResult(term: string, result: SessionResult, source = ''): boolean {
+  return !term || `${result.name ?? ''} ${result.id} ${source} ${result.columns.map(column => `${column.name} ${column.data_type}`).join(' ')}`.toLowerCase().includes(term.toLowerCase());
+}
+
+export function resultSource(item: SessionResult, datasets: Dataset[]): string {
+  const names: string[] = [];
+  for (const raw of [...(item.provenance?.inputs ?? []), ...(item.provenance?.result_inputs ?? [])]) {
+    if (!raw || typeof raw !== 'object') continue;
+    const input = raw as { id?: string; dataset_id?: string; result_id?: string; name?: string | null; names?: string[] };
+    const dataset = datasets.find(source => source.id === (input.dataset_id ?? input.id));
+    const name = dataset?.name ?? input.name ?? input.names?.find(value => !value.startsWith('dataset_'))
+      ?? (input.result_id ? `result_${input.result_id.replaceAll('-', '')}` : undefined);
+    if (name && !names.includes(name)) names.push(name);
+  }
+  return names.length ? names.join(' · ') : 'Source unavailable';
 }
 
 function message(error: unknown): string {
@@ -25,20 +37,18 @@ function message(error: unknown): string {
   return 'Session results could not be loaded.';
 }
 
-export function SessionResultItem({ item, selected, onSelect, onCopy, onRelease }: {
-  item: SessionResult; selected: boolean; onSelect: () => void;
+export function SessionResultItem({ item, source, selected, onSelect, onCopy, onRelease }: {
+  item: SessionResult; source: string; selected: boolean; onSelect: () => void;
   onCopy: (language: 'SQL' | 'Python') => void; onRelease: () => void;
 }) {
   return <div className="session-result-item">
-    <span className="session-result-glyph" title={item.operation_type === 'python' ? 'Python DataFrame' : 'SQL table'}>{item.operation_type === 'python' ? <Table2 size={16} aria-hidden="true"/> : <FileSpreadsheet size={16} aria-hidden="true"/>}</span>
-    <button className="session-result-select" aria-pressed={selected} onClick={onSelect}>
+    <span className={`session-result-glyph session-result-glyph--${item.operation_type === 'python' ? 'python' : 'sql'}`} title={item.operation_type === 'python' ? 'Python DataFrame' : 'SQL table'}>{item.operation_type === 'python' ? <Braces size={16} aria-hidden="true"/> : <Database size={16} aria-hidden="true"/>}</span>
+    <button className="session-result-select" aria-expanded={selected} aria-label={`${item.name ?? `result_${item.id.replaceAll('-', '')}`}, source ${source}, ${!item.available ? 'unavailable' : item.stale ? 'stale' : 'complete'}`} onClick={onSelect}>
       <span className="session-result-name">{item.name ?? `result_${item.id.replaceAll('-', '')}`}</span>
-      <span className="session-result-meta">{item.operation_type === 'python' ? 'DataFrame' : 'SQL table'} · {item.row_count === null ? 'Rows unavailable' : `${item.row_count.toLocaleString()} complete rows`} · {item.columns.length ? `${item.columns.length} columns` : 'Schema unavailable'}</span>
+      <span className="session-result-meta">{source}</span>
     </button>
-    <Badge status={!item.available ? 'missing' : item.stale ? 'changed' : 'ready'}>{!item.available ? 'Unavailable' : item.stale ? 'Stale' : 'Complete'}</Badge>
-    {!!item.columns.length && <div className="session-result-types">{item.columns.map(column => `${column.name}: ${column.data_type}`).join(' · ')}</div>}
     {selected && <div className="session-result-details">
-      <p>{item.available ? 'Complete saved table, available after reopening the project.' : 'Released or damaged result; unavailable as an analytical input.'}</p>
+      <p>{!item.available ? 'Unavailable: released or damaged result.' : item.stale ? 'Stale: an input has changed.' : 'Complete saved table, available after reopening the project.'} {item.row_count === null ? 'Rows unavailable.' : `${item.row_count.toLocaleString()} complete rows.`}</p>
       {!!item.columns.length && <div className="session-result-schema">{item.columns.map(column => <div key={column.name}><span>{column.name}</span><small>{column.data_type}</small></div>)}</div>}
       <div className="session-result-actions"><Button variant="ghost" size="small" disabled={!item.available} onClick={() => onCopy('SQL')}>Copy SQL</Button><Button variant="ghost" size="small" disabled={!item.available} onClick={() => onCopy('Python')}>Copy Python</Button>{item.available && <Button variant="ghost" size="small" onClick={onRelease}>Release</Button>}</div>
       <details><summary>Provenance</summary><dl><div><dt>Result ID</dt><dd>{item.id}</dd></div><div><dt>Execution ID</dt><dd>{item.execution_id}</dd></div><div><dt>Produced by</dt><dd>{item.operation_type.toUpperCase()}</dd></div><div><dt>Created</dt><dd>{item.created_at}</dd></div></dl><pre>{JSON.stringify({ inputs: item.provenance?.inputs ?? [], result_inputs: item.provenance?.result_inputs ?? [] }, null, 2)}</pre></details>
@@ -81,12 +91,12 @@ export default function NotebookSessionResults({ projectId, datasets, revision, 
     catch (failure) { setError(message(failure)); }
   }
 
-  const visible = results.filter(item => matchesResult(search.trim(), item));
+  const visible = results.filter(item => matchesResult(search.trim(), item, resultSource(item, datasets)));
   return <section className="session-results-rail" aria-label="Session Results">
       {expanded && <div className="session-results-list" id="session-results-list" role="region" aria-label="Named results">
         {error && <p className="inline-error" role="alert">{error}</p>}{notice && <p className="session-results-notice" role="status">{notice}</p>}
         {loading ? <p className="session-results-empty" role="status">Loading results…</p> : visible.length ? visible.map(item =>
-          <SessionResultItem key={item.id} item={item} selected={selectedId === item.id} onSelect={() => setSelectedId(item.id)} onCopy={language => void copy(item, language)} onRelease={() => setReleaseTarget(item)}/>)
+          <SessionResultItem key={item.id} item={item} source={resultSource(item, datasets)} selected={selectedId === item.id} onSelect={() => setSelectedId(current => current === item.id ? null : item.id)} onCopy={language => void copy(item, language)} onRelease={() => setReleaseTarget(item)}/>)
           : <p className="session-results-empty">{search ? 'No matching results.' : 'No named results yet.'}</p>}
       </div>}
       <Button variant="ghost" size="small" className="session-results-trigger" aria-expanded={expanded} aria-controls={expanded ? 'session-results-list' : undefined} onClick={() => setExpanded(open => !open)}>

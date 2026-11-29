@@ -137,7 +137,7 @@ pub(super) fn list(project: &Path) -> Result<Vec<NamedResult>> {
         let recorded:serde_json::Value=serde_json::from_str(&parameters).unwrap_or_default();
         let inputs=recorded["inputs"].as_array();
         let stale=name.is_none() || inputs.is_none_or(|items|items.iter().any(|input| {
-            let Some(dataset_id)=input.get("dataset_id").or_else(||if input["kind"]=="dataset" {input.get("id")} else {None}).and_then(|id|id.as_str()) else {return false};
+            let Some(dataset_id)=input.get("dataset_id").or_else(||if matches!(input["kind"].as_str(),Some("dataset"|"file_reference")) {input.get("id")} else {None}).and_then(|id|id.as_str()) else {return false};
             datasets.iter().find(|dataset|dataset.id==dataset_id).is_none_or(|dataset|dataset.status!="ready")
         }));
         Ok(NamedResult{id:r.get(0)?,name,execution_id:r.get(2)?,created_at:r.get(3)?,available:r.get(4)?,stale})

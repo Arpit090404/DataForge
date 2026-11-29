@@ -14,7 +14,7 @@ assert.match(tokens, /--font-family-ui:"Inter Variable",Inter,"Segoe UI",Arial,s
 for (const selector of ['.sidebar-search-trigger', '.left-sidebar .source-name', '.session-results-trigger', '.session-result-name']) {
   assert.match(rules, new RegExp(`${selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\{[^}]*font-size:var\\(--font-size-component\\)`), `${selector} must use the sidebar primary text role`);
 }
-for (const selector of ['.left-sidebar .source-meta', '.session-result-meta,.session-result-types']) {
+for (const selector of ['.left-sidebar .source-meta', '.session-result-meta']) {
   assert.match(rules, new RegExp(`${selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\{[^}]*font-size:var\\(--font-size-secondary\\)`), `${selector} must use the sidebar supporting text role`);
 }
 for (const token of ['app-bg', 'sidebar', 'surface', 'surface-secondary', 'surface-elevated', 'hover', 'selected', 'text', 'text-secondary', 'text-muted', 'border', 'input-border', 'focus-ring', 'action', 'destructive', 'success', 'warning', 'error']) {

@@ -123,6 +123,18 @@ export default function App() {
   const [resultRevision, setResultRevision] = useState(0);
   const [sidebarSearchOpen, setSidebarSearchOpen] = useState(false);
   const [sidebarSearch, setSidebarSearch] = useState('');
+  const sidebarSearchRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!sidebarSearchOpen) return;
+    const dismiss = (event: globalThis.PointerEvent) => {
+      if (event.target instanceof Node && !sidebarSearchRef.current?.contains(event.target)) {
+        setSidebarSearchOpen(false);
+        setSidebarSearch('');
+      }
+    };
+    document.addEventListener('pointerdown', dismiss);
+    return () => document.removeEventListener('pointerdown', dismiss);
+  }, [sidebarSearchOpen]);
   useEffect(() => {
     const warn = (event: BeforeUnloadEvent) => { if (notebookDirty) { event.preventDefault(); event.returnValue = ''; } };
     window.addEventListener('beforeunload', warn);
@@ -298,7 +310,7 @@ export default function App() {
           <div className="section-empty"><MessageSquare size={16}/><span>No threads yet</span><small>Agent investigations are coming later.</small></div>
         </div>
         <div className="sources-section">
-          {notebookMode && <div className="sidebar-search-row">{sidebarSearchOpen ? <><Search size={16} aria-hidden="true"/><Input autoFocus aria-label="Search sources and session results" value={sidebarSearch} onChange={event => setSidebarSearch(event.target.value)} placeholder="Search"/><IconButton label="Close search" onClick={() => { setSidebarSearchOpen(false); setSidebarSearch(''); }}><X size={16}/></IconButton></> : <Button variant="ghost" size="small" className="sidebar-search-trigger" onClick={() => setSidebarSearchOpen(true)}><Search size={16} aria-hidden="true"/> Search</Button>}</div>}
+          {notebookMode && <div className="sidebar-search-row" ref={sidebarSearchRef}>{sidebarSearchOpen ? <><Search size={16} aria-hidden="true"/><Input autoFocus aria-label="Search sources and session results" value={sidebarSearch} onChange={event => setSidebarSearch(event.target.value)} onKeyDown={event => { if (event.key === 'Escape') { setSidebarSearchOpen(false); setSidebarSearch(''); } }} placeholder="Search"/></> : <Button variant="ghost" size="small" className="sidebar-search-trigger" onClick={() => setSidebarSearchOpen(true)}><Search size={16} aria-hidden="true"/> Search</Button>}</div>}
           <div className="section-heading"><span>SOURCES</span><div className="section-actions"><IconButton label="Refresh source status" onClick={refreshDatasets} disabled={!project || !!busy}><RefreshCw size={14}/></IconButton><IconButton label="Register CSV source" onClick={registerCsv} disabled={!project || !!busy}><Plus size={16}/></IconButton></div></div>
           {project ? datasets.length ? <div className="source-list">
             {visibleDatasets.map(item => <button key={item.id} className={`source-item ${selectedId === item.id ? 'selected' : ''}`} onClick={() => selectDataset(item.id)}>

@@ -9,11 +9,11 @@ const buttonVariants = cva(
   {
     variants: {
       variant: {
-        primary: 'bg-[var(--color-action)] text-[var(--color-action-text)] enabled:hover:bg-[var(--color-action-hover)]',
-        secondary: 'border-[var(--color-input-border)] bg-[var(--color-surface-elevated)] text-[var(--color-text)] enabled:hover:bg-[var(--color-hover)]',
-        ghost: 'bg-transparent text-[var(--color-text-secondary)] enabled:hover:bg-[var(--color-hover)] enabled:hover:text-[var(--color-text)]',
-        destructive: 'border-[var(--color-error-border)] bg-[var(--color-error-surface)] text-[var(--color-destructive)] enabled:hover:bg-[var(--color-error-border)]',
-        icon: 'ui-button--icon border-0 bg-transparent text-[var(--color-text-muted)] enabled:hover:bg-[var(--color-hover)] enabled:hover:text-[var(--color-text)]',
+        primary: 'bg-[var(--color-action)] text-[var(--color-action-text)] enabled:hover:underline',
+        secondary: 'border-[var(--color-input-border)] bg-[var(--color-surface-elevated)] text-[var(--color-text-secondary)] enabled:hover:text-[var(--color-text)]',
+        ghost: 'bg-transparent text-[var(--color-text-muted)] enabled:hover:text-[var(--color-text)]',
+        destructive: 'border-[var(--color-error-border)] bg-[var(--color-error-surface)] text-[var(--color-destructive)] enabled:hover:underline',
+        icon: 'ui-button--icon border-0 bg-transparent text-[var(--color-text-muted)] enabled:hover:text-[var(--color-text)]',
       },
       size: {
         small: 'h-[var(--control-height-small)] px-[var(--space-2)] text-[length:var(--font-size-secondary)]',
