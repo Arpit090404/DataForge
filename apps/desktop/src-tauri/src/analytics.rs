@@ -134,13 +134,15 @@ fn dataset_names(datasets: &[crate::Dataset]) -> HashMap<String, Vec<String>> {
         (dataset.id.clone(), names)
     }).collect()
 }
-fn resolve_dataset<'a>(datasets: &'a [crate::Dataset], name: &str) -> Result<&'a crate::Dataset> {
+pub(super) fn resolve_dataset<'a>(datasets: &'a [crate::Dataset], name: &str) -> Result<&'a crate::Dataset> {
     if let Some(dataset) = datasets.iter().find(|item| item.id.eq_ignore_ascii_case(name) || dataset_handle(&item.id).eq_ignore_ascii_case(name)) { return Ok(dataset); }
     let matches: Vec<_> = datasets.iter().filter(|item| item.name.eq_ignore_ascii_case(name)).collect();
     match matches.as_slice() {
         [dataset] => Ok(dataset),
         [] => Err(error("dataset_missing", "No registered dataset has that name or ID.")),
-        _ => Err(error("dataset_ambiguous", "Several datasets have that name. Use the stable dataset_<id> name.")),
+        _ => Err(error("dataset_ambiguous", format!("Several datasets have that name. Use a stable handle: {}{}",
+            matches.iter().take(3).map(|item|dataset_handle(&item.id)).collect::<Vec<_>>().join(", "),
+            if matches.len()>3 { ", and more" } else { "" }))),
     }
 }
 fn sql_mentions_name(sql: &str, name: &str) -> bool {

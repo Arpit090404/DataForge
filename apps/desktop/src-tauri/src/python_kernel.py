@@ -119,10 +119,14 @@ def send(value):
         sys.stdout.flush()
 
 
-def install_inputs(inputs):
+def install_inputs(inputs, workdir):
     # Silent setup does not consume a user execution count or echo transferred values.
     payload = json.dumps(inputs, ensure_ascii=False)
-    setup = '''import json as _df_json
+    setup = '''import os as _df_os
+if "_df_host_workdir" not in globals() or _df_os.path.normcase(_df_os.getcwd()) == _df_os.path.normcase(_df_host_workdir):
+    _df_os.chdir(''' + repr(workdir) + ''')
+    _df_host_workdir = _df_os.getcwd()
+import json as _df_json
 from decimal import Decimal as _df_Decimal
 class _DataForgeInputs:
     def __init__(self, payload):
@@ -171,6 +175,13 @@ class _DataForgeInputs:
         return self._frame("sql_result", execution_id)
     def result(self, name):
         return self._frame("named_result", name)
+    def file(self, name):
+        if not isinstance(name, str) or not name:
+            raise ValueError("Use a registered dataset name or stable dataset_<id> handle")
+        response = _df_json.loads(input("DATAFORGE_INPUT:file:" + name))
+        if response.get("error"):
+            raise ValueError(response["error"])
+        return response["file"]["path"]
     def publish(self, name, frame):
         import pandas as _df_pd
         if not isinstance(name, str) or not isinstance(frame, _df_pd.DataFrame):
@@ -243,7 +254,7 @@ def execute(command):
     publications = []
     try:
         inputs = list(command.get("inputs", []))
-        install_inputs(inputs)
+        install_inputs(inputs, command["workdir"])
         message_id = client.execute(command["code"], store_history=True, allow_stdin=True, stop_on_error=True)
         deadline = time.monotonic() + 60
         while time.monotonic() < deadline:
@@ -254,7 +265,7 @@ def execute(command):
             if request and request.get("parent_header", {}).get("msg_id") == message_id:
                 prompt = request.get("content", {}).get("prompt", "")
                 parts = prompt.split(":", 2)
-                if len(parts) != 3 or parts[0] != "DATAFORGE_INPUT" or parts[1] not in ("dataset", "named_result") or not parts[2]:
+                if len(parts) != 3 or parts[0] != "DATAFORGE_INPUT" or parts[1] not in ("dataset", "named_result", "file") or not parts[2]:
                     client.input(json.dumps({"error": "Interactive input is unavailable in Notebook cells"}))
                     continue
                 input_ready.clear()
@@ -265,6 +276,8 @@ def execute(command):
                     client.input(json.dumps({"error": "Analytical input request timed out"}))
                 elif input_response.get("error"):
                     client.input(json.dumps({"error": input_response["error"]}))
+                elif parts[1] == "file":
+                    client.input(json.dumps({"file": input_response["file"]}, ensure_ascii=False))
                 else:
                     item = input_response["input"]
                     inputs.append(item)

@@ -1,9 +1,9 @@
-use std::{io::{BufRead, BufReader, Read, Write}, path::{Path, PathBuf}, process::{Child, ChildStdin, ChildStdout, Command, Stdio}, sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex}, time::{Duration, Instant}};
+use std::{collections::HashSet, fs, io::{BufRead, BufReader, Read, Write}, path::{Path, PathBuf}, process::{Child, ChildStdin, ChildStdout, Command, Stdio}, sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex}, time::{Duration, Instant}};
 
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
 
-use crate::{db, error, now, storage_error, AppError, Result};
+use crate::{db, error, list_datasets_inner, now, storage_error, AppError, Result};
 
 const BRIDGE: &str = include_str!("python_kernel.py");
 const MAX_PYTHON_TRANSFER_BYTES: usize = 16 * 1024 * 1024;
@@ -14,6 +14,8 @@ pub(super) struct PythonEnvironment { path: String, version: String }
 struct BridgeReply { version: u32, id: String, status: String, count: Option<u64>, outputs: Option<Vec<PythonOutput>>, kind: Option<String>, name: Option<String>, publications: Option<Vec<PythonPublication>> }
 #[derive(Serialize, Deserialize)]
 struct PythonPublication { name: String, columns: Vec<crate::analytics::ResultColumn>, rows: Vec<Vec<Option<String>>> }
+#[derive(Serialize)]
+struct PythonFile { id: String, name: String, path: String, source_fingerprint: String }
 #[derive(Deserialize, Serialize)]
 pub(super) struct PythonOutput {
     kind: String, text: String,
@@ -37,6 +39,38 @@ struct Session {
 pub(super) struct PythonKernels(Arc<Mutex<Option<Arc<Session>>>>);
 
 fn kernel_error(message: &str) -> AppError { error("python_kernel_error", message) }
+fn working_dir(project: &Path) -> Result<PathBuf> {
+    let conn = db(project)?;
+    let mut statement = conn.prepare("SELECT path FROM datasets ORDER BY id").map_err(|_| storage_error())?;
+    let paths = statement.query_map([], |row| row.get::<_, String>(0)).map_err(|_| storage_error())?;
+    let mut parent: Option<PathBuf> = None;
+    let mut names = HashSet::new();
+    let mut shared = true;
+    for path in paths {
+        let path = PathBuf::from(path.map_err(|_| storage_error())?);
+        let Some(folder) = path.parent() else { shared = false; break };
+        let Some(name) = path.file_name() else { shared = false; break };
+        if !names.insert(name.to_string_lossy().to_ascii_lowercase()) ||
+            parent.as_ref().is_some_and(|old| !old.to_string_lossy().eq_ignore_ascii_case(&folder.to_string_lossy())) { shared = false; }
+        if parent.is_none() { parent = Some(folder.to_path_buf()); }
+    }
+    if shared && parent.as_ref().is_some_and(|folder| folder.is_dir()) { return Ok(parent.unwrap()); }
+    let scratch = project.join("notebook_files");
+    fs::create_dir_all(&scratch).map_err(|_| storage_error())?;
+    let resolved = fs::canonicalize(&scratch).map_err(|_| storage_error())?;
+    if !resolved.starts_with(fs::canonicalize(project).map_err(|_| storage_error())?) {
+        return Err(error("invalid_path", "The Notebook working folder points outside the project."));
+    }
+    Ok(resolved)
+}
+fn registered_file(project: &Path, name: &str) -> Result<PythonFile> {
+    let conn = db(project)?;
+    let datasets = list_datasets_inner(&conn)?;
+    let dataset = crate::analytics::resolve_dataset(&datasets, name)?;
+    if dataset.status != "ready" { return Err(error("dataset_unavailable", "The source file is missing or changed.")); }
+    let path: String = conn.query_row("SELECT path FROM datasets WHERE id=?1",[&dataset.id],|row|row.get(0)).map_err(|_| storage_error())?;
+    Ok(PythonFile { id: dataset.id.clone(), name: dataset.name.clone(), path, source_fingerprint: dataset.fingerprint.clone() })
+}
 fn hidden_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     let mut command = Command::new(program);
     #[cfg(windows)] {
@@ -190,6 +224,7 @@ pub(super) fn execute(kernels: &PythonKernels, project: &Path, notebook: &str, b
     if serde_json::to_vec(&inputs).map_err(|_| kernel_error("Python input could not be serialized."))?.len()>MAX_PYTHON_TRANSFER_BYTES {
         return Err(error("input_limit","Selected Python inputs exceed the 16 MiB combined transfer budget."));
     }
+    let workdir = working_dir(project)?;
     let session = kernels.session(project,notebook,python)?;
     if session.running.swap(true,Ordering::AcqRel) { return Err(kernel_error("Another Python cell is running.")); }
     struct RunningFlag<'a>(&'a AtomicBool);
@@ -198,6 +233,7 @@ pub(super) fn execute(kernels: &PythonKernels, project: &Path, notebook: &str, b
     session.interrupted.store(false,Ordering::Release);
     let started = now(); let clock = Instant::now();
     let project_id: String = metadata.query_row("SELECT id FROM project LIMIT 1",[],|r|r.get(0)).map_err(|_| kernel_error("Project metadata is unavailable."))?;
+    let mut file_inputs: Vec<PythonFile> = Vec::new();
     let provenance: Vec<_> = inputs.iter().map(|item|serde_json::json!({"kind":item.kind,"id":item.id,"name":item.name,
         "source_fingerprint":item.source_fingerprint,"representation_id":item.representation_id,
         "duckdb_version":item.duckdb_version,"has_more":item.has_more})).collect();
@@ -205,15 +241,33 @@ pub(super) fn execute(kernels: &PythonKernels, project: &Path, notebook: &str, b
     metadata.execute("INSERT INTO executions (id,project_id,dataset_id,source_fingerprint,operation_type,parameters,started_at,status,schema_version) VALUES (?1,?2,'','','python',?3,?4,'running',3)",params![id,project_id,parameters,started])
         .map_err(|_| kernel_error("Python execution could not be recorded."))?;
     let work = (|| {
-        send(&session,serde_json::json!({"version":3,"id":id,"action":"execute","code":code,"inputs":&inputs}))?;
+        send(&session,serde_json::json!({"version":3,"id":id,"action":"execute","code":code,"inputs":&inputs,"workdir":workdir.to_string_lossy()}))?;
         let mut output = session.output.lock().map_err(|_| kernel_error("Python kernel is unavailable."))?;
+        let mut requests=0usize;
         let response = loop {
             let response = reply(&mut output)?;
             if response.id != id { return Err(kernel_error("Python kernel response did not match the cell.")); }
             if response.status != "input_request" { break response; }
+            requests+=1;
             let kind=response.kind.as_deref().unwrap_or_default();
             let name=response.name.as_deref().unwrap_or_default();
-            let resolved=if inputs.len()>=16 || name.is_empty() || name.len()>255 || !matches!(kind,"dataset"|"named_result") {
+            if requests>16 || inputs.len()+file_inputs.len()>=16 || name.is_empty() || name.len()>255 || !matches!(kind,"dataset"|"named_result"|"file") {
+                send(&session,serde_json::json!({"version":3,"id":id,"action":"inputs","error":"Python requested too many or invalid inputs."}))?;
+                continue;
+            }
+            if kind=="file" {
+                let answer = match registered_file(project,name) {
+                    Ok(file) => {
+                        let answer=serde_json::json!({"version":3,"id":id,"action":"inputs","file":&file});
+                        file_inputs.push(file);
+                        answer
+                    },
+                    Err(failure) => serde_json::json!({"version":3,"id":id,"action":"inputs","error":failure.message}),
+                };
+                send(&session,answer)?;
+                continue;
+            }
+            let resolved=if inputs.len()>=16 {
                 Err(kernel_error("Python requested too many or invalid analytical inputs."))
             } else if kind=="dataset" { crate::analytics::dataset_for_python(project,name,analytics) }
                 else { crate::named_results::for_python(project,name) };
@@ -229,9 +283,10 @@ pub(super) fn execute(kernels: &PythonKernels, project: &Path, notebook: &str, b
             send(&session,answer)?;
         };
         if response.id != id { return Err(kernel_error("Python kernel response did not match the cell.")); }
-        let provenance: Vec<_> = inputs.iter().map(|item|serde_json::json!({"kind":item.kind,"id":item.id,"name":item.name,
+        let mut provenance: Vec<_> = inputs.iter().map(|item|serde_json::json!({"kind":item.kind,"id":item.id,"name":item.name,
             "source_fingerprint":item.source_fingerprint,"representation_id":item.representation_id,
             "duckdb_version":item.duckdb_version,"has_more":item.has_more})).collect();
+        provenance.extend(file_inputs.iter().map(|item|serde_json::json!({"kind":"file_reference","id":item.id,"name":item.name,"source_fingerprint":item.source_fingerprint})));
         parameters = serde_json::json!({"version":3,"notebook_id":notebook,"code_block_id":block,"code":code,"python":session.environment.version,"inputs":provenance,"analytical_limit_bytes":crate::named_results::MAX_TABLE_BYTES}).to_string();
         metadata.execute("UPDATE executions SET parameters=?1 WHERE id=?2",params![parameters,id]).map_err(|_| kernel_error("Python input provenance could not be recorded."))?;
         let outputs = response.outputs.unwrap_or_default();
@@ -291,6 +346,77 @@ pub(super) fn execute(kernels: &PythonKernels, project: &Path, notebook: &str, b
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn registered_filenames_and_file_references_reach_real_kernel() {
+        let Ok(python)=std::env::var("DATAFORGE_TEST_PYTHON") else { return };
+        let root=std::env::temp_dir().join(format!("dataforge-files-test-{}",uuid::Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let project=crate::create_project_inner("Files",root.to_str().unwrap()).unwrap();
+        let path=Path::new(&project.project.path);
+        let sales=root.join("BigMart_Sales.csv"); let lookup=root.join("Lookup.csv");
+        fs::write(&sales,"ID,Amount\n1,10\n2,20\n").unwrap();
+        fs::write(&lookup,"ID,Weight\n1,2\n2,3\n").unwrap();
+        crate::register_csv_inner(path,sales.to_str().unwrap()).unwrap();
+        crate::register_csv_inner(path,lookup.to_str().unwrap()).unwrap();
+        assert_eq!(working_dir(path).unwrap(),root.canonicalize().unwrap());
+        let note=serde_json::to_value(crate::notebook::create_notebook_inner(path,"Files").unwrap()).unwrap();
+        let note_id=note["id"].as_str().unwrap();
+        let code="import pandas as pd\na=pd.read_csv('BigMart_Sales.csv'); b=pd.read_csv('Lookup.csv'); joined=a.merge(b,on='ID'); print(int((joined['Amount']*joined['Weight']).sum()))";
+        let block=serde_json::to_value(crate::notebook::add_block_inner(path,note_id,"code",code,None,None,None,Some("python")).unwrap()).unwrap();
+        let block_id=block["id"].as_str().unwrap();
+        let kernels=PythonKernels::default(); let control=crate::analytics::AnalyticsControl::default();
+        let run=|source: &str| execute(&kernels,path,note_id,block_id,source,&python,&uuid::Uuid::new_v4().to_string(),None,None,&control).unwrap();
+        let first=run(code);
+        assert_eq!(first.status,"succeeded","{:?}",first.outputs.iter().map(|o|&o.text).collect::<Vec<_>>());
+        assert!(first.outputs.iter().any(|o|o.text.contains("80")));
+        fs::create_dir(root.join("custom")).unwrap();
+        let change_dir="import os; os.chdir('custom')";
+        crate::notebook::update_block_inner(path,block_id,change_dir,Some("python")).unwrap();
+        assert_eq!(run(change_dir).status,"succeeded");
+        let current_dir="import os; print(os.path.basename(os.getcwd()))";
+        crate::notebook::update_block_inner(path,block_id,current_dir,Some("python")).unwrap();
+        let after_chdir=run(current_dir);
+        assert!(after_chdir.outputs.iter().any(|o|o.text.contains("custom")),"{:?}",after_chdir.outputs.iter().map(|o|&o.text).collect::<Vec<_>>());
+        kernels.restart(note_id).unwrap();
+        crate::notebook::update_block_inner(path,block_id,code,Some("python")).unwrap();
+        let after_restart=run(code);
+        assert_eq!(after_restart.status,"succeeded");
+        let other=root.join("other"); fs::create_dir(&other).unwrap();
+        let duplicate=other.join("BigMart_Sales.csv"); fs::write(&duplicate,"ID,Amount\n1,100\n").unwrap();
+        let second=crate::register_csv_inner(path,duplicate.to_str().unwrap()).unwrap();
+        assert_eq!(working_dir(path).unwrap(),path.join("notebook_files").canonicalize().unwrap());
+        let ref_code=format!("import pandas as pd\ntry:\n pd.read_csv('BigMart_Sales.csv')\nexcept FileNotFoundError:\n print('plain missing')\ntry:\n dataforge.file('BigMart_Sales.csv')\nexcept ValueError as error:\n print('ambiguous', error)\na=pd.read_csv(dataforge.file('dataset_{}')); b=pd.read_csv(dataforge.file('Lookup.csv')); dataforge.publish('from_file',a); print(int(a.Amount.iloc[0]), int(b.Weight.iloc[0]))",second.id.replace('-',""));
+        crate::notebook::update_block_inner(path,block_id,&ref_code,Some("python")).unwrap();
+        let referenced=run(&ref_code);
+        assert_eq!(referenced.status,"succeeded","{:?}",referenced.outputs.iter().map(|o|&o.text).collect::<Vec<_>>());
+        let text=referenced.outputs.iter().map(|o|o.text.as_str()).collect::<String>();
+        assert!(text.contains("plain missing") && text.contains("ambiguous") && text.contains("100 2"),"{text}");
+        let handle=format!("dataset_{}",second.id.replace('-',""));
+        assert!(text.contains(handle.as_str()));
+        let params:String=db(path).unwrap().query_row("SELECT parameters FROM executions WHERE id=?1",[referenced.execution_id],|row|row.get(0)).unwrap();
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&params).unwrap()["inputs"].as_array().unwrap().iter().filter(|input|input["kind"]=="file_reference").count(),2);
+        assert!(!params.contains(other.to_string_lossy().as_ref()));
+        fs::remove_file(&duplicate).unwrap();
+        assert!(crate::named_results::list(path).unwrap().iter().any(|item|item.name.as_deref()==Some("from_file") && item.stale));
+        let missing_code=format!("dataforge.file('dataset_{}')",second.id.replace('-',""));
+        crate::notebook::update_block_inner(path,block_id,&missing_code,Some("python")).unwrap();
+        let missing=run(&missing_code);
+        assert_eq!(missing.status,"failed");
+        assert!(missing.outputs.iter().any(|o|o.text.contains("missing or changed")));
+        let switch_root=root.join("switch"); fs::create_dir(&switch_root).unwrap();
+        let switched=crate::create_project_inner("Switched",switch_root.to_str().unwrap()).unwrap();
+        let switched_path=Path::new(&switched.project.path);
+        let switched_csv=switch_root.join("BigMart_Sales.csv"); fs::write(&switched_csv,"ID,Amount\n1,777\n").unwrap();
+        crate::register_csv_inner(switched_path,switched_csv.to_str().unwrap()).unwrap();
+        let switched_note=serde_json::to_value(crate::notebook::create_notebook_inner(switched_path,"Files").unwrap()).unwrap();
+        let switched_id=switched_note["id"].as_str().unwrap();
+        let switched_code="import pandas as pd; print(int(pd.read_csv('BigMart_Sales.csv').Amount.iloc[0]))";
+        let switched_block=serde_json::to_value(crate::notebook::add_block_inner(switched_path,switched_id,"code",switched_code,None,None,None,Some("python")).unwrap()).unwrap();
+        let switched_result=execute(&kernels,switched_path,switched_id,switched_block["id"].as_str().unwrap(),switched_code,&python,&uuid::Uuid::new_v4().to_string(),None,None,&control).unwrap();
+        assert_eq!(switched_result.status,"succeeded");
+        assert!(switched_result.outputs.iter().any(|o|o.text.contains("777")));
+        kernels.close(); fs::remove_dir_all(root).unwrap();
+    }
     #[cfg(windows)]
     #[test]
     fn parses_windows_launcher_interpreters() {

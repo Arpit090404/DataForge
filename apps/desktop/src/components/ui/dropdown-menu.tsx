@@ -16,7 +16,7 @@ export function DropdownMenuContent({ children, className, align = 'end' }: { ch
 }
 
 export function DropdownMenuItem({ className, destructive, ...props }: ComponentProps<typeof Menu.Item> & { destructive?: boolean }) {
-  return <Menu.Item data-slot="menu-item" className={cn('flex min-h-[var(--control-height-small)] cursor-pointer items-center rounded-[var(--radius-small)] px-[var(--space-2)] outline-none data-[highlighted]:bg-[var(--color-hover)] data-[disabled]:cursor-not-allowed data-[disabled]:opacity-50', destructive && 'text-[var(--color-destructive)] data-[highlighted]:bg-[var(--color-error-surface)]', className)} {...props} />;
+  return <Menu.Item data-slot="menu-item" className={cn('flex min-h-[var(--control-height-small)] cursor-pointer items-center rounded-[var(--radius-small)] px-[var(--space-2)] text-[var(--color-text-muted)] outline-none data-[highlighted]:text-[var(--color-text)] focus-visible:outline-2 focus-visible:outline-[var(--color-focus-ring)] data-[disabled]:cursor-not-allowed data-[disabled]:opacity-50', destructive && 'text-[var(--color-destructive)] data-[highlighted]:text-[var(--color-error)]', className)} {...props} />;
 }
 
 export function DropdownMenuSeparator() {

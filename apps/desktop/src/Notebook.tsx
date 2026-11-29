@@ -21,7 +21,6 @@ import { NotebookAnalysisForm } from './NotebookAnalysisForm';
 import { buildNotebookRequest, configurationFromExecution, defaultConfiguration } from './notebookAnalysis';
 import type { Column, Configuration } from './notebookAnalysis';
 import { nextResultPage, previousResultPage, resultRowRange, savedResultPage } from './notebookResultPage';
-import { datasetAccessName } from './notebookDataRefs';
 import type { ResultPage } from './notebookResultPage';
 import { BookOpen, Check, CircleX, Clock3, Ellipsis, LoaderCircle, Play, Plus, Search, Square } from 'lucide-react';
 
@@ -52,41 +51,32 @@ export function SqlCodePanel({ sqlText, sources, result, execution, error, runni
   resultName?: string; onResultNameChange?: (name: string) => void;
   onRun: () => void; onCancel: () => void;
 }) {
-  const ready = sources.filter(source => source.status === 'ready');
   const recorded = (() => { try { return JSON.parse(execution?.parameters ?? '{}') as { version?: number; sql?: string; result_name?: string; inputs?: { dataset_id: string; source_fingerprint: string; representation_id?: string }[]; result_inputs?: { result_id: string; execution_id: string }[] }; } catch { return {}; } })();
   const recordedSql = recorded.sql;
   const boundInputs = Array.isArray(recorded.inputs) ? recorded.inputs : [];
   const duration = execution?.completed_at ? Date.parse(execution.completed_at) - Date.parse(execution.started_at) : NaN;
   return <div className="notebook-sql-panel">
     <div className="notebook-sql-controls"><label>Result name <Input value={resultName ?? ''} placeholder="Auto: stable cell name" disabled={running || disabled} onChange={event => onResultNameChange?.(event.target.value)}/></label></div>
-    <div className="notebook-sql-controls"><Button type="button" variant="secondary" size="small" loading={running} disabled={disabled || !sqlText.trim()} onClick={onRun}>{running ? 'RunningÃ¢â‚¬Â¦' : 'Run SQL'}</Button>{running && <Button type="button" variant="ghost" size="small" disabled={!canCancel} onClick={onCancel}>Cancel</Button>}</div>
-    <p className="notebook-sql-disclosure">Runs locally with your account's privileges. DuckDB read-only settings are not an OS sandbox. Query registered datasets and published results by name. Complete results within the 8 MiB analytical budget are published; display previews stay bounded.</p>
-    <details className="notebook-muted"><summary>Available datasets ({ready.length})</summary>{ready.map(source => <div key={source.id}>{source.name}: <code>{`"${datasetAccessName(source, sources).replaceAll('"', '""')}"`}</code></div>)}</details>
-    {running && <p role="status">Running SQLÃ¢â‚¬Â¦</p>}
+    <div className="notebook-sql-controls"><Button type="button" variant="secondary" size="small" loading={running} disabled={disabled || !sqlText.trim()} onClick={onRun}>{running ? 'Running…' : 'Run SQL'}</Button>{running && <Button type="button" variant="ghost" size="small" disabled={!canCancel} onClick={onCancel}>Cancel</Button>}</div>
+    <details className="notebook-sql-disclosure"><summary>SQL access and trust</summary><p>Runs locally with your account's privileges. DuckDB read-only settings are not an OS sandbox. Registered datasets and published results are available by name. Complete results within the 8 MiB analytical budget are published; display previews stay bounded.</p></details>
+    {running && <p role="status">Running SQL…</p>}
     {error && <p className="inline-error" role="alert">{error}</p>}
-    {execution && <p className="notebook-muted">Latest run: {execution.status} Ã‚Â· {Number.isFinite(duration) && duration >= 0 ? `${duration} ms` : 'duration unavailable'} Ã‚Â· {boundInputs.length > 1 ? boundInputs.length + ' datasets' : sources.find(source => source.id === execution.dataset_id)?.name ?? 'Source unavailable'}{recordedSql !== sqlText ? ' Ã‚Â· Code changed since run' : ''}</p>}
+    {execution && <p className="notebook-muted">Latest run: {execution.status} · {Number.isFinite(duration) && duration >= 0 ? `${duration} ms` : 'duration unavailable'} · {boundInputs.length > 1 ? boundInputs.length + ' datasets' : sources.find(source => source.id === execution.dataset_id)?.name ?? 'Source unavailable'}{recordedSql !== sqlText ? ' · Code changed since run' : ''}</p>}
     {result && (recorded.version === 4 || !result.has_more) && recorded.result_name && <p className="notebook-muted">Published as <code>{recorded.result_name}</code>.</p>}
     {result && <><div className="table-scroll"><Table><TableHeader><TableRow>{result.columns.map((column, index) => <TableHead key={index} className={numericColumnType.test(column.data_type) ? 'notebook-number' : undefined}>{column.name}</TableHead>)}</TableRow></TableHeader><TableBody>{result.rows.map((row, index) => <TableRow key={index}>{row.map((value, column) => <TableCell key={column} className={numericColumnType.test(result.columns[column]?.data_type ?? '') ? 'notebook-number' : undefined}>{value ?? <span className="null-value">null</span>}</TableCell>)}</TableRow>)}</TableBody></Table>{!result.rows.length && <TableEmpty>No rows in the display preview.</TableEmpty>}</div><p className="notebook-muted">{result.rows.length} of {result.total_rows ?? result.rows.length} rows shown{result.has_more ? recorded.version === 4 ? ' | bounded display preview; complete named result was published separately' : ' | truncated legacy output; not a complete result' : ' | complete query output'}. {result.restored ? 'Stored output from an earlier execution; no query was run.' : 'Output saved with this execution.'}</p></>}
     {execution && <details><summary>SQL execution details</summary><small>Execution ID: {execution.id}<br/>DuckDB: {execution.duckdb_version ?? 'Unavailable'}</small>{boundInputs.length ? boundInputs.map(input => <div key={input.dataset_id}><small>Dataset ID: {input.dataset_id}<br/>Source fingerprint: {input.source_fingerprint}<br/>Representation ID: {input.representation_id ?? 'Unavailable'}</small></div>) : <small><br/>Source fingerprint: {execution.source_fingerprint}</small>}<pre>{recordedSql}</pre></details>}
   </div>;
 }
 
-export function PythonCodePanel({ selected, onRun, onInterrupt, result, error, running, disabled, code,
-  sources, sqlExecutions, sqlExecutionId, onSqlExecutionChange }: {
+export function PythonCodePanel({ selected, result, error, running, code }: {
   selected: string;
-  onRun: () => void; onInterrupt: () => void; result?: PythonResult; error?: string;
-  running: boolean; disabled: boolean; code: string; sources?: Source[];
-  sqlExecutions?: Execution[]; sqlExecutionId?: string; onSqlExecutionChange?: (id: string) => void;
+  result?: PythonResult; error?: string; running: boolean; code: string;
 }) {
   return <div className="notebook-sql-panel notebook-python-panel">
-    <div className="notebook-sql-controls"><label>SQL result <Select value={sqlExecutionId ?? ''} disabled={running || disabled} onChange={event => onSqlExecutionChange?.(event.target.value)}><option value="">None</option>{sqlExecutions?.filter(run => run.status === 'succeeded').map(run => <option key={run.id} value={run.id}>{run.id.slice(0, 8)} · {run.dataset_id}</option>)}</Select></label></div>
-    <p className="notebook-muted">Use <code>dataforge.dataset(name)</code> or <code>dataforge.result(name)</code> with a name or stable handle, including variables. Publish a complete DataFrame with <code>dataforge.publish("name", frame)</code>. Inputs above the 8 MiB per-table or 16 MiB combined budget fail explicitly. DataFrames carry provenance in <code>df.attrs["dataforge"]</code>.</p>
-    <details className="notebook-muted"><summary>Available datasets ({sources?.filter(source => source.status === 'ready').length ?? 0})</summary>{sources?.filter(source => source.status === 'ready').map(source => <div key={source.id}>{source.name}: <code>{`dataforge.dataset(${JSON.stringify(datasetAccessName(source, sources ?? []))})`}</code></div>)}</details>
-    <div className="notebook-sql-controls"><Button type="button" variant="secondary" size="small" loading={running} disabled={disabled || !selected || !code.trim()} onClick={onRun}>Run Python</Button>{running && <Button type="button" variant="ghost" size="small" onClick={onInterrupt}>Interrupt</Button>}</div>
-    <p className="notebook-sql-disclosure">Trusted Python runs locally with your account's full file and network privileges. Variables persist within this notebook's kernel until restart. Tables, PNG/JPEG images, and plain text are shown; executable HTML is never rendered.</p>
+    <details className="notebook-sql-disclosure"><summary>Python access and trust</summary><p>Use <code>dataforge.dataset(name)</code> or <code>dataforge.result(name)</code> with a name or stable handle. Publish a complete DataFrame with <code>dataforge.publish("name", frame)</code>. Inputs above the 8 MiB per-table or 16 MiB combined budget fail explicitly. DataFrames carry provenance in <code>df.attrs["dataforge"]</code>.</p><p>For native file reads, <code>pd.read_csv("name.csv")</code> works when registered files share a folder. For different folders or duplicate filenames, use <code>pd.read_csv(dataforge.file(name))</code> with a unique name or stable handle. Direct file reads are not bounded transfers; only <code>dataforge.file()</code> requests are recorded as source references.</p><p>Trusted Python runs locally with your account's full file and network privileges. Variables persist until kernel restart. Tables, PNG/JPEG images, and plain text are shown; executable HTML is never rendered.</p></details>
     {!selected && !error && <p className="notebook-muted">No compatible Python was found automatically. Open Notebook options, then Python environment, then Choose executable, or install ipykernel and jupyter_client in a Python on PATH.</p>}
-    {running && <p role="status">Running PythonÃ¢â‚¬Â¦</p>}{error && <p className="inline-error" role="alert">{error}</p>}
-    {result && <><p className="notebook-muted">{result.status} Ã‚Â· In [{result.count ?? ' '} ] Ã‚Â· {result.duration_ms} ms Ã‚Â· Python {result.python}{result.recorded_code !== undefined && result.recorded_code !== code ? ' · Code changed since run' : ''}{result.restored ? ' · Stored output; kernel state was not restored' : ''}</p>{result.outputs.map((output,index) => <PythonOutputView key={index} output={output}/>)}</>}
+    {running && <p role="status">Running Python…</p>}{error && <p className="inline-error" role="alert">{error}</p>}
+    {result && <><p className="notebook-muted">{result.status} · In [{result.count ?? ' '}] · {result.duration_ms} ms · Python {result.python}{result.recorded_code !== undefined && result.recorded_code !== code ? ' · Code changed since run' : ''}{result.restored ? ' · Stored output; kernel state was not restored' : ''}</p>{result.outputs.map((output,index) => <PythonOutputView key={index} output={output}/>)}</>}
   </div>;
 }
 
@@ -158,9 +148,9 @@ function ResultBlock({ executionId, execution: historyExecution, sources, initia
   const next = result && nextResultPage(shownPage, result.has_more);
   const pageSizes = [25, 50, 100, 200].includes(shownPage.limit) ? [25, 50, 100, 200] : [shownPage.limit, 25, 50, 100, 200].sort((a, b) => a - b);
   return <div className="notebook-output">
-    <div className="notebook-result-meta"><div className="notebook-result-identity"><strong>{description?.operation ?? 'Saved execution'}</strong><span>{execution ? `Registered source: ${registeredSourceName(execution, sources)}` : 'Source unavailable'}</span></div>{description && <span className="notebook-result-summary">{description.summary}</span>}<small>{execution?.result_row_count ?? 'Ã¢â‚¬â€'} recorded rows{execution && <> Ã‚Â· {new Date(execution.started_at).toLocaleString()}</>}</small></div>
+    <div className="notebook-result-meta"><div className="notebook-result-identity"><strong>{description?.operation ?? 'Saved execution'}</strong><span>{execution ? `Registered source: ${registeredSourceName(execution, sources)}` : 'Source unavailable'}</span></div>{description && <span className="notebook-result-summary">{description.summary}</span>}<small>{execution?.result_row_count ?? '—'} recorded rows{execution && <> · {new Date(execution.started_at).toLocaleString()}</>}</small></div>
     {!loaded && !loading && !error && <div className="notebook-unavailable"><p>Load replays the saved operation against its pinned representation.</p><Button variant="secondary" size="small" onClick={() => void loadPage()}>Load result</Button></div>}
-    {loading && <p className="notebook-muted" role="status">{result ? 'Loading another pageÃ¢â‚¬Â¦ Previous page remains visible.' : 'Replaying saved executionÃ¢â‚¬Â¦'}</p>}
+    {loading && <p className="notebook-muted" role="status">{result ? 'Loading another page… Previous page remains visible.' : 'Replaying saved execution…'}</p>}
     {result && <>
       <div className="table-scroll"><Table><TableHeader><TableRow>{result.columns.map((column, i) => <TableHead key={i} className={numericColumnType.test(column.data_type) ? 'notebook-number' : undefined} title={column.name}><span>{column.name}</span><small>{column.data_type}</small></TableHead>)}</TableRow></TableHeader><TableBody>{result.rows.map((row, i) => <TableRow key={i}>{row.map((value, j) => <TableCell key={j} className={numericColumnType.test(result.columns[j]?.data_type ?? '') ? 'notebook-number' : undefined} title={value ?? undefined}>{value ?? <span className="null-value">null</span>}</TableCell>)}</TableRow>)}</TableBody></Table>{!result.rows.length && <TableEmpty>{shownPage.offset ? 'No rows at this offset.' : 'No rows matched this operation.'}</TableEmpty>}</div>
       <div className="notebook-result-page"><span role="status">{resultRowRange(shownPage, result.rows.length, result.has_more)}</span><div className="notebook-result-page-actions"><label>Page size <Select value={shownPage.limit} disabled={loading} onChange={event => void loadPage({ offset: 0, limit: Number(event.target.value) })}>{pageSizes.map(size => <option key={size} value={size}>{size}</option>)}</Select></label><Button variant="secondary" size="small" disabled={loading || !previous} onClick={() => previous && void loadPage(previous)}>Previous</Button><Button variant="secondary" size="small" disabled={loading || !next} onClick={() => next && void loadPage(next)}>Next</Button></div></div>
@@ -210,7 +200,6 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
   const [pythonEnvironments, setPythonEnvironments] = useState<PythonEnvironment[]>([]);
   const [pythonPath, setPythonPath] = useState('');
   const readyPythonPath = pythonEnvironments.some(environment => environment.path === pythonPath) ? pythonPath : '';
-  const [pythonSqlInputs, setPythonSqlInputs] = useState<Record<string, string>>({});
   const [pythonResults, setPythonResults] = useState<Record<string, PythonResult>>({});
   const [pythonErrors, setPythonErrors] = useState<Record<string, string>>({});
   const [pythonRunningBlock, setPythonRunningBlock] = useState<string | null>(null);
@@ -458,7 +447,7 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
       if (stopRunAllRequested.current) return 'cancelled';
       pythonInvokeStarted.current = true;
       const result = await invoke<PythonResult>('run_notebook_python', { notebookId: notebook.id, blockId: block.id, code, python: readyPythonPath, executionId: id,
-        datasetId: null, sqlExecutionId: pythonSqlInputs[block.id] || null });
+        datasetId: null, sqlExecutionId: null });
       setPythonResults(current => ({ ...current, [block.id]: { ...result, recorded_code: code } }));
       if (result.status === 'succeeded') onResultsChange();
       return result.status === 'succeeded' ? 'completed' : result.status === 'interrupted' ? 'cancelled' : 'failed';
@@ -517,17 +506,13 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
       invoke<Execution[]>('list_executions'),
     ]);
     const sql: Record<string, Result> = {}, sqlErrors: Record<string, string> = {}, python: Record<string, PythonResult> = {};
-    const pythonSqlIds: Record<string, string> = {}, restoredNames: Record<string, string> = {};
+    const restoredNames: Record<string, string> = {};
     for (const item of saved) {
       const block = next.blocks.find(cell => cell.id === item.block_id && cell.language === item.kind);
       if (!block) continue;
       if (item.kind === 'python') {
         const value = item.value as PythonResult;
         if (Array.isArray(value.outputs)) python[item.block_id] = { ...value, restored: true, recorded_code: item.code };
-        const run = runs.find(entry => entry.id === item.execution_id);
-        if (run) { try { for (const input of JSON.parse(run.parameters).inputs ?? []) {
-          if (input.kind === 'sql_result') pythonSqlIds[item.block_id] = input.id;
-        } } catch { /* Saved output remains readable. */ } }
       } else {
         const execution = runs.find(run => run.id === item.execution_id);
         if (!execution) continue;
@@ -542,7 +527,6 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
     setTargetResultId(null); setAnalysisResult(null); setAnalysisSourceId(''); setConfiguration(defaultConfiguration());
     setAnalysisNotice(''); setAnalysisError(''); setSqlExecutions(runs.filter(run => run.operation_type === 'sql'));
     setSqlResults(sql); setSqlErrors(sqlErrors); setPythonResults(python); setPythonErrors({});
-    setPythonSqlInputs(pythonSqlIds);
     setCellRuns({});
     if (next.blocks[0]) focusCell(next.blocks[0].id);
   }
@@ -656,15 +640,15 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
   }
   const succeeded = executions.find(item => item.id === executionId);
   const visibleNotebooks = sortNotebooks(filterNotebooks(notebooks, search), sort);
-  const saveStatus = savingNotebook ? 'SavingÃ¢â‚¬Â¦' : dirty ? 'Unsaved changes' : 'Saved';
+  const saveStatus = savingNotebook ? 'Saving…' : dirty ? 'Unsaved changes' : 'Saved';
   return <div className={`notebook-workspace ${notebook ? 'notebook-editor' : 'notebook-home'}`} onKeyDown={onKeyDown}>
     {error && notebook && <div className="inline-error" role="alert">{error}</div>}
     {!notebook ? <>
       <div className="notebook-heading"><span className="eyebrow">{projectName ?? 'Current project'}</span><div className="notebook-heading-title"><h1>Notebooks</h1><Button variant="primary" size="small" disabled={busy || listStatus !== 'ready'} onClick={() => void action(async () => { await saveHomeRename(); const next = await invoke<Notebook>('create_notebook', { title: 'Untitled Notebook' }); setNotebook(next); setTitle(next.title); setSelectedId(null); setEditingId(null); setTargetResultId(null); setAnalysisSourceId(''); setAnalysisResult(null); setConfiguration(defaultConfiguration()); await refresh(); })}><Plus size={16}/> New Notebook</Button></div><p>Keep notes, code, and saved analytical results together.</p></div>
       {error && <div className="inline-error" role="alert">{error}</div>}
       <div className="notebook-home-controls"><label className="notebook-search"><Search size={16}/><span className="sr-only">Search notebooks</span><Input disabled={listStatus !== 'ready'} value={search} onChange={event => setSearch(event.target.value)} placeholder="Search notebooks" /></label><label className="notebook-sort"><span className="sr-only">Sort notebooks</span><Select disabled={listStatus !== 'ready'} value={sort} onChange={event => setSort(event.target.value as 'modified' | 'name')}><option value="modified">Last modified</option><option value="name">Name</option></Select></label></div>
-      <div className="notebook-home-list">{listStatus === 'loading' ? <div className="notebook-home-loading" role="status">Loading notebooksÃ¢â‚¬Â¦</div>
-        : listStatus === 'error' || listStatus === 'retrying' ? <div className="notebook-home-empty" role={listStatus === 'error' ? 'alert' : 'status'}><h2>Could not load notebooks</h2><p>{listError || 'Try again.'}</p><Button loading={listStatus === 'retrying'} onClick={() => void loadList('retry')}>{listStatus === 'retrying' ? 'RetryingÃ¢â‚¬Â¦' : 'Retry'}</Button></div>
+      <div className="notebook-home-list">{listStatus === 'loading' ? <div className="notebook-home-loading" role="status">Loading notebooks…</div>
+        : listStatus === 'error' || listStatus === 'retrying' ? <div className="notebook-home-empty" role={listStatus === 'error' ? 'alert' : 'status'}><h2>Could not load notebooks</h2><p>{listError || 'Try again.'}</p><Button loading={listStatus === 'retrying'} onClick={() => void loadList('retry')}>{listStatus === 'retrying' ? 'Retrying…' : 'Retry'}</Button></div>
           : <>{visibleNotebooks.length > 0 && <div className="notebook-home-columns"><span>Name</span><span className="notebook-home-date-heading">Modified</span><span className="notebook-home-count-heading">Cells</span><span className="sr-only">Actions</span></div>}{visibleNotebooks.map(item => <div className="notebook-home-row" key={item.id}>
         {renamingId === item.id ? <form onSubmit={event => { event.preventDefault(); void action(saveHomeRename); }}><Input ref={renameInputRef} aria-label="Notebook title" maxLength={120} autoFocus value={renameTitle} onChange={event => setRenameTitle(event.target.value)}/><Button size="small" disabled={busy}>Save</Button><Button variant="ghost" size="small" type="button" disabled={busy} onClick={() => setRenamingId(null)}>Cancel</Button></form>
           : <><button className="notebook-home-open" title={item.title} disabled={busy} onClick={() => void action(async () => { await saveHomeRename(); await load(item.id); })}><BookOpen size={16}/><strong>{item.title}</strong></button><span className="notebook-home-meta"><span className="notebook-home-date">{new Date(item.updated_at).toLocaleString()}</span><span className="notebook-home-count"><span className="sr-only">Cells: </span>{item.block_count}<span className="notebook-home-count-unit" aria-hidden="true"> cells</span></span></span></>}
@@ -720,7 +704,7 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
               <PopoverContent>
                 <PopoverTitle className="sr-only">Notebook shortcuts and information</PopoverTitle>
                 <div className="notebook-shortcuts">
-                  <section><h3>Command mode</h3><dl><div><dt>Ã¢â€ â€˜ / Ã¢â€ â€œ</dt><dd>Select cell</dd></div><div><dt>Enter</dt><dd>Edit Code or Text</dd></div><div><dt>A / B</dt><dd>Insert Text above / below</dd></div><div><dt>D, D</dt><dd>Delete selected cell</dd></div></dl></section>
+                  <section><h3>Command mode</h3><dl><div><dt>↑ / ↓</dt><dd>Select cell</dd></div><div><dt>Enter</dt><dd>Edit Code or Text</dd></div><div><dt>A / B</dt><dd>Insert Text above / below</dd></div><div><dt>D, D</dt><dd>Delete selected cell</dd></div></dl></section>
                   <section><h3>Editing</h3><dl><div><dt>Esc</dt><dd>Return to command mode</dd></div><div><dt>Tab</dt><dd>Indent Code</dd></div></dl></section>
                   <section><h3>Saving</h3><dl><div><dt>Ctrl+Enter</dt><dd>Save cell</dd></div><div><dt>Shift+Enter</dt><dd>Run Code or save Text, select next</dd></div><div><dt>Ctrl+S</dt><dd>Save notebook</dd></div></dl></section>
                   <p>SQL and trusted Python Code cells run locally. Python needs an existing ipykernel environment.</p>
@@ -739,7 +723,7 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
         const runState = cellRuns[block.id] ?? (savedStatus === 'succeeded' ? 'completed' : savedStatus === 'interrupted' || savedStatus === 'cancelled' ? 'cancelled' : savedStatus ? 'failed' : undefined);
         const label = block.kind === 'markdown' ? 'Text' : block.kind === 'code' ? 'Code' : 'Result';
           const sqlPanel = <SqlCodePanel sqlText={draft} sources={sources} result={sqlResults[block.id]} execution={codeExecutionForBlock(sqlExecutions, block.id)} error={sqlErrors[block.id]} running={sqlRunningBlock === block.id} disabled={busy || !!analysisRunId} canCancel={sqlCanCancel} resultName={sqlResultNames[block.id]} onResultNameChange={name => setSqlResultNames(current => ({ ...current, [block.id]: name }))} onRun={() => void executeCells([block])} onCancel={() => void cancelSql()}/>;
-          const pythonPanel = <PythonCodePanel selected={readyPythonPath} onRun={() => void executeCells([block])} onInterrupt={() => void interruptPython()} result={pythonResults[block.id]} error={pythonErrors[block.id]} running={pythonRunningBlock === block.id} disabled={busy || !!analysisRunId} code={draft} sources={sources} sqlExecutions={sqlExecutions} sqlExecutionId={pythonSqlInputs[block.id]} onSqlExecutionChange={id => setPythonSqlInputs(current => ({ ...current, [block.id]: id }))}/>;
+          const pythonPanel = <PythonCodePanel selected={readyPythonPath} result={pythonResults[block.id]} error={pythonErrors[block.id]} running={pythonRunningBlock === block.id} code={draft}/>;
         return <Fragment key={block.id}><InsertionSlot disabled={busy} location={`before cell ${index + 1}`} insert={kind => void action(() => insert(kind, block.id, 'before'))}/><section ref={element => { cellRefs.current[block.id] = element; }} tabIndex={selected ? 0 : -1} aria-label={`${label} cell ${index + 1}`} className={`notebook-block${block.kind === 'code' ? ' notebook-block--code' : ''}${selected ? ' selected' : ''}${editing ? ' editing' : ''}`} onClick={event => onCellClick(event, block.id)}>
           <div className={`notebook-block-toolbar${changed || deleteArmed === block.id ? ' has-state' : ''}`}>{(changed || deleteArmed === block.id) && <span className="notebook-cell-state">{changed && <em>Unsaved</em>}{deleteArmed === block.id && <em>Press D again to delete</em>}</span>}{block.kind === 'code' && <Select aria-label={`Language for code cell ${index + 1}`} value={language ?? 'python'} disabled={busy} onChange={event => { const value = event.target.value as 'python' | 'sql'; setLanguages(current => { const next = { ...current }; if (value === block.language) delete next[block.id]; else next[block.id] = value; return next; }); }}><option value="python">Python</option><option value="sql">SQL</option></Select>}
             {selected && !editing && block.kind !== 'result' && <Button variant="ghost" size="small" aria-label={`Edit ${label} cell ${index + 1}`} disabled={busy} onClick={event => { event.stopPropagation(); setEditingId(block.id); }}>Edit {label}</Button>}
@@ -768,6 +752,6 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
       {!!executions.length && <div className="notebook-add"><label htmlFor="execution-select">Saved execution</label><Select id="execution-select" value={executionId} onChange={e => setExecutionId(e.target.value)}><option value="">Choose an execution</option>{executions.map(item => <option key={item.id} value={item.id}>{notebookExecutionLabel(item, sources)}</option>)}</Select><Button disabled={busy || !succeeded} onClick={() => void action(async () => { const block = await invoke<Block>('add_block', { notebookId: notebook.id, kind: 'result', content: '', executionId }); await reload(); setSelectedId(block.id); focusCell(block.id); })}>Add result</Button>{succeeded && <details className="notebook-execution-choice-details"><summary>Selected execution details</summary><small>Execution ID: {succeeded.id}<br/>Dataset ID: {succeeded.dataset_id}<br/>Source fingerprint: {succeeded.source_fingerprint}<br/>Recorded status: {succeeded.status}</small><div>Original parameters</div><pre>{succeeded.parameters}</pre></details>}</div>}
     </>}
     <ConfirmationDialog open={pendingOutputAction !== null} title={pendingOutputAction === 'cleanup' ? 'Permanently clean up saved outputs?' : 'Clear all Code outputs?'} description={pendingOutputAction === 'cleanup' ? `Permanently remove ${outputUsage?.reclaimable_blobs ?? 0} unused blobs (${((outputUsage?.reclaimable_bytes ?? 0) / 1024).toFixed(1)} KiB) from this project? Execution records remain.` : 'Hide all saved Code outputs in this notebook? Execution records remain. Unused storage can be reclaimed separately.'} confirmLabel={pendingOutputAction === 'cleanup' ? 'Clean up' : 'Clear outputs'} destructive onCancel={() => setPendingOutputAction(null)} onConfirm={() => { const selected=pendingOutputAction; setPendingOutputAction(null); if (selected) void action(() => selected === 'cleanup' ? cleanupOutputs() : clearOutputs()); }}/>
-    <ConfirmationDialog open={pendingDelete !== null} title={pendingDelete?.kind === 'notebook' ? 'Delete notebook?' : 'Delete cell?'} description={pendingDelete?.kind === 'notebook' ? `Delete Ã¢â‚¬Å“${pendingDelete.title}Ã¢â‚¬Â and all its cells? This cannot be undone.` : 'Delete this cell? This cannot be undone.'} confirmLabel="Delete" destructive onCancel={() => setPendingDelete(null)} onConfirm={confirmDelete}/>
+    <ConfirmationDialog open={pendingDelete !== null} title={pendingDelete?.kind === 'notebook' ? 'Delete notebook?' : 'Delete cell?'} description={pendingDelete?.kind === 'notebook' ? `Delete “${pendingDelete.title}” and all its cells? This cannot be undone.` : 'Delete this cell? This cannot be undone.'} confirmLabel="Delete" destructive onCancel={() => setPendingDelete(null)} onConfirm={confirmDelete}/>
   </div>;
 }

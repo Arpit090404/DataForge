@@ -259,6 +259,8 @@
 .notebook-sql-controls .ui-select{max-width:100%}
 .notebook-sql-panel p{margin:0}
 .notebook-sql-disclosure{color:var(--color-text-muted)}
+.notebook-sql-disclosure summary{cursor:pointer}
+.notebook-sql-disclosure p{margin-top:var(--space-2);line-height:1.5}
 .notebook-sql-panel .table-scroll{margin-top:var(--space-1)}
 .notebook-sql-panel details pre{white-space:pre-wrap;overflow-wrap:anywhere}
 .notebook-python-panel .ui-select{max-width:100%;min-width:0}
@@ -403,8 +405,8 @@ input[type="checkbox"]{accent-color:var(--color-accent)}
 }
 
 /* Notebook source search and the single Session Results drop-up share the left rail. */
-.sidebar-search-row{display:flex;align-items:center;gap:var(--space-2);min-height:var(--space-11);padding:var(--space-2);border-bottom:1px solid var(--color-border);color:var(--color-text-muted)}
-.sidebar-search-row .ui-input{flex:1;min-width:0;height:var(--control-height-small)}
+.sidebar-search-row{display:flex;align-items:center;gap:var(--space-2);min-height:var(--space-11);padding:var(--space-2);color:var(--color-text-muted)}
+.sidebar-search-row .ui-input{flex:1;min-width:0;height:var(--control-height-small);border:0;background:transparent;padding:0}
 .sidebar-search-trigger{width:100%;justify-content:flex-start;font-size:var(--font-size-component);font-weight:var(--font-weight-medium);color:var(--color-text-muted)}
 .sidebar-search-empty{margin:var(--space-3);color:var(--color-text-muted);font-size:var(--font-size-secondary)}
 .left-sidebar .source-name{font-size:var(--font-size-component);font-weight:var(--font-weight-medium);color:var(--color-text-secondary)}
@@ -414,17 +416,19 @@ input[type="checkbox"]{accent-color:var(--color-accent)}
 .session-results-trigger{width:100%;height:var(--control-height-default);justify-content:flex-start;text-transform:none;font-size:var(--font-size-component);font-weight:var(--font-weight-medium);color:var(--color-text-muted)}
 .session-results-trigger span:nth-of-type(1){flex:1;text-align:left}
 .session-results-trigger .session-results-count{color:var(--color-text-muted);font-variant-numeric:tabular-nums}
-.session-results-list{min-height:0;max-height:50vh;overflow-y:auto;border-bottom:1px solid var(--color-border);padding:var(--space-2) 0}
+.session-results-list{min-height:0;max-height:calc(3 * var(--space-12));overflow-y:auto;border-bottom:1px solid var(--color-border)}
 .session-results-empty,.session-results-notice{margin:0;padding:var(--space-2);font-size:var(--font-size-secondary);color:var(--color-text-muted)}
-.session-result-item{display:grid;grid-template-columns:var(--icon-size-default) minmax(0,1fr) auto;gap:var(--space-1) var(--space-2);align-items:start;padding:var(--space-2);border-radius:var(--radius-default);min-width:0}
-.session-result-item:hover,.session-result-item:has(.session-result-select[aria-pressed="true"]){background:var(--color-surface-secondary)}
-.session-result-glyph{display:inline-flex;align-items:center;color:var(--color-text-muted)}
+.session-result-item{display:grid;grid-template-columns:var(--icon-size-default) minmax(0,1fr);gap:var(--space-1) var(--space-2);align-items:center;min-height:var(--space-12);padding:var(--space-1) var(--space-2);min-width:0}
+.session-result-glyph{display:inline-flex;align-items:center}
+.session-result-glyph--sql{color:var(--color-accent)}
+.session-result-glyph--python{color:var(--color-warning)}
 .session-result-select{min-width:0;border:0;padding:0;background:transparent;color:var(--color-text-secondary);text-align:left}
 .session-result-select:focus-visible{outline:2px solid var(--color-focus-ring);outline-offset:2px}
 .session-result-name,.session-result-meta{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .session-result-name{font-size:var(--font-size-component);font-weight:var(--font-weight-medium);color:var(--color-text-muted)}
-.session-result-meta,.session-result-types{color:var(--color-text-subtle);font-size:var(--font-size-secondary);line-height:1.5}
-.session-result-types{grid-column:1/-1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.session-result-meta{color:var(--color-text-subtle);font-size:var(--font-size-secondary);line-height:1.5}
+.session-result-select:hover .session-result-name,.session-result-select[aria-expanded="true"] .session-result-name{color:var(--color-text)}
+.session-result-select:hover .session-result-meta,.session-result-select[aria-expanded="true"] .session-result-meta{color:var(--color-text-secondary)}
 .session-result-details{grid-column:1/-1;min-width:0;border-top:1px solid var(--color-border);padding-top:var(--space-2);color:var(--color-text-secondary);font-size:var(--font-size-secondary)}
 .session-result-details p{margin:0 0 var(--space-2);line-height:1.5}
 .session-result-schema{display:grid;gap:var(--space-1);margin:var(--space-2) 0}
@@ -437,3 +441,18 @@ input[type="checkbox"]{accent-color:var(--color-accent)}
 .session-result-details dl{display:grid;gap:var(--space-2)}
 .session-result-details dd{margin:0;text-align:right}
 .session-result-details pre{overflow:auto;max-height:180px;white-space:pre-wrap;overflow-wrap:anywhere;font:var(--font-size-meta)/1.5 var(--font-family-code)}
+
+/* Quiet hover applies to shell buttons as well as shared Button variants. */
+.source-item:hover:not(.selected),.history-list button:hover:not(.selected),.notebook-home-row:hover{background:transparent}
+.source-item:hover .source-name,.history-list button:hover,.notebook-home-row:hover .notebook-home-open strong{color:var(--color-text)}
+.add-source:hover:not(:disabled){background:transparent;border-style:dashed}
+.top-actions .ui-button--icon[aria-pressed="true"]:hover{background:var(--color-selected)}
+.composer-row button:hover{color:var(--color-text)}
+
+/* Scroll tracks stay transparent; thin thumbs appear only while interacting. */
+*{scrollbar-width:thin;scrollbar-color:transparent transparent}
+*:hover,*:focus-within{scrollbar-color:var(--color-input-border) transparent}
+*::-webkit-scrollbar{width:var(--space-2);height:var(--space-2)}
+*::-webkit-scrollbar-track,*::-webkit-scrollbar-corner{background:transparent}
+*::-webkit-scrollbar-thumb{background:transparent;border-radius:var(--radius-pill)}
+*:hover::-webkit-scrollbar-thumb,*:focus-within::-webkit-scrollbar-thumb{background:var(--color-input-border)}
