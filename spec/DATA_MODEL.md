@@ -1,8 +1,12 @@
 # Data model
 
-**Status:** Logical model; physical schema and migrations are implementation deliverables.
+**Status:** Logical model with an implemented local investigation record. Later execution, evidence, agent, and recovery contracts remain planned.
 
-The current CSV analytics and Notebook slice has SQLite schema version 4: `project`, `datasets`, `representations`, `executions`, `notebooks`, and ordered `notebook_blocks` tables. Project open migrates versions 1–3 transactionally. Notebooks belong to one project. Text cells store Markdown source; code cells store inert source plus a validated `python` or `sql` language; result cells reference a successful execution in that project. Code cells have no execution or output record. Existing notebook and block IDs, positions, Markdown content, and execution references survive migration. The host creates `analytics.duckdb` on first analytical use. Current `executions` retain structured parameters, status, timing, source fingerprint, representation ID, and engine/schema version; result pages are not stored. This is a subset of the full journal/artifact/recovery model below.
+Project SQLite schema version 8 adds `investigations`, `investigation_objectives`, `plan_steps`, `plan_step_revisions`, and `investigation_interventions`. The Rust host creates stable UUID identities and UTC timestamps, validates text and legal status transitions, and scopes reads and mutations to the active project. Objective and plan edits retain revisions; step order is explicit. Phase 1 investigation statuses are `draft`, `active`, `awaiting_review`, `completed`, and `archived`. Step statuses are `proposed`, `awaiting_review`, and `cancelled`; running and successful steps await authorized execution in Phase 2. A completed investigation is immutable and requires no remaining non-cancelled steps. Reopening preserves all local investigation records. Versioned Tauri commands use the `_v1` suffix. There is no investigation UI or analytical execution link yet.
+
+The host bounds each project to 200 investigations, each investigation to 200 steps, 100 objective revisions, 1,000 total plan revisions, and 200 interventions. Titles are limited to 120 bytes and objective, step-description, and intervention text to 4,000 bytes each. Limit errors leave the prior record intact.
+
+The current analytics and Notebook slice also persists registered datasets, representations, executions, notebooks, Code outputs, and named results. It does not implement the full journal/artifact/recovery model below.
 
 ADR 0009 proposes the physical directory and ownership model; `DATA_REGISTRATION.md` defines source identity and on-demand analytical representation versions. Both require review and proof.
 
@@ -14,9 +18,9 @@ Use UUIDs, UTC timestamps, schema versions, stable references, and provenance. K
 - **Dataset:** id, project_id, name, source_mode (external reference or managed import), source identity/path, format, schema, row estimate, size, status, file identity, content fingerprint.
 - **AnalyticalRepresentation:** id, dataset_id, verified source version/fingerprint, DuckDB relation reference, status, size, created_at, retention references, DuckDB version, materializer version, output schema version/fingerprint, canonical transformation configuration/hash, representation content/manifest hash.
 - **Connection:** id, project_id, name, connector_type, non-secret config, secure credential reference, status.
-- **Investigation:** id, project_id, title, objective, status, timestamps, active session reference.
+- **Investigation:** id, project_id, title, objective, status, timestamps; objective revisions are retained. An active session reference is future scope.
 - **AgentSession:** id, investigation_id, provider_id, provider session reference, capabilities, status, timestamps.
-- **PlanStep:** id, investigation_id, sequence, title, description, status, dependencies.
+- **PlanStep:** id, investigation_id, ordered position, title, description, status, revision history. Execution links and dependencies are future scope.
 - **Execution:** id, investigation_id, plan_step_id, kind, engine/language, status, input/output refs, code/query ref and hash, timestamps, duration, exit code, error, runtime metadata.
 - **OperationJournal:** operation_id, request_id, idempotency_key, host_session_id, worker_generation, kind, input/version hashes, intended output IDs, phase, timestamps, reconciliation result. Host-owned candidate outputs remain unpublished until final metadata commit.
 - **Artifact:** id, project_id, investigation_id, kind, relative path, MIME type, size, hash, schema version, provenance.

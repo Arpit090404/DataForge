@@ -1,5 +1,11 @@
 # DataForge progress
 
+## Local investigation records, Phase 1 (2026-11-30, verified backend)
+
+Project SQLite schema version 8 now persists investigation objectives and their revisions, ordered plan steps and their content/order revisions, user intervention notes/directions, statuses, UUID identities, and UTC timestamps. The Rust host exposes typed `_v1` Tauri commands to create, list, retrieve, revise, reorder, record interventions, and apply legal state transitions. All reads and mutations use the active project database; foreign IDs are rejected. Reopening preserves the records. A plan step cannot be marked running or successful before Phase 2 provides host-authorized execution, and an investigation with unfinished steps cannot be completed. No investigation UI, analytical execution link, finding, ACP integration, or autonomous code path was added.
+
+**Verification:** `cargo test --offline --manifest-path apps/desktop/src-tauri/Cargo.toml investigation --lib` passed 3/3 focused tests. The first full `cargo test --offline --manifest-path apps/desktop/src-tauri/Cargo.toml --lib` passed 43/49; six old-version migration fixtures retained new investigation tables while claiming an old schema. After correcting those fixtures, the same full command passed 49/49. `git diff --check` passed. Native Tauri command invocation and UI interaction were not exercised. Existing project ownership and cross-store recovery limitations remain.
+
 ## Agentic investigation lifecycle proposal (2026-11-30)
 
 Drafted proposed ADR 0012 and a project glossary after reviewing the current Rust analytics, named-result and Notebook paths plus the architecture and execution-security decisions. The proposal keeps investigation state in project SQLite, reuses structured analytical execution and named results, and gates future Codex ACP access on permission, disclosure, and isolation proofs. This is design work only: no schema, application code, agent integration, or autonomous execution was implemented or tested. Documentation was checked for consistency with ADRs 0003–0009 and 0011; implementation and proof gates remain open.
