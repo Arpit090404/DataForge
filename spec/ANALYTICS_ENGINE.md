@@ -2,6 +2,10 @@
 
 **Status:** Draft baseline.
 
+## Investigation typed-operation handoff (implemented local-user backend, 2026-11-30)
+
+A local-user Tauri approval stores one exact registered dataset ID/fingerprint and versioned structured rows/group request on an active investigation step. The run command accepts a step ID and canonical execution UUID, rechecks the approval and current source, then claims the step and inserts one investigation/step-linked row into the existing execution table atomically. The existing Rust/DuckDB operation path supplies typed parameter validation, 64 MiB/250,000-row source limits, 30-second best-effort interruption, one concurrent operation, and 200-row/1-MiB result pages. Terminal execution status updates the step in the same SQLite transaction; project reopening reconciles interrupted work. A new approval and UUID are required for retry. The approval command is a trusted local-user surface, not an agent tool or a sandbox, and generated SQL/Python remains unavailable.
+
 ## Bounded analytical tables and dynamic references (implemented trusted-user phase, 2026-11-29)
 
 An additional 1,000,000-cell limit bounds in-memory row objects independently of serialized bytes. The worker may reject before the serialized 8 MiB ceiling when its per-cell memory estimate reaches that budget.
