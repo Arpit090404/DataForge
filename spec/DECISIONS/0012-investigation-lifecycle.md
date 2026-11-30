@@ -1,11 +1,11 @@
 # ADR 0012: Host-owned investigation lifecycle
 
-- Status: Phase 1 local records implemented; later phases remain proposed. No autonomous execution is authorized by this document.
+- Status: Phases 1 and 2 implemented in the local host; evidence findings and ACP remain proposed. No autonomous execution is authorized by this document.
 - Date: 2026-11-30
 
 ## Context
 
-DataForge has project storage, structured DuckDB operations, execution records, Notebook Result blocks, and a named result registry. Phase 1 now persists investigations, objective and plan revisions, and interventions; execution links, findings, and ACP integration remain planned. The trusted Notebook SQL/Python paths run with local-user privileges and are unavailable to autonomous agents. An agent conversation alone cannot be the durable analytical record.
+DataForge has project storage, structured DuckDB operations, execution records, Notebook Result blocks, and a named result registry. Phases 1 and 2 persist investigations, revisions, interventions, and linked typed-operation executions; findings and ACP integration remain planned. The trusted Notebook SQL/Python paths run with local-user privileges and are unavailable to autonomous agents. An agent conversation alone cannot be the durable analytical record.
 
 ## Proposed decision
 
@@ -22,7 +22,7 @@ Keep persistence simple: investigation, objective revision, plan step, intervent
 ## Phased implementation plan
 
 1. **Local investigation record (implemented backend).** The forward SQLite migration, typed `_v1` Tauri commands, objective and plan revisions, ordered steps, intervention records, legal status transitions, and project-scoped reads are present and tested. Workspace presentation remains future UI work; Phase 1 has no Chat or investigation UI.
-2. **Host-authorized analytical steps.** Connect a step to the existing structured analytics command and execution history, including idempotency/correlation IDs, per-call authorization, limits, cancellation, and terminal status. Reuse existing execution provenance. Prove denial of SQL/Python/path arguments, stale and foreign IDs, late results, cancellation races, and source immutability. Keep trusted Notebook execution on its separate commands.
+2. **Host-authorized analytical steps (implemented backend).** A trusted local-user Tauri command records approval for an exact registered dataset fingerprint and typed rows/group request. A separate run command claims that approval and inserts one linked execution in the same SQLite transaction; the existing engine supplies limits, provenance, cancellation, and bounded results. A canonical execution UUID prevents duplicate attempts; retries use a new approval and UUID. Step status follows the execution's terminal status. Project reopen marks unfinished executions interrupted and reconciles linked steps. No agent or provider may invoke the approval path; no UI has been added.
 3. **Evidence and findings.** Link successful executions to Notebook Result blocks, publish only eligible complete tables through the current named result registry, and add finding citations with availability/staleness checks. Verify reruns, alias movement, source changes, output release/cleanup, and reopened Notebook links. Show methods, intermediate outputs, uncertainty, and limitations without inventing confidence scores.
 4. **Codex ACP gate.** Test a pinned Codex/adapter compatibility matrix and Windows shell/file restrictions, then add a narrow ACP adapter and versioned application tool descriptions. Enforce disclosure grants before data enters provider context and host permissions on every tool call. Verify auth, events, denial, cancellation, disconnect, resume support, and fail-closed startup. If the boundary is not proved, retain the local investigation workflow and leave agent execution disabled.
 

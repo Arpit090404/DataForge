@@ -16,7 +16,10 @@ const MAX_FILTER_NODES: usize = 24;
 const QUERY_DEADLINE: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Default)]
-pub(super) struct AnalyticsControl { running: Arc<Mutex<Option<Running>>> }
+pub(super) struct AnalyticsControl {
+    running: Arc<Mutex<Option<Running>>>,
+    #[cfg(test)] pause_after_record: Arc<Mutex<Option<(Arc<std::sync::Barrier>,Arc<std::sync::Barrier>)>>>,
+}
 struct Running { id: String, cancelled: Arc<AtomicBool>, interrupt: Option<Arc<InterruptHandle>>, child: Option<Arc<Mutex<Child>>> }
 struct RunGuard { control: AnalyticsControl, id: String, stop_timer: Option<mpsc::Sender<()>> }
 impl Drop for RunGuard {
@@ -28,6 +31,10 @@ impl Drop for RunGuard {
     }
 }
 impl AnalyticsControl {
+    #[cfg(test)]
+    pub(super) fn pause_after_record(&self, ready: Arc<std::sync::Barrier>, release: Arc<std::sync::Barrier>) {
+        *self.pause_after_record.lock().unwrap() = Some((ready,release));
+    }
     pub(super) fn is_running(&self) -> bool { self.running.lock().map_or(true,|running|running.is_some()) }
     pub(super) fn running_id(&self) -> Option<String> { self.running.lock().ok()?.as_ref().map(|r|r.id.clone()) }
     fn start(&self, id: &str) -> Result<(RunGuard, Arc<AtomicBool>, Arc<AtomicBool>)> {
@@ -734,20 +741,50 @@ pub(super) fn run_analytics_inner(project: &Path, dataset_id: &str, request: Ana
 }
 
 pub(super) fn run_analytics_with_id(project: &Path, dataset_id: &str, request: AnalyticsRequest, control: &AnalyticsControl, execution_id: String) -> Result<AnalyticsResult> {
+    run_analytics_recorded(project, dataset_id, request, control, execution_id, None)
+}
+pub(super) fn run_analytics_for_step(project: &Path, dataset_id: &str, request: AnalyticsRequest,
+    control: &AnalyticsControl, execution_id: String, link: crate::investigation::AuthorizedLink) -> Result<AnalyticsResult> {
+    run_analytics_recorded(project, dataset_id, request, control, execution_id, Some(link))
+}
+pub(super) fn preflight_typed_request(project: &Path, dataset_id: &str, request: &AnalyticsRequest) -> Result<crate::Dataset> {
     validate_request(&request)?;
     let metadata = db(project)?;
     let dataset = list_datasets_inner(&metadata)?.into_iter().find(|d| d.id == dataset_id)
         .ok_or_else(|| error("dataset_missing", "This dataset is not registered in the active project."))?;
     if dataset.status != "ready" { return Err(error("file_changed", "The source is missing or changed. Review it before running analytics.")); }
     if dataset.size_bytes > MAX_SOURCE_BYTES { return Err(error("dataset_limit", "This CSV exceeds the 64 MB analytical limit. Its preview remains available.")); }
+    Ok(dataset)
+}
+fn run_analytics_recorded(project: &Path, dataset_id: &str, request: AnalyticsRequest,
+    control: &AnalyticsControl, execution_id: String, link: Option<crate::investigation::AuthorizedLink>) -> Result<AnalyticsResult> {
+    let dataset = preflight_typed_request(project, dataset_id, &request)?;
+    let mut metadata = db(project)?;
     let (mut guard, cancelled, timed_out) = control.start(&execution_id)?;
     let deadline = Instant::now() + QUERY_DEADLINE;
     let project_id: String = metadata.query_row("SELECT id FROM project LIMIT 1", [], |r| r.get(0)).map_err(|_| analytics_error())?;
     let parameters = serde_json::to_string(&request).map_err(|_| analytics_error())?;
     let started_at = now();
-    metadata.execute("INSERT INTO executions (id,project_id,dataset_id,source_fingerprint,operation_type,parameters,started_at,status,schema_version)
-        VALUES (?1,?2,?3,?4,?5,?6,?7,'running',1)", params![execution_id,project_id,dataset_id,dataset.fingerprint,request.kind,parameters,started_at])
+    let tx = metadata.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|_| analytics_error())?;
+    let existing: Option<i64> = tx.query_row("SELECT 1 FROM executions WHERE id=?1", [&execution_id], |r| r.get(0))
+        .optional().map_err(|_| analytics_error())?;
+    if existing.is_some() { return Err(error("execution_exists", "This execution ID was already used. Start a new attempt with a new ID.")); }
+    let investigation_id = match &link {
+        Some(link) => Some(crate::investigation::claim_run(&tx, link, dataset_id, &dataset.fingerprint, &parameters, &execution_id)?),
+        None => None,
+    };
+    tx.execute("INSERT INTO executions (id,project_id,dataset_id,source_fingerprint,operation_type,parameters,
+        started_at,status,schema_version,investigation_id,plan_step_id)
+        VALUES (?1,?2,?3,?4,?5,?6,?7,'running',1,?8,?9)",
+        params![execution_id,project_id,dataset_id,dataset.fingerprint,request.kind,parameters,started_at,
+            investigation_id,link.as_ref().map(|item|item.step_id.as_str())])
         .map_err(|_| analytics_error())?;
+    tx.commit().map_err(|_| analytics_error())?;
+    #[cfg(test)]
+    if let Some((ready,release)) = control.pause_after_record.lock().unwrap().clone() {
+        ready.wait();
+        release.wait();
+    }
     let work = (|| {
         let config = Config::default().enable_external_access(false).and_then(|c|c.enable_autoload_extension(false))
             .and_then(|c|c.max_memory("256MB")).and_then(|c|c.threads(2))
@@ -767,8 +804,11 @@ pub(super) fn run_analytics_with_id(project: &Path, dataset_id: &str, request: A
         let (output,rows,has_more) = read_result(&conn,&request,&columns,&table,&cancelled,&timed_out,deadline)?;
         check(&cancelled,&timed_out,deadline)?;
         let completed_at = now();
-        metadata.execute("UPDATE executions SET representation_id=?1,completed_at=?2,status='succeeded',result_row_count=?3,duckdb_version=?4 WHERE id=?5",
+        let tx = metadata.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|_| analytics_error())?;
+        tx.execute("UPDATE executions SET representation_id=?1,completed_at=?2,status='succeeded',result_row_count=?3,duckdb_version=?4 WHERE id=?5",
             params![representation_id,completed_at,rows.len() as i64,version,execution_id]).map_err(|_| analytics_error())?;
+        if link.is_some() { crate::investigation::settle_run(&tx, &execution_id)?; }
+        tx.commit().map_err(|_| analytics_error())?;
         Ok(AnalyticsResult { execution: Execution { id:execution_id.clone(),dataset_id:dataset_id.into(),operation_type:request.kind.clone(),
             parameters:parameters.clone(),started_at:started_at.clone(),completed_at:Some(completed_at),status:"succeeded".into(),
             result_row_count:Some(rows.len() as u64),error_summary:None,duckdb_version:Some(version),source_fingerprint:dataset.fingerprint.clone() },
@@ -780,8 +820,13 @@ pub(super) fn run_analytics_with_id(project: &Path, dataset_id: &str, request: A
     });
     if let Err(ref failure) = work {
         let status = if failure.code == "cancelled" {"cancelled"} else if failure.code == "timeout" {"interrupted"} else {"failed"};
-        let _ = metadata.execute("UPDATE executions SET completed_at=?1,status=?2,error_summary=?3 WHERE id=?4",
-            params![now(),status,failure.message,execution_id]);
+        let _ = (|| -> Result<()> {
+            let tx = metadata.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|_| analytics_error())?;
+            tx.execute("UPDATE executions SET completed_at=?1,status=?2,error_summary=?3 WHERE id=?4",
+                params![now(),status,failure.message,execution_id]).map_err(|_| analytics_error())?;
+            if link.is_some() { crate::investigation::settle_run(&tx, &execution_id)?; }
+            tx.commit().map_err(|_| analytics_error())
+        })();
     }
     work
 }

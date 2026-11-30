@@ -2,6 +2,10 @@
 
 **Status:** Requirements baseline. Typed analytics and explicit trusted-user Notebook SQL/Python are implemented; autonomous code and OS-confined execution remain unavailable.
 
+## Local investigation approval (2026-11-30)
+
+Phase 2 adds a trusted local-user Tauri approval for a specific active investigation step, registered dataset fingerprint, and typed rows/group operation. The host checks the active project, step state, exact approved parameters, current source, and existing analytics limits again when claiming the run; a forged or stale approval cannot create a linked execution. The step claim and execution insert share one SQLite transaction. Cancellation is a request until the existing analytics path records a terminal status. This is not an ACP or MCP permission grant, and it does not isolate the host process from other user files or the network.
+
 ## Larger trusted Notebook handoff (2026-11-29)
 
 ### Native Python file references
