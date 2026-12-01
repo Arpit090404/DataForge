@@ -54,14 +54,14 @@ impl InterventionKind { fn as_str(self) -> &'static str { match self { Self::Not
 
 #[derive(Debug, Serialize)]
 pub(super) struct InvestigationSummary {
-    id: String, project_id: String, title: String, objective: String, status: String,
+    pub(super) id: String, project_id: String, title: String, objective: String, status: String,
     created_at: String, updated_at: String,
 }
 #[derive(Debug, Serialize)]
 pub(super) struct ObjectiveRevision { id: String, investigation_id: String, version: i64, objective: String, created_at: String }
 #[derive(Debug, Serialize)]
 pub(super) struct PlanStep {
-    id: String, investigation_id: String, position: i64, title: String, description: String,
+    pub(super) id: String, investigation_id: String, position: i64, title: String, description: String,
     status: String, authorized_dataset_id: Option<String>, authorized_request: Option<AnalyticsRequest>,
     active_execution_id: Option<String>, created_at: String, updated_at: String,
 }
@@ -82,8 +82,8 @@ pub(super) struct InvestigationExecution {
 }
 #[derive(Debug, Serialize)]
 pub(super) struct Investigation {
-    #[serde(flatten)] summary: InvestigationSummary,
-    objective_revisions: Vec<ObjectiveRevision>, plan_steps: Vec<PlanStep>,
+    #[serde(flatten)] pub(super) summary: InvestigationSummary,
+    objective_revisions: Vec<ObjectiveRevision>, pub(super) plan_steps: Vec<PlanStep>,
     plan_step_revisions: Vec<PlanStepRevision>, interventions: Vec<Intervention>,
     executions: Vec<InvestigationExecution>, execution_count: i64,
 }
@@ -639,7 +639,8 @@ mod tests {
     fn migration_from_seven_preserves_project_and_old_records() {
         let (root, project) = fixture();
         let conn = db(&project).unwrap();
-        conn.execute_batch("DROP TABLE investigation_interventions; DROP TABLE plan_step_revisions; DROP TABLE plan_steps;
+        conn.execute_batch("DROP TABLE finding_citations; DROP TABLE investigation_findings; DROP TABLE evidence_notebooks;
+            DROP TABLE investigation_evidence; DROP TABLE investigation_interventions; DROP TABLE plan_step_revisions; DROP TABLE plan_steps;
             DROP TABLE investigation_objectives; DROP TABLE investigations;
             DROP INDEX executions_plan_step; ALTER TABLE executions DROP COLUMN plan_step_id;
             ALTER TABLE executions DROP COLUMN investigation_id; PRAGMA user_version = 7;").unwrap();
@@ -647,7 +648,7 @@ mod tests {
         crate::open_project_inner(project.to_str().unwrap()).unwrap();
         let conn = db(&project).unwrap();
         let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
-        assert_eq!(version, 9);
+        assert_eq!(version, 10);
         assert!(conn.prepare("SELECT id FROM executions").is_ok());
         drop(conn);
         assert!(create(&project, "After migration", "Can the record be saved?").is_ok());
@@ -660,7 +661,8 @@ mod tests {
         let id = create(&project, "Old plan", "What happened?").unwrap().summary.id;
         add_step(&project,&id,"Inspect","Check values").unwrap();
         let conn = db(&project).unwrap();
-        conn.execute_batch("DROP INDEX executions_plan_step;
+        conn.execute_batch("DROP TABLE finding_citations; DROP TABLE investigation_findings; DROP TABLE evidence_notebooks;
+            DROP TABLE investigation_evidence; DROP INDEX executions_plan_step;
             ALTER TABLE executions DROP COLUMN plan_step_id; ALTER TABLE executions DROP COLUMN investigation_id;
             ALTER TABLE plan_steps DROP COLUMN active_execution_id;
             ALTER TABLE plan_steps DROP COLUMN authorization_id;
@@ -674,7 +676,7 @@ mod tests {
         let reopened = get(&project,&id).unwrap();
         assert_eq!(reopened.summary.objective,"What happened?");
         assert_eq!(reopened.plan_steps[0].status,"proposed");
-        assert_eq!(db(&project).unwrap().pragma_query_value::<i64,_>(None,"user_version",|r|r.get(0)).unwrap(),9);
+        assert_eq!(db(&project).unwrap().pragma_query_value::<i64,_>(None,"user_version",|r|r.get(0)).unwrap(),10);
         fs::remove_dir_all(root).unwrap();
     }
 

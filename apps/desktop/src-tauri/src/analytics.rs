@@ -119,7 +119,7 @@ pub(super) struct Execution {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(super) struct ResultColumn { pub(super) name: String, pub(super) data_type: String }
 #[derive(Debug, Serialize)]
-pub(super) struct AnalyticsResult { pub(super) execution: Execution, columns: Vec<ResultColumn>, pub(super) rows: Vec<Vec<Option<String>>>, pub(super) total_rows: Option<u64>, pub(super) has_more: bool }
+pub(super) struct AnalyticsResult { pub(super) execution: Execution, pub(super) columns: Vec<ResultColumn>, pub(super) rows: Vec<Vec<Option<String>>>, pub(super) total_rows: Option<u64>, pub(super) has_more: bool }
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct PythonTable {
     pub(super) kind: String, pub(super) id: String, pub(super) name: Option<String>, pub(super) columns: Vec<ResultColumn>,
