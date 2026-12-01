@@ -12,7 +12,18 @@
 
 SQL and Python Code cells run on explicit local-user action. They no longer show per-cell registered-dataset selectors. Each Code panel lists usable registered names or stable handles in compact, token-styled text beside the existing Run and output controls. SQL references quoted names and can join registered datasets; Python uses literal `dataforge.dataset("name")` calls and retains its existing optional saved SQL-result selector. An ambiguous display name shows its stable handle. A Python input that exceeds 200 rows or transfer bytes fails with a visible error rather than supplying a partial DataFrame. SQL output still labels its bounded display when more rows exist. The existing left Sources navigation and central Notebook layout remain; this phase adds no Data Explorer inspector. Earlier inert-Code and selected-source wording below is superseded for this trusted local-user execution slice.
 
+## Analytical Audit direction (2026-12-01, planned)
+
+Notebook is the analyst's authoring workspace. Provide an explicit, keyboard-accessible way to mark one or multiple cells as audit targets; this is distinct from ordinary edit selection. A manually opened review scope shows targets and suggested supporting context separately. Context suggestions identify recorded versus inferred relationships and unknown Python lineage; none is included automatically. Preserve the approved shell and shared design-system components; this decision does not add a permanent Notebook inspector or chat composer.
+
+Before starting, show saved revisions, execution choices, available outputs/schema/provenance, missing or truncated material, and excluded unsaved edits. Confirm scope, then separately preview and confirm exactly what the named provider will receive. A changed package requires reconfirmation. Offer local deterministic review without provider disclosure. No edit or rerun automatically starts a review.
+
+Review results distinguish deterministic observations, AI advisory findings, and analyst interpretations, with clickable stable evidence references, uncertainties, and suggested corrections. Corrections are inert advice for manual editing and normal Run actions. Display completion separately from current/outdated status and unavailable evidence, explaining changes since review; never display a correctness certificate. Cancel, failure, interrupted, empty, and missing-context states retain inspectable history.
+
+Chat is a separate conversational investigation feature. It does not select audit targets, start audits, inherit disclosures, or apply corrections. Explicit links may connect views without merging their workflows. This amendment supersedes agent-led activity and shared-active-investigation assumptions below; detailed lifecycle belongs to ADR 0012, avoiding a separate audit UI specification until implementation.
+
 ## Intent
+
 A quiet, compact, technical desktop workbench. Avoid generic chatbot layouts, conventional BI home pages, and overloaded IDE toolbars.
 
 ## Global layout

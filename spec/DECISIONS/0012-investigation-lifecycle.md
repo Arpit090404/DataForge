@@ -1,13 +1,47 @@
-# ADR 0012: Host-owned investigation lifecycle
+# ADR 0012: Host-owned investigation lifecycle and Analytical Audit
 
-- Status: Phases 1–3 implemented in the local host; Phase 4 feasibility proof is partial and production ACP execution is no-go. No autonomous execution is authorized by this document.
+- Status: Phases 1–3 implemented. Analyst-controlled audit direction accepted by product revision on 2026-12-01; audit implementation below is proposed. ACP Phase 4 is paused with its partial no-go proof retained. Autonomous execution is outside the active product scope.
 - Date: 2026-11-30
 
-## Context
+## Current decision: analyst-controlled Analytical Audit (2026-12-01)
+
+The next milestone extends the existing investigation records with manually initiated audit runs over Notebook material. This supersedes the agent-led sequencing below and suspends ADR 0003's initial-provider commitment. Conversation is a separate later feature, with its own history and grants; it neither starts audits nor inherits their scope. The prior lifecycle and ACP proof remain historical context. No application code or database migration is changed by this decision.
+
+### Small host interface and ownership
+
+Use one Rust audit module with a small interface to prepare a review package, confirm and start a run, read it, and cancel it. It hides scope assembly, deterministic checks, persistence, citation validation, disclosure checks, and freshness evaluation from callers. The provider adapter consumes only a bounded confirmed package and returns advisory text with typed citations. It receives no Notebook edit, execution, filesystem, shell, SQL, Python, or arbitrary tool interface. Prompt instructions alone are insufficient enforcement. Transport selection remains open; neither ACP nor a generic agent framework is required.
+
+An audit run belongs to a project and existing investigation and references one or more target cells. Targets are the claims or analyses being reviewed. Supporting context is separately listed, with inclusion choice and a recorded or inferred reason. The host suggests dependencies from existing execution inputs, named-result references, schemas, and conservative code inspection. A suggestion is not proof of dependency, and excluded context remains an explicit coverage limitation. Arbitrary Python, imports, dynamic names, direct filesystem reads, and persistent kernel state prevent claims of complete lineage. Preparing or reviewing a package never reruns Notebook code or replays an analytical operation to fill missing output.
+
+### Scope, immutable material, and disclosure
+
+Each run pins cell identity, saved content/language revision or hash, selected execution IDs and the latest execution observed at confirmation, available output/result IDs, schemas, source fingerprints, provenance, and exclusions/truncation. The host assembles this from existing records, not client-supplied evidence bodies. Unsaved drafts must be saved or explicitly excluded with a visible warning. A cell with no execution or a failed execution is valid review material, not successful analytical evidence. Do not fabricate successful executions to fit existing evidence contracts.
+
+Require explicit confirmation of the target/context scope and a separate provider disclosure manifest for the selected destination and exact bounded content. Code, text, schemas, dataset names, errors, outputs, and provenance can contain sensitive data. Selection alone is not permission to transmit. The host binds confirmation to package and payload hashes, checks ownership and grants immediately before sending, and rejects a changed package, expired grant, or revoked grant. Excluded content and unavailable output stay excluded; no silent fetch, replay, expansion, or alternative-provider fallback is allowed. A local-only run needs scope confirmation but no provider grant. Every new run is manually initiated; edits and reruns only update freshness and do not trigger another review.
+
+### Validation, advice, and citations
+
+Run bounded application-owned deterministic checks on the assembled records: source/output mismatches, missing or failed executions, stale references, unavailable schemas/results, and explicitly supported method checks. Record rule/version, result, inspected references, and limitations; an unperformed check is not a pass. AI then reasons only over the disclosed package. Distinguish deterministic observations, AI advisory findings, and analyst-authored interpretations in storage and presentation. AI output cannot certify correctness, reproducibility, statistical validity, or completeness.
+
+Findings contain a statement, rationale, stable citations, uncertainties, and optional suggested correction. Validate returned citations against the run's allowed references and reject invented or out-of-scope references. Unsupported suggestions remain labeled hypotheses or uncertainties, not evidence-backed conclusions. Suggested code is inert text; the analyst decides whether to manually edit and run it through normal Notebook controls. Neither accepting advice nor completing a review grants edit or execution authority.
+
+Reuse existing project SQLite, investigation ownership, authorization patterns, execution IDs, named-result storage, and evidence/citation validation. The current evidence model requires a successful execution and the current finding model stores authored statements; neither already supports code-revision review or AI authorship. Extend those contracts minimally for audit-material references (saved revisions, failed/unexecuted work, deterministic observations) and finding origin, while preserving successful-execution evidence semantics. Retain references to existing result payloads through existing retention rules, or explicitly expose released/unavailable material; do not build a second output store. New immutable revision snapshots, audit-run scope/confirmation records, and provider metadata require a future migration and tests, not a claim that current Notebook saves retain all revisions.
+
+### Lifecycle and freshness
+
+Proposed run states are draft, ready after scope confirmation, running, cancel_requested, and completed/failed/cancelled/interrupted. AI submission additionally requires a valid disclosure confirmation. Starting claims a stable request/run identity once; duplicate submissions must not create duplicate reviews. Cancellation prevents late responses from publishing. Reopening preserves completed records, marks unfinished runs interrupted, and never silently resends provider data; retry is a new manually confirmed run linked to the earlier attempt.
+
+Freshness is independent of completion. Compare pinned target and included-context content/language, selected/latest execution identity, input fingerprints and relevant schema/result versions with current records. An edit or rerun marks the previous audit outdated even when output values appear identical; deleting a cell or releasing evidence also exposes unavailable references. Unrelated edits and excluded suggestions do not invalidate the run. During an in-flight review, preserve its pinned package and mark the resulting review outdated if relevant state changed. Never retarget old citations to a new execution or alias. Explain each outdated reason and retain historical findings. Current means the reviewed material still matches, not that the analysis is correct.
+
+### Sequence and trade-offs
+
+Implement local review records, scope preparation, deterministic checks, citations and freshness first; add provider advisory review only after a bounded no-tools transport, payload consent, cancellation, and recovery are tested. The canonical acceptance plan is [tasks/ROADMAP.md](../../tasks/ROADMAP.md) and its audit milestones. Conversation is scheduled separately. This prioritizes inspectable analyst work while accepting incomplete lineage and limited deterministic coverage. Existing trusted Notebook privileges and storage/recovery gaps remain; this design grants AI no route to them.
+
+## Historical lifecycle context
 
 DataForge has project storage, structured DuckDB operations, execution records, Notebook Result blocks, and a named result registry. Phases 1–3 persist investigations, revisions, interventions, linked typed-operation executions, evidence, and authored findings. ACP integration remains planned. The trusted Notebook SQL/Python paths run with local-user privileges and are unavailable to autonomous agents. An agent conversation alone cannot be the durable analytical record.
 
-## Proposed decision
+## Original lifecycle decision (Phases 1–3 retained; autonomous extensions superseded)
 
 Add one project-scoped, host-owned investigation module in Rust, persisted in the existing SQLite project database. Its small interface creates or revises an objective; records and reorders plan steps; submits an authorized analytical operation for a step; reads progress and evidence; requests cancellation; and records a finding with citations. The module coordinates existing analytics, execution history, named results, and Notebook references. It neither parses analytical data nor introduces a second executor, result store, or agent framework. Chat, Notebook, and future Dashboard read the same investigation IDs and references.
 
@@ -19,14 +53,14 @@ Intermediate evidence has a stable ID and immutable successful execution referen
 
 Keep persistence simple: investigation, objective revision, plan step, intervention, finding, and citation rows in project SQLite, plus foreign-key links to existing execution and result records. Store status and timestamps, not a parallel event log of every UI change. Use existing blob retention and reference-aware cleanup so cited results remain available or are explicitly tombstoned. Existing recovery limitations still apply; reconnect must not silently turn an uncertain in-flight agent request into a successful execution.
 
-## Phased implementation plan
+## Historical phased implementation plan
 
 1. **Local investigation record (implemented backend).** The forward SQLite migration, typed `_v1` Tauri commands, objective and plan revisions, ordered steps, intervention records, legal status transitions, and project-scoped reads are present and tested. Workspace presentation remains future UI work; Phase 1 has no Chat or investigation UI.
 2. **Host-authorized analytical steps (implemented backend).** A trusted local-user Tauri command records approval for an exact registered dataset fingerprint and typed rows/group request. A separate run command claims that approval and inserts one linked execution in the same SQLite transaction; the existing engine supplies limits, provenance, cancellation, and bounded results. A canonical execution UUID prevents duplicate attempts; retries use a new approval and UUID. Step status follows the execution's terminal status. Project reopen marks unfinished executions interrupted and reconciles linked steps. No agent or provider may invoke the approval path; no UI has been added.
 3. **Evidence and findings (implemented backend).** Project SQLite version 10 stores evidence, Notebook attachment, authored finding, and citation records. Evidence refers to a successful execution and optional stable named result ID. Host commands attach replayable typed executions to existing or newly created Notebook Result blocks atomically and publish only complete bounded typed replays. Reads expose source, output, and Notebook link status. Findings require at least one currently inspectable supporting citation; hypotheses may be uncited. Reruns and alias moves preserve historical IDs; result release leaves a tombstone and cleanup may reclaim bytes. There is no investigation UI.
 4. **Codex ACP gate.** Test a pinned Codex/adapter compatibility matrix and Windows shell/file restrictions, then add a narrow ACP adapter and versioned application tool descriptions. Enforce disclosure grants before data enters provider context and host permissions on every tool call. Verify auth, events, denial, cancellation, disconnect, resume support, and fail-closed startup. If the boundary is not proved, retain the local investigation workflow and leave agent execution disabled.
 
-## Phase 4 feasibility record (2026-12-01)
+## Phase 4 feasibility record (2026-12-01; paused, not the active roadmap)
 
 **Verdict: no-go for production ACP execution or project-data disclosure.** A disposable Windows probe used `@agentclientprotocol/codex-acp` 2.12.1 with its bundled `@openai/codex` 0.172.0, a synthetic CSV, an isolated temporary Codex home, and a localhost mock Responses gateway. No account credential or DataForge project was used. ACP v1 initialization reported `loadSession` and MCP-over-ACP support; gateway authentication, session creation/listing, streamed text chunks, a completed prompt, mid-turn cancellation (`cancelled`), and close/load in the **same adapter process** worked. This is a transport and lifecycle proof for one pinned pair, not a compatibility matrix or provider-authentication proof. The reproducible harness and exact scope are in [`spikes/acp-feasibility/README.md`](../../spikes/acp-feasibility/README.md).
 

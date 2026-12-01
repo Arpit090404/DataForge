@@ -1,9 +1,17 @@
-# ADR 0007: Agent data disclosure
+# ADR 0007: AI data disclosure
 
-- Status: Proposed for architecture approval; usability thresholds need review.
+- Status: Audit disclosure direction revised 2026-12-01 under ADR 0012; implementation and usability verification pending. Earlier agent defaults below are historical and do not grant audit or conversation disclosure.
 - Date: 2026-11-12
 
 ## Decision
+
+### Audit and conversation amendment (2026-12-01)
+
+An audit requires separate confirmations for review scope and provider-bound content. No part of a selected cell, code, schema, dataset name, output, error, or provenance is automatically approved for transmission. The Rust host prepares a bounded disclosure manifest with exact content, omissions/redactions, destination, and request scope, bound to the immutable review package and payload hash. Changes require fresh confirmation. Suggested supporting context is opt-in and subject to the same disclosure controls. Check ownership and the unexpired, unrevoked grant immediately before every send; do not expand payloads, switch providers, or retry silently. Local deterministic review needs no provider access.
+
+Audit and conversational investigation grants are separate. Explicitly referencing a completed audit in chat does not disclose its package or renew its grant. Retention and credential handling depend on the eventual provider choice and require verification before implementation. Redaction is advisory and must not promise discovery of all secrets. The log minimization and revocation limits below continue to apply to all AI requests. ADR 0012 is the canonical audit lifecycle.
+
+### Historical agent defaults (not active audit grants)
 
 The default agent context may contain investigation objective, user-authored messages, opaque dataset IDs, display names, format, column names/types, row-count estimate, and execution status. Paths, connection strings, credentials, row values, query-result cells, profiles containing examples, and artifact contents are excluded by default. Dataset names and column names can themselves be sensitive; users can hide them or disable agent access per dataset.
 

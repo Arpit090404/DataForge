@@ -11,6 +11,8 @@ The current analytics and Notebook slice also persists registered datasets, repr
 ADR 0009 proposes the physical directory and ownership model; `DATA_REGISTRATION.md` defines source identity and on-demand analytical representation versions. Both require review and proof.
 
 ## Principles
+
+**Planned audit extension (2026-12-01):** ADR 0012 owns the proposed audit run, scope, immutable revision references, disclosure confirmation, finding origin, and freshness model. None is present in schema version 10. Reuse the existing investigation and evidence relationships and extend citations for reviewed revisions and failed/unexecuted material without weakening successful-execution evidence rules. An audit run is not an analytical execution; a provider answer is not a named result. Keep completion status separate from outdated/unavailable status. Conversation records and grants remain distinct. Do not introduce a parallel analytical or result store.
 Use UUIDs, UTC timestamps, schema versions, stable references, and provenance. Keep large data outside SQLite. Do not assume transactions span SQLite, DuckDB, and filesystem.
 
 ## Entities

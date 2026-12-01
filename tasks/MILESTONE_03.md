@@ -1,28 +1,30 @@
-# Milestone 3 — Agentic analytics
+# Milestone 3 — Advisory audit review
+
+**Status:** Planned, revised 2026-12-01. Replaces the former agentic analytics milestone.
 
 ## Goal
-Supervise a multi-step investigation and inspect reproducible results across Chat, Notebook, and Dashboard.
 
-## Scope
-Objective/plan model; application-defined analytical operations and trusted profiling/statistics; execution history; notebook view; validated chart specs and Plotly rendering; evidence-linked findings; HTML reports; cancellation/time/resource limits; benchmark suite. General submitted SQL and arbitrary generated Python are deferred.
+Add optional AI advisory reasoning to a manually initiated audit while retaining deterministic validation and analyst control.
 
-## Dependencies
-Milestone 1 data foundation; Milestone 2 ACP/MCP; approved SQL, agent, disclosure, and worker boundaries. Arbitrary Python has a separate future isolation gate.
+## Dependencies and scope
+
+Milestone 2; the audit contract in [ADR 0012](../spec/DECISIONS/0012-investigation-lifecycle.md); scoped disclosure in ADR 0007. Select and verify a bounded provider transport separately. ACP feasibility is paused and is not a dependency. Expose no model tools for edits, execution, filesystem access, or arbitrary code.
 
 ## Acceptance
-1. User asks Codex to investigate registered data.
-2. Agent inspects data and plans bounded steps.
-3. Every execution records inputs, status, timing, outputs.
-4. Notebook exposes application-defined analytical operations and trusted results; it does not offer general SQL or arbitrary Python execution.
-5. Dashboard charts reference registered artifacts and validated fields.
-6. Findings link to execution/artifact evidence.
-7. Correlation is not presented as causal proof.
-8. User can cancel and inspect failures.
-9. Report uses verified investigation artifacts.
-10. Benchmark questions meet documented correctness thresholds.
 
-## Tests
-Mock-agent end-to-end; numerical correctness; provenance; security boundaries; memory/responsiveness/cancellation benchmarks.
+1. Confirm scope and provider-bound content separately. Show destination, exact included code/text/schema/output/provenance, omissions, redactions, and byte/row bounds.
+2. Rust binds the grant to the fixed payload and checks it immediately before sending. Changed, expired, revoked, or foreign-project grants fail closed. No hidden payload expansion, automatic retry, or provider fallback.
+3. Deterministic observations and AI advice retain distinct origins. Advisory findings include valid evidence references, uncertainties, and optional corrections; unknown citations are rejected and unsupported claims remain hypotheses.
+4. Notebook cells and execution records cannot be mutated by a model response. Corrections remain inert text for manual use.
+5. Cancellation, network/auth errors, malformed/oversized responses, provider exit, and reopening preserve local results; late responses cannot publish and uncertain requests are not silently resent.
+6. In-flight edits yield an outdated review of the originally confirmed package. Retained history clearly separates completion from freshness.
+7. UI says what was reviewed, what was unavailable, and what remains uncertain. It never labels AI output certified, proven correct, or fully reproducible.
+8. Provider failure leaves local deterministic review available. Logs omit raw content and secrets; revocation blocks future sends but cannot retract earlier disclosure.
+
+## Verification
+
+Mock provider tests for payload binding, denial, cancellation, timeout, malformed citations, and model-requested mutation/execution. Test synthetic sensitive code/schema/output fixtures for accidental disclosure and logs. Evaluate known analytical mistakes and counterexamples for unsupported claims, citation validity, and uncertainty separately from deterministic-rule accuracy. Verify the selected real transport and authentication before enabling it.
 
 ## Exclusions
-General submitted SQL, arbitrary generated Python, cloud collaboration, multi-user permissions, unattended investigations, full enterprise BI.
+
+Chat UI, autonomous planning, AI cell editing or arbitrary execution, automatic reviews, and correctness certification.

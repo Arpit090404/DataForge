@@ -1,6 +1,6 @@
 # Requirements
 
-**Status:** Draft. P0 = initial-release scope across planned Milestones 1–3, not a requirement for Milestone 1. P1 = follow-up after that release. Each milestone defines when its P0 features enter scope.
+**Status:** Revised 2026-12-01. P0 covers the analyst-controlled foundation and audit milestones in tasks/ROADMAP.md. P1 is later work; Deferred items are not release commitments. Proposed requirements do not imply implementation.
 
 ## Projects
 - FR-001 (P0): Create, open, rename, and close local projects.
@@ -19,24 +19,35 @@
 ## Investigations
 - FR-020 (P0): Create, rename, and reopen investigations.
 - FR-021 (P0): Persist objective, plan, status, executions, findings, and artifacts.
-- FR-022 (P0): Chat, Notebook, and Dashboard share investigation state.
-- FR-023 (P0): Surface agent activity and execution status.
-- FR-024 (P0): Cancel active agent turns and analytics executions.
+- FR-022 (P0): Reuse project/investigation identities and evidence while keeping audit and conversational workflows and grants separate.
+- FR-023 (P0): Surface manually initiated review progress and analytical execution status separately.
+- FR-024 (P0): Cancel active reviews and analyst-started analytical executions; prevent late review publication.
 - FR-025 (P0): Recover completed state and clearly mark interrupted or uncertain work after restart; do not silently retry non-idempotent work.
 
-## Agent
-- FR-030 (P0): Integrate Codex through a documented ACP-compatible adapter.
-- FR-031 (P0): Diagnose missing/incompatible agent components.
-- FR-032 (P0): Delegate authentication to provider-supported flow.
-- FR-033 (P0): Surface ACP events and permission requests.
-- FR-034 (P0): Isolate provider-specific behavior.
-- FR-036 (P0, Milestone 2): Block Codex agent turns with project access when the tested adapter version, required shell/file boundary, Windows enforcement, or capability negotiation is unavailable; never downgrade to unrestricted execution. Local-only work remains available.
-- FR-035 (P1): Allow additional ACP providers without changing domain model.
+## Advisory provider
+- FR-030 (P0, Milestone 3): Use a separately verified bounded advisory transport; ACP selection and feasibility are paused.
+- FR-031 (P0): Diagnose unavailable or incompatible provider configuration without blocking local review.
+- FR-032 (P0): Use supported provider authentication and verified secret handling.
+- FR-033 (P0): Surface review progress, cancellation, and explicit scope/disclosure confirmation.
+- FR-034 (P0): Keep provider-specific metadata separate from durable analytical records.
+- FR-036 (P0): Expose no AI editing or arbitrary execution tools. Reject model action requests and invalid citations; no fallback to Notebook Run, shell, SQL, Python, or filesystem access.
+- FR-035 (Deferred): Additional providers require their own compatibility/disclosure verification.
+
+## Analytical Audit
+- FR-060 (P0): Manually select one or multiple Notebook cells as audit targets, distinct from opt-in supporting context.
+- FR-061 (P0): Rust assembles bounded saved revisions, execution history, outputs, schemas, and provenance without running code or replaying analytics.
+- FR-062 (P0): Suggest upstream context with recorded/inferred reasons; expose missing context and incomplete Python lineage.
+- FR-063 (P0): Confirm scope and provider-bound payload separately; bind consent to exact content and destination and reject changes or revoked/expired grants before sending.
+- FR-064 (P0): Combine versioned deterministic checks with optional AI advice; distinguish origins, unsupported checks, and uncertainties.
+- FR-065 (P0): Findings cite stable inspected material and may offer inert suggested corrections. Analysts alone edit and run Notebook cells.
+- FR-066 (P0): Preserve prior audits and mark them outdated when reviewed revisions, executions, included context, or relevant inputs change; expose missing/released evidence.
+- FR-067 (P0): Never present audit completion or current status as certification of correctness. Reviews and retries are manually initiated.
+- FR-068 (P1): Provide separate conversational data investigation with explicit evidence links and independent history/grants; chat does not initiate audits or authorize execution.
 
 ## Analytics
 - FR-040 (P0): Preview data without loading all rows into frontend.
-- FR-041 (P0): Run bounded, application-defined analytical operations/query templates against registered, version-pinned representations with validated, parameterized values. General submitted SQL is deferred pending separate security validation.
-- FR-042 (Deferred): Execute arbitrary user/agent Python only after a separately approved and tested Windows isolation design. Trusted built-in analytics operations remain in scope.
+- FR-041 (P0): Run bounded application-defined operations against registered, version-pinned representations with validated values. Trusted-user Notebook SQL follows ADR 0011; AI cannot invoke it.
+- FR-042 (Implemented trusted-user scope): Explicit analyst Python Run follows ADR 0011 and retains ordinary user privileges. AI arbitrary Python execution is prohibited in the active product direction.
 - FR-043 (P0): Record execution inputs, outputs, status, timing, and errors.
 - FR-044 (P0): Enforce timeouts and cancellation.
 - FR-045 (P0): Return bounded structured results.
@@ -44,23 +55,23 @@
 - FR-047 (P0, staged): Provide bounded profiling and selected trusted statistical tools needed by the initial investigation workflow; additional routines are P1.
 
 ## Visualization and findings
-- FR-050 (P0): Render validated chart specifications.
-- FR-051 (P0): Inspect chart data and source artifact.
+- FR-050 (P1): Render validated chart specifications.
+- FR-051 (P1): Inspect chart data and source artifact.
 - FR-052 (P0): Link findings to execution/artifact evidence.
 - FR-053 (P1): Edit supported chart configuration.
-- FR-054 (P0, Milestone 3): Export an HTML investigation report using verified artifacts and evidence links.
+- FR-054 (P1): Export an HTML investigation report using available artifacts and evidence links without implying correctness certification.
 
 ## Non-functional
 - NFR-001: Long-running work never blocks UI thread.
 - NFR-002: Worker/agent failures are visible and do not corrupt metadata.
 - NFR-003: Original data is read-only by default.
 - NFR-004: Permissions enforced by host/runtime, not prompts alone.
-- NFR-005: No remote transmission unless explicitly required by chosen provider/connection.
+- NFR-005: No provider transmission without explicit confirmation of the bounded content and destination.
 - NFR-006: Previews and chart rendering are bounded.
 - NFR-007: Record sufficient provenance to reproduce/understand outputs.
 - NFR-008: Version and test cross-process contracts.
 - NFR-009: Keyboard access, focus visibility, and accessible labels.
 - NFR-010: Avoid machine-specific paths and assumptions.
-- NFR-011: Agent data disclosure is scoped, visible, revocable for future calls, and host-enforced; row values are excluded by default.
+- NFR-011: AI disclosure is scoped, visible, revocable for future calls, and host-enforced. No audit or conversation content is implicitly approved, including code and schema metadata.
 
 Acceptance requires implementation and tests where feasible, not merely a visible UI control.

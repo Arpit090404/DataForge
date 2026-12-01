@@ -1,29 +1,67 @@
-# DataForge investigation language
+# DataForge analytical workspace language
 
-Terms for the shared analytical record used by Chat, Notebook, and future Dashboard views.
+Terms for analyst-authored work, manually initiated reviews, and separate conversational investigation.
 
 ## Language
 
 **Investigation**:
-A project-scoped effort to answer an analytical question against an explicit objective. It remains available independently of any agent session.
+A project-scoped effort to answer an analytical question against an explicit **Objective**, independent of a conversation or review session.
 
 **Objective**:
-The user-approved question and intended analytical outcome for an **Investigation**. Revisions do not rewrite earlier work.
+The analyst-approved question and intended outcome for an **Investigation**; revisions do not rewrite earlier work.
 
 **Plan step**:
-An inspectable piece of proposed analytical work within an **Investigation**, with an outcome and status. A step is a proposal until its actions are authorized and executed.
+An inspectable piece of proposed analytical work within an **Investigation**, with an intended outcome and status.
 
 **Execution**:
-One recorded attempt to run an authorized analytical operation. A rerun is a new **Execution**, even when it belongs to the same **Plan step**.
+One recorded attempt to run an authorized analytical operation. A rerun is a new **Execution**.
 
 **Named result**:
-A project-scoped, stable snapshot of a complete bounded table produced by a successful **Execution**. Its readable name may move to a newer snapshot; its stable identity does not.
+A stable snapshot of a complete bounded table produced by a successful **Execution**. Its readable name may move to a newer snapshot; its stable identity does not.
 
 **Evidence**:
-An inspectable reference to an **Execution**, **Named result**, or Notebook result that supports or qualifies a **Finding**.
+Inspectable material supporting or qualifying a **Finding**, such as a reviewed revision, recorded **Execution**, **Named result**, or validation observation.
 
 **Finding**:
-An analytical statement in an **Investigation** with cited **Evidence** and stated limitations. It is distinct from an agent message or unsupported hypothesis.
+A statement with cited **Evidence** and stated limitations, identified as a deterministic observation, AI advice, or analyst-authored interpretation. An unsupported hypothesis is not an evidence-backed finding.
+
+**Analytical Audit Layer**:
+The capability for analysts to manually request scoped review of Notebook work using deterministic validation and optional AI advice. It does not certify correctness.
+_Avoid_: Autonomous analyst, correctness certification
+
+**Audit run**:
+One manually initiated review of a confirmed **Audit scope** and fixed **Review package**, retaining its findings, limitations, and **Audit freshness**.
+_Avoid_: Certification, pass certificate
+
+**Audit target**:
+A Notebook cell explicitly selected as work or a claim to be reviewed in an **Audit run**.
+
+**Supporting context**:
+Material offered to help interpret an **Audit target**, included only by the analyst's choice. A suggestion is neither an additional target nor proof of a dependency.
+
+**Audit scope**:
+The confirmed set of **Audit targets** and included **Supporting context**, with explicit exclusions and a review question.
+
+**Review package**:
+The fixed revisions, execution history, outputs, schemas, and provenance assembled for an **Audit run**, including known gaps and bounds.
+
+**Disclosure confirmation**:
+The analyst's permission to send specified content from a **Review package** to a named provider for the stated review. It is separate from **Audit scope** confirmation.
+
+**Recorded dependency**:
+An input or result relationship captured during an **Execution**, which may be incomplete for the overall analysis.
+
+**Suggested dependency**:
+A possible upstream relationship offered as **Supporting context**, with its basis and uncertainty. It does not establish complete Python lineage.
+
+**Audit freshness**:
+Whether the material pinned by an **Audit run** still matches current reviewed work. An outdated audit retains its historical findings; current does not mean correct.
+
+**Suggested correction**:
+An advisory change with rationale that the analyst may choose to apply and run manually.
+
+**Conversational data investigation**:
+A separate user-directed dialogue about data questions and evidence. Its messages do not initiate **Audit runs** or confer editing, execution, or disclosure authority.
 
 **Agent session**:
-A provider conversation associated with an **Investigation**. It may end or be replaced without erasing the investigation's analytical record.
+A provider conversation associated with an **Investigation**, independent of its durable analytical record. Agent sessions are outside the active audit workflow.

@@ -10,42 +10,44 @@ DataForge is a Windows-first desktop application built with Tauri and a web-base
 
 ## Users
 
-Students, analysts, researchers, and others investigating datasets to answer substantive analytical questions.
+Analysts, students, and researchers who author analyses and need to inspect their methods, results, and supporting evidence.
 
 ## Product Purpose
 
-DataForge is an agentic data analysis and deep-investigation platform. Its central workflow is collaboration with an AI agent that investigates complex data questions through multiple analytical steps: exploring data, testing hypotheses, discovering patterns, checking results, and developing evidence-backed conclusions. Users can direct, inspect, interrupt, and refine that work.
+DataForge is an analyst-controlled analytical workspace. Analysts author and run Notebook analyses, inspect sources and results, and manually request an Analytical Audit of selected cells. The planned Analytical Audit Layer combines deterministic validation with AI advisory reasoning to surface evidence-linked findings, uncertainties, and suggested corrections. An audit never certifies correctness.
 
-The long-term goal is a supervised analytical workspace that turns a complex data question into reproducible, evidence-backed conclusions. This is a product direction, not a claim that the current implementation can complete that workflow.
+Conversational data investigation is a separate planned feature for discussing questions and evidence. A conversation does not initiate an audit, authorize execution, change cells, or expand an audit's scope.
 
 ## Positioning
 
-The agent's analytical work and its evidence live in one project context. Plans, permitted SQL and Python execution, intermediate results, sources, findings, notebooks, dashboards, and reports should remain inspectable and connected to the investigation, rather than becoming disconnected outputs. The agent is central to the intended experience; local exploration should remain useful when an agent is unavailable.
+The analyst controls analytical work and consequential actions. Notebook code, execution history, schemas, outputs, provenance, and evidence stay connected within a local project. AI reviews explicitly selected material and offers advice; it cannot modify Notebook cells or execute arbitrary code.
 
 ## Operating Context
 
-Users bring datasets into a local project, pose questions, collaborate with the agent through multi-step analysis, examine its visible plans and actions, inspect methods and intermediate results, intervene where needed, and communicate supported conclusions. Chat, Notebook, Dashboard, data exploration, and reports serve that shared investigation.
+An analyst marks one or several Notebook cells as audit targets. The host suggests supporting context from recorded dependencies, labels inferred links and unknown Python lineage, and assembles a bounded review package. The analyst confirms both the audit scope and exactly what may be sent to the chosen provider before manually starting the review. Findings cite reviewed revisions, executions, and available evidence; later changes mark the review outdated. Corrections are applied and run by the analyst through normal Notebook actions.
 
 ## Capabilities and Constraints
 
-- Local-first processing and strong user control over data access and analytical execution are durable requirements. Source datasets are immutable by default.
-- Transparency means exposing available plans, tool actions, SQL/Python inputs and outputs, intermediate results, provenance, and limitations. Provider-private internal reasoning may be unavailable and must not be implied by the interface.
-- Agent-generated code, SQL, files, and tool arguments are untrusted. Host-enforced permissions, bounded execution, cancellation, and explicit approval for destructive or out-of-scope actions are required.
-- The currently implemented desktop slice supports local projects, CSV source registration and bounded inspection, application-defined DuckDB analysis, execution metadata, page export, and notebook authoring without code execution. Agent integration, general SQL/Python execution, dashboards, and evidence-linked reports remain planned; see [progress.md](progress.md) for current verification.
-- The first planned provider is Codex through ACP. Provider capabilities and security guarantees require verification before the product presents them as available.
-
-## Evidence on Hand
-
-The existing product, UX, security, and architecture drafts live in `spec/`; `README.md` and `progress.md` distinguish implemented features from planned work. No customer testimonials, performance benchmarks, or production outcomes are established here.
+- Local-first processing, immutable original sources by default, and host-enforced authorization remain requirements.
+- Audit targets are distinct from suggested supporting context. Suggestions are not automatically included or disclosed.
+- Audit completion means the requested review finished; it is never a correctness certificate or proof of reproducibility.
+- Audit selection and provider disclosure are separate confirmations. Code, schemas, names, outputs, errors, and provenance may contain sensitive information.
+- Existing features include local projects, CSV inspection, typed DuckDB analytics, trusted-user Notebook SQL/Python, named results, and local investigation/evidence records. Trusted Python retains ordinary user privileges; no sandbox or complete Python lineage is claimed.
+- Analytical Audit, conversational investigation, and their provider integration are planned. ACP feasibility is paused; no provider transport is a prerequisite for local audit design. See [progress.md](progress.md).
 
 ## Product Principles
 
-1. Agent-led investigation is the central workflow, with meaningful user supervision at each consequential step.
-2. Claims trace to inspectable inputs, methods, executions, and intermediate evidence.
-3. Preserve local control of data and explicit control of analytical execution.
-4. Keep project state and artifacts connected across Chat, Notebook, Dashboard, and reports.
-5. Present only capabilities and security properties that have been implemented and verified.
+1. Analysts initiate reviews and retain control of edits and execution.
+2. Findings cite inspected evidence and disclose missing context and uncertainty.
+3. Confirm scope and provider-bound data before transmission.
+4. Preserve historical reviews and visibly mark outdated reviewed material.
+5. Reuse project records across features while keeping audit and conversation workflows separate.
+6. Remain useful without AI and present only verified capabilities.
+
+## Evidence on Hand
+
+[spec/PRODUCT.md](spec/PRODUCT.md) owns workflow and success criteria; [ADR 0012](spec/DECISIONS/0012-investigation-lifecycle.md) owns the proposed audit lifecycle and reuse decisions. Existing implementation and proof limits are recorded in [progress.md](progress.md). No customer outcomes or audit-quality benchmarks are established.
 
 ## Accessibility & Inclusion
 
-The desktop interface must support keyboard access, visible focus, accessible control names, and status cues that do not rely on color alone, as specified in `spec/REQUIREMENTS.md` and `spec/UX_SPEC.md`.
+Support keyboard access, visible focus, accessible names, and status cues beyond color as specified in the existing UX and design-system documents.

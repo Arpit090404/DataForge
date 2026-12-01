@@ -1,27 +1,25 @@
 # DataForge roadmap
 
-**Status:** Proposed sequence; no arbitrary dates.
+**Status:** Revised 2026-12-01. Analyst-controlled workspace; Analytical Audit is the next product milestone. ACP feasibility is paused.
 
-## Milestone 0 — Repository foundation
-Instructions, specifications, ADRs, and Codex subagents. No product functionality.
+## Existing foundation
 
-## Architecture approval and proof gates
+Projects, CSV inspection, typed DuckDB operations, trusted-user Notebook SQL/Python, named results, and ADR 0012 Phases 1–3 investigation/evidence records are implemented. See [progress.md](../progress.md) for exact verification. Existing Windows isolation, storage ownership, cross-store recovery, and worker proof gaps remain open; this product revision does not resolve them.
 
-P0 means initial-release scope across Milestones 1–3, not Milestone 1 scope. Milestone 1 is local-only and has no ACP dependency.
+Milestone 1 retains its historical foundation criteria. Trusted Notebook execution is governed by ADR 0011; older exclusions in the foundation milestone do not remove that implemented capability.
 
-Before the **full** Milestone 1 analytics/worker scope: review proposed ADRs 0005–0009 and the IPC/data-registration contracts; prove that application-defined templates reject injected SQL/identifiers and enforce registered representations and limits; prove worker/IPC lifecycle and host-owned storage/recovery behavior, including a surviving out-of-job process denied authoritative writes and concurrent-host exclusion; decide supported Windows/filesystem versions and required local worker controls. The worker-fencing spike did not satisfy this gate; complete the prepared `STORAGE_OWNERSHIP_SPIKE_PLAN.md` and approve the resulting design first. General submitted SQL is deferred. A user-authorized local CSV-only vertical slice may proceed without the worker, ACP, or DuckDB; it does not satisfy those remaining gates.
+## Milestone 2 — Local Analytical Audit
 
-A later user-directed Rust-hosted CSV/DuckDB analytics slice is implemented under the same local-only trust model. It does not satisfy the full worker, storage-ownership, and recovery gates. The repository's canonical Milestone 2 remains Codex integration; the analytics slice does not start it.
+[MILESTONE_02.md](MILESTONE_02.md) defines acceptance. Build saved review scope for one or multiple cells, distinguish targets from supporting context, assemble bounded recorded material in the Rust host, pin revisions/executions, and implement deterministic validation and outdated/unavailable status. Reuse project SQLite and existing evidence/results; extend references only where code, failed executions, or validation observations cannot be represented today. No provider is required.
 
-Before Milestone 2 begins: prove actual Codex/ACP adapter compatibility, shell/file capability enforcement including required Windows controls, provider disclosure, and MCP authorization. Failed proof blocks agent integration, not local-only Milestone 1 functionality.
+## Milestone 3 — Advisory audit review
 
-## Milestone 1 — Desktop foundation
-Tauri/React shell, visual system, project persistence, source registration, bounded file inspection, and application-defined analytical operations backed by DuckDB. No general submitted SQL.
+[MILESTONE_03.md](MILESTONE_03.md) defines acceptance. Add exact scope/disclosure confirmation, a verified bounded provider request with no execution or editing tools, structured evidence-linked advisory findings, cancellation, and failure/reopen behavior. Keep deterministic checks usable without AI. Transport choice is a separate decision; ACP is not a dependency and its paused proof is not authorization.
 
-## Milestone 2 — Agent integration
-Codex ACP lifecycle, diagnostics, sessions, streaming, MCP analytics tools, and permission mediation.
+## Later — Conversational data investigation
 
-## Milestone 3 — Agentic analytics
-Investigation planning, application-defined analytical operations and trusted analytics, notebook inspection, visualization, evidence-linked findings, and HTML reports. General submitted SQL and arbitrary Python remain deferred pending separate security approval.
+Design a distinct user-directed conversation workflow after the audit foundation. Reuse project identities and explicit evidence links, but keep conversation history, initiation, disclosure grants, and answers separate from audit scope and findings. No automatic audits or autonomous analytical execution. Any future typed analytical action must reuse host authorization and execution infrastructure under a separately reviewed scope.
 
-Advance only when acceptance criteria and tests pass. Security claims require demonstrated controls.
+## Advancement gates
+
+Only advance after each milestone's tests and acceptance pass. Audit freshness, provider payload binding, unsupported citation rejection, and denial of model-requested mutation/execution are required gates. Existing sandbox and recovery limitations remain visible. Historical ACP research stays in ADR 0012 and the disposable spike; do not resume it without a new task.

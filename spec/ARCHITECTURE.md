@@ -1,36 +1,38 @@
 # System architecture
 
-**Status:** Draft baseline. ADRs 0005–0009 and the IPC/data-registration contracts remain proposed. A user-directed Rust-hosted CSV/DuckDB slice is implemented; it does not satisfy the full worker/recovery proof gates.
+**Status:** Revised 2026-12-01. Local Notebook/analytics and investigation Phases 1–3 are implemented. Analytical Audit is proposed; ACP feasibility is paused. Full worker, storage ownership, and recovery gates remain open.
 
 ## Goals
-Separate desktop shell, agent provider, analytics runtime, and persistence. Keep application state independent of Codex. Use typed/versioned communication. Support cancellation, recovery, and observable failure. Avoid unnecessary local network listeners.
 
-## Components
-- **React/TypeScript frontend:** rendering, navigation, transient interaction state, accessibility. No arbitrary filesystem access or authoritative persistence.
-- **Tauri/Rust host:** lifecycle, SQLite investigation/Notebook/execution metadata, registered CSV inspection, and embedded DuckDB 1.4.5 analytical representations and structured operations in the current slice. Local-user investigation approval binds an exact dataset fingerprint and typed operation to a step; the existing engine executes it. Exclusive project ownership, artifact recovery, IPC routing, process supervision, agent permissions, and credential integration remain planned.
-- **Agent adapter:** ACP/provider communication, capability negotiation, session lifecycle, event translation, cancellation.
-- **Python worker:** trusted application-owned parsing, profiling, statistics, and result shaping on brokered inputs. It returns bounded data through IPC and has no direct authoritative project write access. The host executes fixed DuckDB templates and commits representations/artifacts. General submitted SQL and arbitrary generated Python are deferred.
-- **Persistence:** SQLite metadata; DuckDB analytical data; filesystem for large artifacts.
+Support analyst-authored work, manually initiated audit, and a separate conversational investigation feature. Keep project state independent of provider history. Use small typed/versioned host interfaces, bounded data, cancellation, and visible failure.
 
-## Process topology
-The implemented local analytics path uses one desktop process and no Python worker or ACP adapter. The proposed later topology adds a supervised Python worker and the ACP adapter/provider process as required. Do not assume one worker per investigation. Establish concurrency after profiling.
+## Modules and ownership
 
-## Communication
-Frontend to Rust through Tauri commands/events. Proposed Rust-to-Python framing and lifecycle are in `IPC_PROTOCOL.md`; conformance remains unverified. Agent communication uses ACP. Application tools may use MCP only after verifying actual client/adapter support. Agent shell/file capabilities require their own restriction beyond MCP validation (ADR 0006).
+- **React/TypeScript frontend:** Notebook authoring, transient target/context selection, scope and disclosure confirmation, accessible review progress and findings. It supplies identities and choices, not authoritative evidence bodies.
+- **Tauri/Rust host:** project SQLite, Notebook records, named results, evidence, investigations, existing analytical authorization and embedded typed DuckDB operations. The planned audit module assembles and pins review material, validates scope/disclosure, runs deterministic checks, validates citations, and derives freshness behind a small prepare/confirm/start/read/cancel interface.
+- **Advisory provider adapter (planned):** sends only the confirmed bounded package and returns structured advice. No cell-edit, execution, shell, filesystem, SQL, Python, or arbitrary tool interface is exposed to the model. Transport remains undecided; ACP is not required.
+- **Trusted Notebook execution (implemented):** explicit analyst Run actions use existing SQL child/Python kernel paths. Python retains ordinary user privileges; neither path is an autonomous-agent sandbox.
+- **Persistence:** existing SQLite metadata, DuckDB representations, and content-addressed result/output storage. Audit snapshots/references require a future migration and reuse retention rules; there is no second evidence or execution store.
+- **Conversational investigation (separate, planned):** user-directed dialogue with separate history and disclosure scope. Explicit evidence links may be shared; conversation cannot trigger audits or inherit their grants.
 
-Every contract defines version, correlation ID, error shape, cancellation, maximum payload, and compatibility behavior.
+## Audit event flow
 
-## State ownership
-In the current local slice, the Rust host owns SQLite metadata, including investigations, linked typed executions, notebooks and their blocks, plus DuckDB representation writes; original external CSV files remain in the user filesystem. Notebook result replay reads the recorded representation without creating another execution. There is no worker or ACP process. The proposed full architecture adds an authoritative journal, managed imports, and a worker that receives brokered input without project write access. That separation requires a tested Windows token/ACL boundary, not merely IPC validation; see `STORAGE_OWNERSHIP_DESIGN.md`. ACP conversation history would be supplementary, not the application's analytical record. View state is transient frontend state.
+Analyst selects targets -> Rust assembles recorded revisions/history/outputs/schema/provenance and suggests context -> analyst confirms scope -> deterministic validation -> optional exact provider-payload confirmation and manual submission -> bounded advisory response -> host validates citations and commits review -> analyst inspects findings and manually decides corrections.
 
-## Event flow
-User objective -> host validation and disclosure policy -> ACP session -> agent proposes/invokes tool -> host permission/scope validation -> brokered trusted-worker computation and/or host-owned DuckDB template -> host validates and commits execution/artifacts -> return bounded result -> UI; only separately authorized content enters agent context.
+Context suggestions carry recorded or inferred reasons. Python lineage is explicitly incomplete. Assembly never runs cells or replays operations to obtain missing output. Changes to confirmed material before sending invalidate confirmation; changes during review mark the resulting pinned review outdated. No event automatically initiates another audit.
 
-## Failure handling
-Current local recovery marks SQLite executions left `running` as `interrupted` when a project opens and reconciles the status of linked investigation steps. It does not reconcile orphaned DuckDB tables or provide exclusive concurrent-host ownership. The proposed full architecture handles agent exit by reopening app-owned investigation records, and handles worker/app crashes by proving storage access exclusion before journal reconciliation. If ownership/access exclusion cannot be established, recovery must block. IPC timeout, disk-full artifact handling, invalid charts, and unsupported agent capabilities remain specified in ADR 0009 and related contracts, not implemented by this slice.
+## Domain and interface decisions
 
-## Dependency direction
-Frontend -> host contracts. Host -> domain services, authoritative persistence, ACP adapter, analytics worker. Analytics worker -> parsing/statistical libraries and bounded IPC only; no authoritative SQLite, DuckDB, artifact, or managed-source write API. The Windows access boundary remains unproved.
+[ADR 0012](DECISIONS/0012-investigation-lifecycle.md) owns audit lifecycle, evidence extensions, freshness, and reuse decisions. [DATA_MODEL.md](DATA_MODEL.md) distinguishes existing storage from proposed extensions. Existing successful-execution evidence cannot represent unexecuted code or failed work without an explicit extension. Do not weaken that invariant or invent executions.
 
-## Constraints
-No unrestricted localhost server by default. No direct frontend arbitrary filesystem access. No provider-specific fields in generic domain objects except scoped metadata. No arbitrary executable frontend payloads. No sandbox claims without tested OS controls.
+Frontend-host contracts remain typed/versioned, with correlation IDs, bounds, errors and cancellation. The audit module owns package construction and grant validation so clients cannot assemble contradictory permission state. No generic agent framework, independent executor, or speculative provider abstraction is needed.
+
+## Recovery and trust limits
+
+Existing project reopen marks unfinished analytical executions interrupted and reconciles linked steps. Audit recovery must similarly retain completed reviews, mark unfinished requests interrupted, reject late responses, and require manual confirmation before retry. Provider history is supplementary; it cannot rewrite evidence. Completion and freshness are independent.
+
+Exclusive project ownership, cross-store orphan reconciliation, full worker fencing, and tested Windows isolation remain unresolved under ADR 0009. Existing notebooks may contain untracked Python input or mutable kernel state; saved output does not prove reproducibility. Audit advice never certifies correctness.
+
+## Deferred architecture
+
+The Python analytics worker, IPC journal/recovery model, and agent process controls remain documented proposals. Their specifications do not authorize implementation in the audit milestone. ACP's partial proof and blockers remain in ADR 0012; revisiting it requires a separate task. Any future conversational analytical operation must reuse existing host authorization rather than access trusted Notebook execution.
