@@ -1,5 +1,21 @@
 # DataForge progress
 
+## Local release refreshed for sidebar testing (2026-12-01)
+
+Ran `npm.cmd run tauri:build` from `apps/desktop` after the shared Session Results sidebar change. The command passed design-token checks, form-control checks, TypeScript, Vite, and Rust release compilation, and replaced `apps/desktop/src-tauri/target/release/dataforge.exe` (40,887,296 bytes). Rust emitted one existing unused-function warning for `run_notebook_sql_inner`. `git diff --check` passed with a line-ending warning. The executable was built and inspected on disk; native interaction was not exercised in this step.
+
+## Shared sidebar Session Results (2026-12-01, frontend verified)
+
+Moved the existing Session Results control directly below Sources in the shared sidebar group. It now expands its project-backed named-result list downward in Chat, Notebook, and Dashboard, retains status, provenance, copy-reference, release, search in Notebook, and refresh behavior, and shows a No project open state without a host query. The prior Notebook-only bottom rail placement is removed. Design and UX specifications were updated.
+
+**Verification:** `npm.cmd run build` in `apps/desktop` passed design-token checks, form-control checks, TypeScript, and Vite. `git diff --check` passed. The web preview can show the no-project sidebar; named-result loading and release require the native Tauri host and were not exercised in this change.
+
+## Project sidebar menu (2026-12-01, frontend verified)
+
+Replaced the split Threads/Sources rail with a repository-owned adaptation of the shadcn Base UI sidebar composition. The header shows only the project name, and one unlabeled group contains matching expandable Chats and Sources rows with separate plus and chevron controls. Sources lists registered CSVs with status, selection, search in Notebook, and refresh; its plus keeps the native CSV registration flow. Chat creation stays disabled because conversations are not implemented. Removed the sidebar footer, preserved width resizing and Notebook Session Results, and updated the design and UX specifications.
+
+**Verification:** `npm.cmd run build` in `apps/desktop` passed design-token checks, form-control checks, TypeScript, and Vite after running with access to the Vite config. The first sandboxed build passed checks and TypeScript but Vite could not read its config due to access denial. `git diff --check` passed. Native WebView2 layout and keyboard interaction have not been visually exercised.
+
 ## Analyst-controlled audit direction (2026-12-01, documentation only)
 
 Revised product positioning from agent-led analysis to an analyst-controlled Notebook workspace with a planned Analytical Audit Layer and separate conversational data investigation. ADR 0012 now owns the proposed manual audit lifecycle: explicit targets versus opt-in supporting context, Rust-assembled fixed revisions/executions/outputs/schema/provenance, separate scope and provider-payload confirmation, deterministic observations plus AI advice, stable citations, uncertainties, manual corrections, and outdated status after reviewed changes. Python lineage is explicitly incomplete and audit completion never certifies correctness. The provider gets no cell-edit or arbitrary-code execution interface.
