@@ -412,7 +412,6 @@ input[type="checkbox"]{accent-color:var(--color-accent)}
 .left-sidebar .source-name{font-size:var(--font-size-component);font-weight:var(--font-weight-medium);color:var(--color-text-secondary)}
 .left-sidebar .source-meta{font-size:var(--font-size-secondary);color:var(--color-text-subtle)}
 .notebook-mode .source-name{color:var(--color-text-muted)}
-.session-results-rail{flex:none;min-height:0;border-top:1px solid var(--color-border);padding:var(--space-1) var(--space-2)}
 .session-results-trigger{width:100%;height:var(--control-height-default);justify-content:flex-start;text-transform:none;font-size:var(--font-size-component);font-weight:var(--font-weight-medium);color:var(--color-text-muted)}
 .session-results-trigger span:nth-of-type(1){flex:1;text-align:left}
 .session-results-trigger .session-results-count{color:var(--color-text-muted);font-variant-numeric:tabular-nums}
@@ -448,6 +447,25 @@ input[type="checkbox"]{accent-color:var(--color-accent)}
 .add-source:hover:not(:disabled){background:transparent;border-style:dashed}
 .top-actions .ui-button--icon[aria-pressed="true"]:hover{background:var(--color-selected)}
 .composer-row button:hover{color:var(--color-text)}
+
+/* Project navigation follows the shadcn sidebar composition with DataForge tokens. */
+.sidebar-header{height:var(--space-11);flex:none;display:flex;align-items:center;min-width:0;padding:0 var(--space-panel);border-bottom:1px solid var(--color-border);font-size:var(--font-size-component);font-weight:var(--font-weight-semibold);color:var(--color-text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sidebar-content{flex:1;min-height:0;display:flex;flex-direction:column;overflow-y:auto}
+.sidebar-group{padding:var(--space-2)}
+.sidebar-menu,.sidebar-menu-sub{list-style:none;margin:0;padding:0}
+.sidebar-menu{display:flex;flex-direction:column;gap:var(--space-1)}
+.sidebar-menu-row{display:flex;align-items:center;gap:var(--space-1)}
+.sidebar-menu-button{flex:1;min-width:0;justify-content:flex-start;font-size:var(--font-size-component);font-weight:var(--font-weight-medium);color:var(--color-text-secondary)}
+.sidebar-menu-button span{flex:1;text-align:left}
+.sidebar-menu-row .ui-button--icon{flex:none}
+.sidebar-chevron{transition:transform .12s ease}
+.sidebar-chevron.open{transform:rotate(180deg)}
+.sidebar-menu-sub{margin-left:var(--space-4);padding-left:var(--space-2);border-left:1px solid var(--color-border)}
+.sidebar-menu-sub .source-item{min-height:var(--control-height-default)}
+.sidebar-menu-row .session-results-trigger{width:auto}
+.sidebar-menu-row .session-results-count{flex:none;color:var(--color-text-muted);font-variant-numeric:tabular-nums}
+.sidebar-menu-empty{padding:var(--space-2);font-size:var(--font-size-secondary);color:var(--color-text-subtle)}
+@media(prefers-reduced-motion:reduce){.sidebar-chevron{transition:none}}
 
 /* Scroll tracks stay transparent; thin thumbs appear only while interacting. */
 *{scrollbar-width:thin;scrollbar-color:transparent transparent}

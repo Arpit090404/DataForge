@@ -2,6 +2,8 @@
 
 **Status:** Draft baseline. The user-supplied dark three-panel mockup is the primary reference.
 
+**Revised 2026-12-01:** The shared project sidebar places Session Results directly beneath Sources as an expandable menu row in Chat, Notebook, and Dashboard. It opens a downward inline list of project-backed named results. Without an open project, it shows a No project open state. This supersedes the earlier Notebook-only, bottom rail placement described below.
+
 **Revised 2026-11-29:** Notebook SQL Code displays at most 200 preview rows while complete SQL and Python named results may be larger within explicit analytical byte and row budgets. The Code preview states its relationship to the complete table. Python dataset and result references may use variables. The sidebar layout and design tokens remain as revised below.
 
 ## Notebook Data Explorer amendment (2026-11-27)
@@ -27,15 +29,15 @@ Chat is a separate conversational investigation feature. It does not select audi
 A quiet, compact, technical desktop workbench. Avoid generic chatbot layouts, conventional BI home pages, and overloaded IDE toolbars.
 
 ## Global layout
-- In Chat, a left panel with two vertically resizable sections: Threads above, Sources below.
+- In Chat, a left project sidebar with one unlabeled group containing expandable Chats, Sources, and Session Results rows in that order. Chats and Sources each have a separate plus action before the chevron. The header shows only the project name; there is no footer.
 - Large central workspace.
 - In Chat, a contextual right inspector, collapsible, and a bottom composer anchored in the central workspace.
 - Compact top-center segmented switcher: Chat / Notebook / Dashboard.
 - Subtle separators; resizable panels where practical.
-- Notebook takes the central workspace for both Home and Editor. It keeps the Chat sidebar shell: Threads collapses on entry and Sources moves up to fill its height; switching back restores Threads. The collapsed section is inert and hidden from accessibility, and reduced-motion preference makes the change immediate. The sidebar remains optionally collapsible and resizable. Inspector and chat composer do not occupy notebook space. The global title bar and project identity remain visible, with a clear way back to Chat.
+- Notebook takes the central workspace for both Home and Editor. It keeps the project sidebar shell with Chats and Sources. The sidebar remains optionally collapsible and resizable. Inspector and chat composer do not occupy notebook space. The global title bar and project identity remain visible, with a clear way back to Chat.
 
 ## Threads
-List investigations in the active project. Support new, select, rename, archive, and delete. Show active state without excessive decoration. Provide a useful empty state.
+The Chats row is the future entry point for project conversations. Until conversation persistence and selection exist, its submenu shows an empty state and its new-chat action is disabled. Planned conversation management includes new, select, rename, archive, and delete.
 
 ## Sources
 List local files and database connections. Add-source action; import/connection status; expandable datasets/tables. Removing a registration must be distinct from deleting an original file.

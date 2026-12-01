@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { Braces, ChevronDown, ChevronUp, Database, Table2 } from 'lucide-react';
+import { Braces, ChevronDown, Database, Table2 } from 'lucide-react';
 import { Button } from './components/ui/button';
 import { ConfirmationDialog } from './components/ui/dialog';
+import { SidebarMenuButton, SidebarMenuItem, SidebarMenuSub, SidebarMenuSubItem } from './components/ui/sidebar';
 import { pythonReference, resultAccessName, sqlReference } from './notebookDataRefs';
 
 type Column = { name: string; data_type: string };
@@ -57,7 +58,7 @@ export function SessionResultItem({ item, source, selected, onSelect, onCopy, on
 }
 
 export default function NotebookSessionResults({ projectId, datasets, revision, search, onReleased }: {
-  projectId: string; datasets: Dataset[]; revision: number; search: string; onReleased: () => void;
+  projectId: string | null; datasets: Dataset[]; revision: number; search: string; onReleased: () => void;
 }) {
   const [results, setResults] = useState<SessionResult[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -68,6 +69,7 @@ export default function NotebookSessionResults({ projectId, datasets, revision, 
   const [notice, setNotice] = useState('');
 
   useEffect(() => {
+    if (!projectId) { setResults([]); setLoading(false); setError(''); return; }
     let current = true;
     setLoading(true);
     invoke<SessionResult[]>('explore_named_results').then(items => { if (current) { setResults(items); setError(''); } })
@@ -92,16 +94,21 @@ export default function NotebookSessionResults({ projectId, datasets, revision, 
   }
 
   const visible = results.filter(item => matchesResult(search.trim(), item, resultSource(item, datasets)));
-  return <section className="session-results-rail" aria-label="Session Results">
-      {expanded && <div className="session-results-list" id="session-results-list" role="region" aria-label="Named results">
-        {error && <p className="inline-error" role="alert">{error}</p>}{notice && <p className="session-results-notice" role="status">{notice}</p>}
-        {loading ? <p className="session-results-empty" role="status">Loading results…</p> : visible.length ? visible.map(item =>
-          <SessionResultItem key={item.id} item={item} source={resultSource(item, datasets)} selected={selectedId === item.id} onSelect={() => setSelectedId(current => current === item.id ? null : item.id)} onCopy={language => void copy(item, language)} onRelease={() => setReleaseTarget(item)}/>)
-          : <p className="session-results-empty">{search ? 'No matching results.' : 'No named results yet.'}</p>}
-      </div>}
-      <Button variant="ghost" size="small" className="session-results-trigger" aria-expanded={expanded} aria-controls={expanded ? 'session-results-list' : undefined} onClick={() => setExpanded(open => !open)}>
-        <Table2 aria-hidden="true"/><span>Session Results</span><span className="session-results-count">{visible.length}</span>{expanded ? <ChevronDown aria-hidden="true"/> : <ChevronUp aria-hidden="true"/>}
-      </Button>
+  return <>
+    <SidebarMenuItem>
+      <div className="sidebar-menu-row">
+        <SidebarMenuButton className="session-results-trigger" aria-expanded={expanded} aria-controls="session-results-list" onClick={() => setExpanded(open => !open)}>
+          <Table2 aria-hidden="true"/><span>Session Results</span><span className="session-results-count">{visible.length}</span>
+        </SidebarMenuButton>
+        <Button variant="icon" size="small" aria-label={expanded ? 'Collapse session results' : 'Expand session results'} aria-expanded={expanded} aria-controls="session-results-list" onClick={() => setExpanded(open => !open)}><ChevronDown className={expanded ? 'sidebar-chevron open' : 'sidebar-chevron'} aria-hidden="true"/></Button>
+      </div>
+      <SidebarMenuSub id="session-results-list" className="session-results-list" hidden={!expanded}>
+        {error && <SidebarMenuSubItem><p className="inline-error" role="alert">{error}</p></SidebarMenuSubItem>}{notice && <SidebarMenuSubItem><p className="session-results-notice" role="status">{notice}</p></SidebarMenuSubItem>}
+        {loading ? <SidebarMenuSubItem className="session-results-empty" role="status">Loading results…</SidebarMenuSubItem> : visible.length ? visible.map(item =>
+          <SidebarMenuSubItem key={item.id}><SessionResultItem item={item} source={resultSource(item, datasets)} selected={selectedId === item.id} onSelect={() => setSelectedId(current => current === item.id ? null : item.id)} onCopy={language => void copy(item, language)} onRelease={() => setReleaseTarget(item)}/></SidebarMenuSubItem>)
+          : <SidebarMenuSubItem className="session-results-empty">{!projectId ? 'No project open' : search ? 'No matching results.' : 'No named results yet.'}</SidebarMenuSubItem>}
+      </SidebarMenuSub>
+    </SidebarMenuItem>
     <ConfirmationDialog open={releaseTarget !== null} title="Release named result?" description={`Release ${releaseTarget?.name ?? releaseTarget?.id ?? ''}? Its name and stable handle will stop resolving. Saved execution output remains until cleared; unused storage can then be cleaned up.`} confirmLabel="Release" destructive onCancel={() => setReleaseTarget(null)} onConfirm={() => void release()}/>
-  </section>;
+  </>;
 }
