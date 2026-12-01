@@ -12,8 +12,9 @@ mod notebook;
 mod python_kernel;
 mod code_outputs;
 mod investigation;
+mod evidence;
 
-const SCHEMA_VERSION: i64 = 9;
+const SCHEMA_VERSION: i64 = 10;
 const MAX_SCAN_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_SCAN_ROWS: usize = 20_000;
 const MAX_COLUMNS: usize = 128;
@@ -95,8 +96,9 @@ fn db(project: &Path) -> Result<Connection> {
         if current <= 5 { named_results::create_tables(&conn)?; }
         else if current == 6 { named_results::migrate_v6_to_v7(&conn)?; }
         if current <= 7 { investigation::create_tables(&conn)?; }
-        investigation::migrate_v8_to_v9(&conn)?;
-        conn.execute_batch("PRAGMA user_version = 9; COMMIT").map_err(|_| storage_error())?;
+        if current <= 8 { investigation::migrate_v8_to_v9(&conn)?; }
+        evidence::create_tables(&conn)?;
+        conn.execute_batch("PRAGMA user_version = 10; COMMIT").map_err(|_| storage_error())?;
     } else if version != SCHEMA_VERSION {
         return Err(error("unsupported_project", "This project uses an unsupported metadata version."));
     }
@@ -144,7 +146,8 @@ fn create_project_inner(name: &str, location: &str) -> Result<ProjectState> {
     named_results::create_tables(&conn)?;
     investigation::create_tables(&conn)?;
     investigation::migrate_v8_to_v9(&conn)?;
-    conn.execute_batch("PRAGMA user_version = 9; COMMIT;").map_err(|_| storage_error())?;
+    evidence::create_tables(&conn)?;
+    conn.execute_batch("PRAGMA user_version = 10; COMMIT;").map_err(|_| storage_error())?;
     conn.execute("INSERT INTO project (id,name,created_at) VALUES (?1,?2,?3)",
         params![uuid::Uuid::new_v4().to_string(), name, now()]).map_err(|_| storage_error())?;
     Ok(ProjectState { project: project_record(&conn, &path)?, datasets: Vec::new() })
@@ -600,6 +603,57 @@ async fn cancel_investigation_execution_v1(step_id: String, execution_id: String
         .await.map_err(|_| storage_error())?
 }
 
+#[tauri::command]
+async fn record_investigation_evidence_v1(investigation_id: String, execution_id: String, result_id: Option<String>,
+    state: State<'_, ActiveProject>) -> Result<evidence::Evidence> {
+    let project=active(&state)?;
+    tauri::async_runtime::spawn_blocking(move || evidence::record(&project,&investigation_id,&execution_id,result_id.as_deref()))
+        .await.map_err(|_|storage_error())?
+}
+#[tauri::command]
+async fn get_investigation_evidence_v1(id: String, state: State<'_, ActiveProject>) -> Result<evidence::Evidence> {
+    let project=active(&state)?;
+    tauri::async_runtime::spawn_blocking(move || evidence::get(&project,&id)).await.map_err(|_|storage_error())?
+}
+#[tauri::command]
+async fn list_investigation_evidence_v1(investigation_id: String, state: State<'_, ActiveProject>) -> Result<Vec<evidence::Evidence>> {
+    let project=active(&state)?;
+    tauri::async_runtime::spawn_blocking(move || evidence::list(&project,&investigation_id)).await.map_err(|_|storage_error())?
+}
+#[tauri::command]
+async fn attach_investigation_evidence_v1(evidence_id: String, notebook_id: Option<String>, new_notebook_title: Option<String>,
+    state: State<'_, ActiveProject>) -> Result<evidence::Evidence> {
+    let project=active(&state)?;
+    tauri::async_runtime::spawn_blocking(move || evidence::attach(&project,&evidence_id,notebook_id.as_deref(),new_notebook_title.as_deref()))
+        .await.map_err(|_|storage_error())?
+}
+#[tauri::command]
+async fn publish_investigation_evidence_result_v1(evidence_id: String, name: String,
+    state: State<'_, ActiveProject>, control: State<'_, analytics::AnalyticsControl>) -> Result<evidence::Evidence> {
+    let project=active(&state)?;
+    let control=control.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || evidence::publish_result(&project,&evidence_id,&name,&control))
+        .await.map_err(|_|storage_error())?
+}
+#[tauri::command]
+async fn create_investigation_finding_v1(investigation_id: String, kind: evidence::FindingKind,
+    title: String, statement: String, limitations: String, citations: Vec<evidence::CitationInput>,
+    state: State<'_, ActiveProject>) -> Result<evidence::Finding> {
+    let project=active(&state)?;
+    tauri::async_runtime::spawn_blocking(move || evidence::create_finding(&project,&investigation_id,kind,&title,&statement,&limitations,&citations))
+        .await.map_err(|_|storage_error())?
+}
+#[tauri::command]
+async fn get_investigation_finding_v1(id: String, state: State<'_, ActiveProject>) -> Result<evidence::Finding> {
+    let project=active(&state)?;
+    tauri::async_runtime::spawn_blocking(move || evidence::get_finding(&project,&id)).await.map_err(|_|storage_error())?
+}
+#[tauri::command]
+async fn list_investigation_findings_v1(investigation_id: String, state: State<'_, ActiveProject>) -> Result<Vec<evidence::Finding>> {
+    let project=active(&state)?;
+    tauri::async_runtime::spawn_blocking(move || evidence::list_findings(&project,&investigation_id)).await.map_err(|_|storage_error())?
+}
+
 pub fn run() {
     tauri::Builder::default().plugin(tauri_plugin_dialog::init())
         .manage(ActiveProject(Mutex::new(None)))
@@ -614,7 +668,11 @@ pub fn run() {
             create_investigation_v1, list_investigations_v1, get_investigation_v1, revise_investigation_objective_v1,
             transition_investigation_v1, add_investigation_step_v1, update_investigation_step_v1, move_investigation_step_v1,
             transition_investigation_step_v1, record_investigation_intervention_v1,
-            authorize_investigation_step_v1, run_investigation_step_v1, cancel_investigation_execution_v1])
+            authorize_investigation_step_v1, run_investigation_step_v1, cancel_investigation_execution_v1,
+            record_investigation_evidence_v1, get_investigation_evidence_v1, list_investigation_evidence_v1,
+            attach_investigation_evidence_v1, publish_investigation_evidence_result_v1,
+            create_investigation_finding_v1, get_investigation_finding_v1,
+            list_investigation_findings_v1])
         .run(tauri::generate_context!()).expect("DataForge could not start");
 }
 
@@ -623,7 +681,9 @@ mod tests {
     use super::*;
     fn fixture() -> PathBuf { let p = std::env::temp_dir().join(format!("dataforge-test-{}", uuid::Uuid::new_v4())); fs::create_dir(&p).unwrap(); p }
     fn remove_investigation_v8(conn: &Connection) {
-        conn.execute_batch("DROP TABLE investigation_interventions; DROP TABLE plan_step_revisions;
+        conn.execute_batch("DROP TABLE finding_citations; DROP TABLE investigation_findings;
+            DROP TABLE evidence_notebooks; DROP TABLE investigation_evidence;
+            DROP TABLE investigation_interventions; DROP TABLE plan_step_revisions;
             DROP TABLE plan_steps; DROP TABLE investigation_objectives; DROP TABLE investigations;
             DROP INDEX executions_plan_step; ALTER TABLE executions DROP COLUMN plan_step_id;
             ALTER TABLE executions DROP COLUMN investigation_id;").unwrap();
@@ -634,7 +694,7 @@ mod tests {
         assert_eq!(open_project_inner(&created.project.path).unwrap().project.id, created.project.id);
         assert_eq!(create_project_inner("Study", root.to_str().unwrap()).unwrap_err().code, "project_exists");
         let conn = db(Path::new(&created.project.path)).unwrap();
-        conn.pragma_update(None, "user_version", 10).unwrap();
+        conn.pragma_update(None, "user_version", 11).unwrap();
         drop(conn);
         assert_eq!(open_project_inner(&created.project.path).unwrap_err().code, "unsupported_project");
         fs::remove_dir_all(root).unwrap();
@@ -658,7 +718,7 @@ mod tests {
         let reopened=open_project_inner(&project.project.path).unwrap();
         assert_eq!(reopened.project.id,project.project.id);
         let conn=db(path).unwrap();
-        assert_eq!(conn.pragma_query_value(None,"user_version",|row|row.get::<_,i64>(0)).unwrap(),9);
+        assert_eq!(conn.pragma_query_value(None,"user_version",|row|row.get::<_,i64>(0)).unwrap(),10);
         assert_eq!(crate::named_results::list(path).unwrap().len(),0);
         drop(conn); fs::remove_dir_all(root).unwrap();
     }
@@ -693,7 +753,7 @@ mod tests {
         let reopened = open_project_inner(&project.project.path).unwrap();
         assert_eq!(reopened.project.id, project.project.id);
         let conn = db(Path::new(&project.project.path)).unwrap();
-        assert_eq!(conn.pragma_query_value::<i64, _>(None, "user_version", |r| r.get(0)).unwrap(), 9);
+        assert_eq!(conn.pragma_query_value::<i64, _>(None, "user_version", |r| r.get(0)).unwrap(), 10);
         assert!(conn.prepare("SELECT id FROM representations").is_ok());
         drop(conn); fs::remove_dir_all(root).unwrap();
     }
@@ -706,7 +766,7 @@ mod tests {
         drop(conn);
         assert!(notebook::create_notebook_inner(Path::new(&project.project.path), "Notes").is_ok());
         let conn = db(Path::new(&project.project.path)).unwrap();
-        assert_eq!(conn.pragma_query_value::<i64, _>(None, "user_version", |r| r.get(0)).unwrap(), 9);
+        assert_eq!(conn.pragma_query_value::<i64, _>(None, "user_version", |r| r.get(0)).unwrap(), 10);
         drop(conn); fs::remove_dir_all(root).unwrap();
     }
     #[test]
@@ -718,7 +778,7 @@ mod tests {
         drop(conn);
         open_project_inner(&project.project.path).unwrap();
         let conn=db(path).unwrap();
-        assert_eq!(conn.pragma_query_value::<i64,_>(None,"user_version",|r|r.get(0)).unwrap(),9);
+        assert_eq!(conn.pragma_query_value::<i64,_>(None,"user_version",|r|r.get(0)).unwrap(),10);
         assert!(conn.prepare("SELECT payload_hash FROM code_execution_outputs").is_ok());
         drop(conn); fs::remove_dir_all(root).unwrap();
     }
@@ -744,7 +804,7 @@ mod tests {
         drop(conn);
         notebook::get_notebook_inner(path,"old-note").unwrap();
         let conn=db(path).unwrap();
-        assert_eq!(conn.pragma_query_value::<i64, _>(None,"user_version",|r|r.get(0)).unwrap(),9);
+        assert_eq!(conn.pragma_query_value::<i64, _>(None,"user_version",|r|r.get(0)).unwrap(),10);
         let rows:Vec<(String,String,String,Option<String>,Option<String>)>=conn.prepare(
             "SELECT id,kind,content,execution_id,language FROM notebook_blocks WHERE notebook_id='old-note' ORDER BY position"
         ).unwrap().query_map([],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?)))

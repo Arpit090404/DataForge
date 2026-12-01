@@ -90,27 +90,32 @@ pub(super) fn publish(conn: &Connection, name: &str, execution: &str, table: &Ta
 }
 
 pub(super) fn publish_many(conn: &Connection, execution: &str, items: &[(String,Table,Option<String>)]) -> Result<Vec<NamedResult>> {
+    let tx=conn.unchecked_transaction().map_err(|_|storage_error())?;
+    let published=publish_in_transaction(&tx,execution,items)?;
+    tx.commit().map_err(|_|storage_error())?;
+    Ok(published)
+}
+
+pub(super) fn publish_in_transaction(conn: &Connection, execution: &str, items: &[(String,Table,Option<String>)]) -> Result<Vec<NamedResult>> {
     let (project_id,status):(String,String)=conn.query_row("SELECT project_id,status FROM executions WHERE id=?1 AND project_id=(SELECT id FROM project LIMIT 1)",[execution],|r|Ok((r.get(0)?,r.get(1)?)))
         .map_err(|_|error("invalid_execution","The execution is not in this project."))?;
     if status!="succeeded" { return Err(error("invalid_execution","Only a completed successful run can publish a result.")); }
     validate_publications(conn,items)?;
-    let tx=conn.unchecked_transaction().map_err(|_|storage_error())?;
     let mut published=Vec::new();
     for (name,table,sql_output_hash) in items {
         let payload=serde_json::to_vec(table).map_err(|_|storage_error())?;
         let hash=sql_output_hash.clone().unwrap_or_else(||format!("{:x}",Sha256::digest(&payload)));
-        if sql_output_hash.is_none() { tx.execute("INSERT OR IGNORE INTO code_output_blobs(hash,payload) VALUES (?1,?2)",params![hash,payload]).map_err(|_|storage_error())?; }
+        if sql_output_hash.is_none() { conn.execute("INSERT OR IGNORE INTO code_output_blobs(hash,payload) VALUES (?1,?2)",params![hash,payload]).map_err(|_|storage_error())?; }
         else {
-            let exists:i64=tx.query_row("SELECT COUNT(*) FROM code_output_blobs WHERE hash=?1",[&hash],|r|r.get(0)).map_err(|_|storage_error())?;
+            let exists:i64=conn.query_row("SELECT COUNT(*) FROM code_output_blobs WHERE hash=?1",[&hash],|r|r.get(0)).map_err(|_|storage_error())?;
             if exists!=1 { return Err(error("result_unavailable","The saved SQL output is unavailable.")); }
         }
         let id=uuid::Uuid::new_v4().to_string(); let created_at=now();
-        tx.execute("UPDATE named_results SET name=NULL WHERE name=?1 COLLATE NOCASE",[name]).map_err(|_|storage_error())?;
-        tx.execute("INSERT INTO named_results(id,project_id,name,execution_id,payload_hash,row_count,columns_json,created_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+        conn.execute("UPDATE named_results SET name=NULL WHERE name=?1 COLLATE NOCASE",[name]).map_err(|_|storage_error())?;
+        conn.execute("INSERT INTO named_results(id,project_id,name,execution_id,payload_hash,row_count,columns_json,created_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
             params![id,project_id,name,execution,hash,table.rows.len() as i64,serde_json::to_string(&table.columns).map_err(|_|storage_error())?,created_at]).map_err(|_|storage_error())?;
         published.push(NamedResult{id,name:Some(name.clone()),execution_id:execution.into(),created_at,available:true,stale:false});
     }
-    tx.commit().map_err(|_|storage_error())?;
     Ok(published)
 }
 

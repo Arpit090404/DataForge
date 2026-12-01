@@ -52,6 +52,30 @@ fn title(input: &str) -> Result<String> {
         Err(error("invalid_title", "Use a notebook title of 1–120 characters."))
     } else { Ok(value.to_string()) }
 }
+pub(super) fn create_in_connection(conn: &Connection, value: &str) -> Result<String> {
+    let value=title(value)?;
+    let count:i64=conn.query_row("SELECT COUNT(*) FROM notebooks",[],|r|r.get(0)).map_err(|_|notebook_error())?;
+    if count>=MAX_NOTEBOOKS {return Err(error("notebook_limit","This project has reached its 50-notebook limit."));}
+    let id=uuid::Uuid::new_v4().to_string(); let timestamp=now();
+    conn.execute("INSERT INTO notebooks(id,title,created_at,updated_at) VALUES(?1,?2,?3,?3)",params![id,value,timestamp])
+        .map_err(|_|notebook_error())?;
+    Ok(id)
+}
+pub(super) fn add_result_in_connection(conn: &Connection, notebook_id: &str, execution_id: &str) -> Result<String> {
+    let _=summary(conn,notebook_id)?;
+    successful_execution(conn,execution_id)?;
+    let count:i64=conn.query_row("SELECT COUNT(*) FROM notebook_blocks WHERE notebook_id=?1",[notebook_id],|r|r.get(0))
+        .map_err(|_|notebook_error())?;
+    if count>=MAX_BLOCKS {return Err(error("block_limit","A notebook can contain at most 200 blocks."));}
+    let position:i64=conn.query_row("SELECT COALESCE(MAX(position),-1)+1 FROM notebook_blocks WHERE notebook_id=?1",
+        [notebook_id],|r|r.get(0)).map_err(|_|notebook_error())?;
+    let id=uuid::Uuid::new_v4().to_string();let timestamp=now();
+    conn.execute("INSERT INTO notebook_blocks(id,notebook_id,position,kind,content,execution_id,language,created_at,updated_at)
+        VALUES(?1,?2,?3,'result','',?4,NULL,?5,?5)",params![id,notebook_id,position,execution_id,timestamp])
+        .map_err(|_|notebook_error())?;
+    conn.execute("UPDATE notebooks SET updated_at=?1 WHERE id=?2",params![timestamp,notebook_id]).map_err(|_|notebook_error())?;
+    Ok(id)
+}
 fn source_content(input: &str) -> Result<String> {
     if input.len() > MAX_CONTENT_BYTES { Err(error("invalid_content", "Text and code cells are limited to 20 KB.")) }
     else { Ok(input.to_string()) }
@@ -101,15 +125,10 @@ pub(super) fn get_notebook_inner(project: &Path, id: &str) -> Result<Notebook> {
     Ok(Notebook {id:item.id,title:item.title,created_at:item.created_at,updated_at:item.updated_at,blocks:blocks(&conn,id)?})
 }
 pub(super) fn create_notebook_inner(project: &Path, value: &str) -> Result<Notebook> {
-    let value=title(value)?;
-    let conn=db(project)?;
-    conn.execute_batch("BEGIN IMMEDIATE").map_err(|_|notebook_error())?;
-    let count:i64=conn.query_row("SELECT COUNT(*) FROM notebooks",[],|r|r.get(0)).map_err(|_|notebook_error())?;
-    if count>=MAX_NOTEBOOKS {return Err(error("notebook_limit","This project has reached its 50-notebook limit."));}
-    let id=uuid::Uuid::new_v4().to_string(); let timestamp=now();
-    conn.execute("INSERT INTO notebooks(id,title,created_at,updated_at) VALUES(?1,?2,?3,?3)",params![id,value,timestamp])
-        .map_err(|_|notebook_error())?;
-    conn.execute_batch("COMMIT").map_err(|_|notebook_error())?;
+    let mut conn=db(project)?;
+    let tx=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|_|notebook_error())?;
+    let id=create_in_connection(&tx,value)?;
+    tx.commit().map_err(|_|notebook_error())?;
     get_notebook_inner(project,&id)
 }
 pub(super) fn rename_notebook_inner(project: &Path, id: &str, value: &str) -> Result<Notebook> {
@@ -190,6 +209,11 @@ pub(super) fn update_result_block_inner(project: &Path, id: &str, execution_id: 
     let transaction=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|_|notebook_error())?;
     let existing=block(&transaction,id)?;
     if existing.kind!="result" {return Err(error("invalid_block","Only result cells can reference an execution."));}
+    let linked:Option<i64>=transaction.query_row("SELECT 1 FROM evidence_notebooks WHERE block_id=?1",[id],|r|r.get(0))
+        .optional().map_err(|_|notebook_error())?;
+    if linked.is_some() && existing.execution_id.as_deref()!=Some(execution_id) {
+        return Err(error("evidence_linked","This Result block is cited as investigation evidence and cannot be retargeted."));
+    }
     successful_execution(&transaction,execution_id)?;
     let timestamp=now();
     transaction.execute("UPDATE notebook_blocks SET execution_id=?1,updated_at=?2 WHERE id=?3",params![execution_id,timestamp,id]).map_err(|_|notebook_error())?;
