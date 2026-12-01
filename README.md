@@ -1,10 +1,10 @@
 # DataForge
 
-Windows-first, local-first desktop platform for agentic data analysis and deep investigations.
+Windows-first, local-first analytical workspace controlled by the analyst.
 
-**Initial agent:** Codex through ACP. **Working name:** DataForge.
+**Next focus:** Analytical Audit of Notebook work. **Working name:** DataForge.
 
-The application owns projects, data references, executions, artifacts, findings, and reports. Agents are replaceable collaborators. Source data is immutable by default. Chat, Notebook, and Dashboard are views over one shared investigation.
+Analysts author and run analyses, then manually select Notebook cells for scoped deterministic validation and optional AI advice. Planned audits link findings to reviewed evidence, disclose uncertainty, and become outdated when reviewed work changes; they never certify correctness. AI cannot modify cells or execute arbitrary code. Conversational data investigation is a separate planned feature. ACP feasibility is paused.
 
 ## Repository map
 - `AGENTS.md`: engineering rules.
@@ -18,7 +18,7 @@ The application owns projects, data references, executions, artifacts, findings,
 - `contracts/`: versioned cross-process and tool contracts.
 
 ## Current status
-The local desktop app creates and reopens SQLite-backed projects, registers CSV source references, displays bounded previews and column profiles, and runs structured filtering, sorting, and grouping through Rust-hosted DuckDB. It saves execution metadata and exports the current bounded result page to CSV. Chat, Notebook, Dashboard, agent integration, and the Python worker are not functional yet. The full Milestone 1 architecture and recovery gates remain open; this implementation uses a single-user local trust model.
+The local desktop app supports SQLite-backed projects, CSV inspection, typed DuckDB analytics, Notebook authoring and explicit trusted-user SQL/Python execution, named results, and backend investigation/evidence records. Analytical Audit, conversational investigation, Dashboard, provider integration, and the planned analytics worker are not implemented. Trusted Python retains ordinary user privileges. Full storage-ownership and recovery gates remain open; see [progress.md](progress.md) for verification and limits.
 
 ## Run on Windows
 Install Node.js, Rust with the MSVC toolchain, and the Windows prerequisites for Tauri 2 (including WebView2). From the repository root:

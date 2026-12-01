@@ -2,6 +2,8 @@
 
 **Implementation status:** User-directed local CSV inspection and Rust-hosted DuckDB structured analytics slices are implemented. They do not claim completion of this milestone's worker/IPC, multi-format, storage-ownership, recovery, or full provenance acceptance criteria.
 
+**Roadmap note (2026-12-01):** Historical foundation criteria below are retained for unresolved proof gates. Trusted-user Notebook SQL/Python was subsequently implemented under ADR 0011; the old exclusions do not remove that capability. The next active milestone is local Analytical Audit in MILESTONE_02.md, not ACP integration.
+
 ## Goal
 A Windows desktop shell where users create projects, register local files, inspect datasets, and use bounded application-defined analytical operations without an agent.
 

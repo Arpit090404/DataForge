@@ -1,9 +1,15 @@
 # ADR 0006: ACP and DataForge permission boundaries
 
-- Status: Proposed for architecture approval; adapter behavior unverified.
+- Status: ACP proposal paused by ADR 0012 on 2026-12-01; original agent controls below remain unproved. Audit permissions are defined by the amendment here and ADR 0012.
 - Date: 2026-11-12
 
 ## Decision
+
+### Analytical Audit amendment (2026-12-01)
+
+Audit providers receive a fixed, confirmed payload and return advice. The host exposes no cell-edit, Notebook execution, shell, file, SQL, Python, or generic tool interface to the model. Selecting cells, approving disclosure, or accepting advice never grants analytical execution authority. Deterministic validation inspects recorded material using application-owned checks; it does not execute reviewed code. All review starts are explicit analyst actions. Unknown action/tool requests in responses are rejected, not translated to trusted Notebook commands. Conversation has separate grants and cannot initiate reviews. ADR 0012 owns the audit lifecycle and required tests; the ACP-specific proposal below applies only if separately resumed.
+
+### Historical ACP proposal
 
 Codex remains the first ACP provider. Rust starts and supervises the selected, pinned adapter and provider with an explicit working directory, minimum environment, documented launch mode, and no inherited application credentials. It owns session IDs, capability negotiation, cancellation, exit handling, and diagnostics. Provider authentication stays provider-owned; DataForge does not manage subscriptions or billing.
 

@@ -1,6 +1,6 @@
 # ACP and Codex integration
 
-**Status:** Draft. Verify the exact adapter, Codex versions, and supported capabilities before implementation.
+**Status:** Paused on 2026-12-01. The partial feasibility proof and no-go verdict are retained in ADR 0012. The design below is historical future work, not the active roadmap. Analytical Audit does not require ACP; its advisory transport remains undecided. Do not resume feasibility work as part of the audit milestone.
 
 ADR 0006 proposes separate ACP, shell/file, MCP, Windows, and environment permission planes. An ACP permission approval is not an isolation guarantee. ADR 0007 controls what dataset content may enter provider context.
 

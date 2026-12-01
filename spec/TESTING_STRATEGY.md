@@ -15,9 +15,13 @@ Unit tests for state transitions, permissions, path validation, persistence; int
 Tests for imports, schema inference, profiling, SQL, statistics, IPC envelopes, malformed/oversized inputs, timeout/cancel/crash, numerical correctness, source immutability, and artifact provenance. Adversarial SQL tests must exercise actual DuckDB settings and catalog binding on the pinned build. No arbitrary Python execution claim is made for the initial release.
 
 ## ACP
+
+ACP feasibility and compatibility work is paused under ADR 0012. The suite described below is retained for a separately resumed task, not an audit dependency.
 Mock ACP server for deterministic initialization, capability, session, stream, permission, cancellation, disconnect, and recovery tests. Smaller compatibility suite against supported real Codex/adapter versions. Ordinary unit tests must not require a live subscription.
 
 ## Security
+
+For the planned Analytical Audit, test the host interface with single/multiple targets, opt-in context, recorded versus inferred dependencies, unexecuted/failed cells, and incomplete Python lineage. Verify scope/payload hash binding, concurrent edits, reruns with identical output, included-context changes, unrelated edits, missing/released evidence, migration/reopen, cancellation and late response rejection. Mock-provider tests must reject fabricated citations, requests to edit or execute, revoked/expired grants, and hidden payload expansion. Measure deterministic observations separately from AI advice and unsupported claims; no test score certifies analysis correctness. Canonical acceptance lives in tasks/MILESTONE_02.md and tasks/MILESTONE_03.md.
 Test path traversal, project boundary escapes, secret redaction, SQL write restrictions, network policy, process termination, resource limits, and permission enforcement on supported Windows configurations.
 
 ## Analytics evaluation
