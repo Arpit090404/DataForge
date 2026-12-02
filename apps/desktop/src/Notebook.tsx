@@ -7,6 +7,7 @@ import { Button, IconButton } from './components/ui/button';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from './components/ui/dropdown-menu';
 import { ConfirmationDialog } from './components/ui/dialog';
 import { Input } from './components/ui/input';
+import { Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator } from './components/ui/breadcrumb';
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from './components/ui/popover';
 import { Select } from './components/ui/select';
 import { Textarea } from './components/ui/textarea';
@@ -661,8 +662,8 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
     </> : <>
       <header className="notebook-editor-toolbar" aria-label="Notebook controls">
         <div className="notebook-toolbar-inner">
-          <div className="notebook-toolbar-identity">
-            <Button className="notebook-breadcrumb" variant="ghost" size="small" disabled={busy || !!analysisRunId} onClick={() => void action(async () => {
+          <Breadcrumb className="notebook-toolbar-identity"><BreadcrumbList>
+            <BreadcrumbItem><BreadcrumbLink disabled={busy || !!analysisRunId} onClick={() => void action(async () => {
               await saveNotebook();
               setAnalysisResult(null);
               setAnalysisNotice('');
@@ -673,13 +674,13 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
               setSelectedId(null);
               setEditingId(null);
               await refresh();
-            })}>Notebooks</Button>
-            <span className="notebook-path-divider" aria-hidden="true">/</span>
-            <div className="notebook-title">
+            })}>Notebooks</BreadcrumbLink></BreadcrumbItem>
+            <BreadcrumbSeparator>/</BreadcrumbSeparator>
+            <BreadcrumbItem><BreadcrumbPage className="notebook-title">
               <label htmlFor="notebook-title" className="sr-only">Notebook title</label>
               <Input id="notebook-title" maxLength={120} disabled={busy} value={title} onChange={event => setTitle(event.target.value)}/>
-            </div>
-          </div>
+            </BreadcrumbPage></BreadcrumbItem>
+          </BreadcrumbList></Breadcrumb>
           <div className="notebook-toolbar-actions" aria-label="Execution controls">
             <Button variant="secondary" size="small" disabled={busy || !!analysisRunId || notebook.blocks.find(cell => cell.id === selectedId)?.kind !== 'code'} onClick={() => { const cell = notebook.blocks.find(item => item.id === selectedId); if (cell) void executeCells([cell]); }}>Run Cell</Button>
             <Button variant="secondary" size="small" disabled={busy || !!analysisRunId || !notebook.blocks.some(cell => cell.kind === 'code')} onClick={() => void executeCells(notebook.blocks.filter(cell => cell.kind === 'code'), true)}>Run All</Button>

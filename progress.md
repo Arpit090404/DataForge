@@ -1,5 +1,11 @@
 # DataForge progress
 
+## Full-height sidebar and shared controls (2026-12-02, frontend verified)
+
+The left sidebar now spans the toolbar and workspace height. Its header stacks DataForge, the project name, and a persistent Base UI Input Group search that filters Sources and Session Results across modes; the toolbar no longer repeats project identity. Sources has an ellipsis Base UI action menu with Add CSV source and Refresh source status. The Notebook editor uses a semantic Breadcrumb composition for its Notebooks back action and editable current title. The shared Base UI DropdownMenu now applies the same body text and icon spacing to all existing action menus. Existing source registration, refresh, result actions, and sidebar resizing remain wired to their previous handlers. The design and UX specs were updated; ADR 0010's Base UI foundation remains in effect.
+
+**Verification:** `npm.cmd run build` passed design-token checks, form-control checks, TypeScript, and Vite. `node tests/notebook-session-results.cjs` and `node tests/notebook-home.cjs` passed. The first sandboxed Session Results test attempt could not access the source tree through esbuild, then the permitted run passed. `npm.cmd run tauri:build` passed and refreshed `apps/desktop/src-tauri/target/release/dataforge.exe` (40,887,296 bytes, modified 2026-12-02 08:53:32 UTC); Rust emitted the existing unused `run_notebook_sql_inner` warning. `git diff --check` passed with line-ending warnings. Native WebView2 layout and interaction have not yet been exercised.
+
 ## Local release refreshed for sidebar testing (2026-12-01)
 
 Ran `npm.cmd run tauri:build` from `apps/desktop` after the shared Session Results sidebar change. The command passed design-token checks, form-control checks, TypeScript, Vite, and Rust release compilation, and replaced `apps/desktop/src-tauri/target/release/dataforge.exe` (40,887,296 bytes). Rust emitted one existing unused-function warning for `run_notebook_sql_inner`. `git diff --check` passed with a line-ending warning. The executable was built and inspected on disk; native interaction was not exercised in this step.
