@@ -11,7 +11,7 @@ const tokens = css.slice(0, css.indexOf('}') + 1);
 const rules = css.slice(tokens.length);
 assert.match(entry, /import '@fontsource-variable\/inter'/, 'Inter Variable must be bundled for offline desktop use');
 assert.match(tokens, /--font-family-ui:"Inter Variable",Inter,"Segoe UI",Arial,sans-serif/, 'UI font stack must use the bundled Inter Variable font');
-for (const selector of ['.sidebar-search-trigger', '.left-sidebar .source-name', '.session-results-trigger', '.session-result-name']) {
+for (const selector of ['.sidebar-brand', '.left-sidebar .source-name', '.session-results-trigger', '.session-result-name']) {
   assert.match(rules, new RegExp(`${selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\{[^}]*font-size:var\\(--font-size-component\\)`), `${selector} must use the sidebar primary text role`);
 }
 for (const selector of ['.left-sidebar .source-meta', '.session-result-meta']) {

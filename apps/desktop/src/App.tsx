@@ -5,6 +5,8 @@ import { invoke } from '@tauri-apps/api/core';
 import { open, save } from '@tauri-apps/plugin-dialog';
 import { Button, IconButton } from './components/ui/button';
 import { Input } from './components/ui/input';
+import { InputGroup, InputGroupAddon, InputGroupInput } from './components/ui/input-group';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from './components/ui/dropdown-menu';
 import { ConfirmationDialog, Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from './components/ui/dialog';
 import { Select } from './components/ui/select';
 import { Sidebar, SidebarContent, SidebarGroup, SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarMenuSub, SidebarMenuSubItem } from './components/ui/sidebar';
@@ -12,7 +14,7 @@ import NotebookWorkspace from './Notebook';
 import NotebookSessionResults from './NotebookSessionResults';
 import {
   Activity, Archive, ArrowRight, Download,
-  ChevronDown, CircleAlert, Database, FilePlus2, FileSpreadsheet, FolderOpen,
+  ChevronDown, CircleAlert, Database, Ellipsis, FilePlus2, FileSpreadsheet, FolderOpen,
   LayoutDashboard, MessageSquare, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen,
   Plus, RefreshCw, Search, Table2, X,
 } from 'lucide-react';
@@ -122,22 +124,9 @@ export default function App() {
   const [notebookDirty, setNotebookDirty] = useState(false);
   const [projectSession, setProjectSession] = useState(0);
   const [resultRevision, setResultRevision] = useState(0);
-  const [sidebarSearchOpen, setSidebarSearchOpen] = useState(false);
   const [sidebarSearch, setSidebarSearch] = useState('');
   const [chatsOpen, setChatsOpen] = useState(true);
   const [sourcesOpen, setSourcesOpen] = useState(true);
-  const sidebarSearchRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!sidebarSearchOpen) return;
-    const dismiss = (event: globalThis.PointerEvent) => {
-      if (event.target instanceof Node && !sidebarSearchRef.current?.contains(event.target)) {
-        setSidebarSearchOpen(false);
-        setSidebarSearch('');
-      }
-    };
-    document.addEventListener('pointerdown', dismiss);
-    return () => document.removeEventListener('pointerdown', dismiss);
-  }, [sidebarSearchOpen]);
   useEffect(() => {
     const warn = (event: BeforeUnloadEvent) => { if (notebookDirty) { event.preventDefault(); event.returnValue = ''; } };
     window.addEventListener('beforeunload', warn);
@@ -195,7 +184,6 @@ export default function App() {
     setNotebookDirty(false);
     setProjectSession(value => value + 1);
     setResultRevision(0);
-    setSidebarSearchOpen(false);
     setSidebarSearch('');
     setProject(state.project);
     setDatasets(state.datasets);
@@ -286,17 +274,15 @@ export default function App() {
 
   function selectMode(next: Mode) {
     requestSerial.current += 1;
-    if (next !== 'Notebook') { setSidebarSearchOpen(false); setSidebarSearch(''); }
     setSelectedId(null); setInspection(null); setMode(next); setError(null); setBusy(null);
   }
 
   const notebookMode = !!project && mode === 'Notebook' && !selected;
   const inspectorVisible = inspectorOpen && inspectorCanShow && mode !== 'Notebook';
-  const visibleDatasets = notebookMode && sidebarSearch ? datasets.filter(item => item.name.toLowerCase().includes(sidebarSearch.trim().toLowerCase())) : datasets;
+  const visibleDatasets = sidebarSearch ? datasets.filter(item => item.name.toLowerCase().includes(sidebarSearch.trim().toLowerCase())) : datasets;
 
-  return <div className={`app-shell${notebookMode ? ' notebook-mode' : ''}${resizingSidebar ? ' resizing-sidebar' : ''}`} style={{ '--sidebar-width': `${sidebarWidth}px` } as CSSProperties}>
+  return <div className={`app-shell${notebookMode ? ' notebook-mode' : ''}${notebookMode && !notebookSidebarOpen ? ' sidebar-closed' : ''}${resizingSidebar ? ' resizing-sidebar' : ''}`} style={{ '--sidebar-width': `${sidebarWidth}px` } as CSSProperties}>
     <header className="topbar">
-      <div className="top-identity"><div className="brand"><div className="brand-mark"><span/><span/><span/><span/></div><span>DataForge</span></div><div className="top-project"><span className="project-indicator"/><span className="top-project-name" title={project?.name ?? 'No project open'}>{project?.name ?? 'No project open'}</span></div></div>
       <div className="mode-switch" role="group" aria-label="Workspace mode">{(['Chat','Notebook','Dashboard'] as Mode[]).map(item => <button key={item} aria-pressed={!selected && mode === item} className={!selected && mode === item ? 'active' : ''} onClick={() => selectMode(item)}>{item}</button>)}</div>
       <div className="top-actions">
         <IconButton label="New project" onClick={() => requestProject('new')}><Plus size={16}/></IconButton>
@@ -308,7 +294,14 @@ export default function App() {
     </header>
     <div className={`body-grid ${inspectorVisible ? '' : 'inspector-hidden'}${notebookMode && !notebookSidebarOpen ? ' sidebar-hidden' : ''}`}>
       {(!notebookMode || notebookSidebarOpen) && <Sidebar aria-label="Workspace navigation">
-        <SidebarHeader title={project?.name ?? 'No project open'}>{project?.name ?? 'No project open'}</SidebarHeader>
+        <SidebarHeader>
+          <div className="sidebar-brand"><div className="brand-mark" aria-hidden="true"><span/><span/><span/><span/></div><span>DataForge</span></div>
+          <div className="sidebar-project-name" title={project?.name ?? 'No project open'}>{project?.name ?? 'No project open'}</div>
+          <InputGroup>
+            <InputGroupInput aria-label="Search sources and session results" value={sidebarSearch} onChange={event => setSidebarSearch(event.target.value)} onKeyDown={event => { if (event.key === 'Escape') setSidebarSearch(''); }} placeholder="Search" />
+            <InputGroupAddon><Search size={16} aria-hidden="true"/></InputGroupAddon>
+          </InputGroup>
+        </SidebarHeader>
         <SidebarContent>
           <SidebarGroup>
             <SidebarMenu>
@@ -323,20 +316,24 @@ export default function App() {
               <SidebarMenuItem>
                 <div className="sidebar-menu-row">
                   <SidebarMenuButton aria-expanded={sourcesOpen} aria-controls="sidebar-sources" onClick={() => setSourcesOpen(value => !value)}><Database size={16}/><span>Sources</span></SidebarMenuButton>
-                  <IconButton label="Register CSV source" onClick={registerCsv} disabled={!project || !!busy}><Plus size={16}/></IconButton>
+                  <DropdownMenu>
+                    <DropdownMenuTrigger render={<Button variant="icon" aria-label="Source actions" />}><Ellipsis size={16}/></DropdownMenuTrigger>
+                    <DropdownMenuContent>
+                      <DropdownMenuItem disabled={!project || !!busy} onClick={() => void registerCsv()}><Plus size={16} aria-hidden="true"/> Add CSV source</DropdownMenuItem>
+                      <DropdownMenuItem disabled={!project || !!busy} onClick={() => void refreshDatasets()}><RefreshCw size={16} aria-hidden="true"/> Refresh source status</DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
                   <IconButton label={sourcesOpen ? 'Collapse sources' : 'Expand sources'} aria-expanded={sourcesOpen} aria-controls="sidebar-sources" onClick={() => setSourcesOpen(value => !value)}><ChevronDown size={16} className={sourcesOpen ? 'sidebar-chevron open' : 'sidebar-chevron'}/></IconButton>
                 </div>
                 <SidebarMenuSub id="sidebar-sources" hidden={!sourcesOpen}>
-                  {notebookMode && <SidebarMenuSubItem><div className="sidebar-search-row" ref={sidebarSearchRef}>{sidebarSearchOpen ? <><Search size={16} aria-hidden="true"/><Input autoFocus aria-label="Search sources and session results" value={sidebarSearch} onChange={event => setSidebarSearch(event.target.value)} onKeyDown={event => { if (event.key === 'Escape') { setSidebarSearchOpen(false); setSidebarSearch(''); } }} placeholder="Search"/></> : <Button variant="ghost" size="small" className="sidebar-search-trigger" onClick={() => setSidebarSearchOpen(true)}><Search size={16} aria-hidden="true"/> Search</Button>}</div></SidebarMenuSubItem>}
                   {project ? datasets.length ? visibleDatasets.map(item => <SidebarMenuSubItem key={item.id}><button className={`source-item ${selectedId === item.id ? 'selected' : ''}`} onClick={() => selectDataset(item.id)}>
                     <FileSpreadsheet size={16}/><span className="source-copy"><span className="source-name" title={item.name}>{item.name}</span><span className="source-meta">CSV · {byteSize(item.size_bytes)}</span></span><span className={`status-dot ${item.status}`} aria-hidden="true"/>{item.status !== 'ready' && <span className="source-status">{item.status}</span>}</button></SidebarMenuSubItem>)
                     : <SidebarMenuSubItem className="sidebar-menu-empty">No sources registered</SidebarMenuSubItem>
                     : <SidebarMenuSubItem className="sidebar-menu-empty">No project open</SidebarMenuSubItem>}
                   {project && datasets.length > 0 && visibleDatasets.length === 0 && <SidebarMenuSubItem className="sidebar-menu-empty">No matching sources</SidebarMenuSubItem>}
-                  <SidebarMenuSubItem><SidebarMenuButton onClick={refreshDatasets} disabled={!project || !!busy}><RefreshCw size={14}/><span>Refresh source status</span></SidebarMenuButton></SidebarMenuSubItem>
                 </SidebarMenuSub>
               </SidebarMenuItem>
-              <NotebookSessionResults key={projectSession} projectId={project?.id ?? null} datasets={datasets} revision={resultRevision} search={notebookMode ? sidebarSearch : ''} onReleased={() => setResultRevision(value => value + 1)}/>
+              <NotebookSessionResults key={projectSession} projectId={project?.id ?? null} datasets={datasets} revision={resultRevision} search={sidebarSearch} onReleased={() => setResultRevision(value => value + 1)}/>
             </SidebarMenu>
           </SidebarGroup>
         </SidebarContent>

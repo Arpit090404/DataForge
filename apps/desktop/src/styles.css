@@ -467,6 +467,32 @@ input[type="checkbox"]{accent-color:var(--color-accent)}
 .sidebar-menu-empty{padding:var(--space-2);font-size:var(--font-size-secondary);color:var(--color-text-subtle)}
 @media(prefers-reduced-motion:reduce){.sidebar-chevron{transition:none}}
 
+/* The navigation rail spans the toolbar and workspace. */
+.app-shell{position:relative}
+.left-sidebar{position:absolute;inset:0 auto 0 0;width:var(--sidebar-width);z-index:9}
+.body-grid>.main-workspace{grid-column:2}
+.body-grid>.inspector{grid-column:3}
+.body-grid.sidebar-hidden>.main-workspace{grid-column:1}
+.topbar{position:relative;display:flex;justify-content:flex-end;padding-left:calc(var(--sidebar-width) + var(--space-3))}
+.mode-switch{position:absolute;left:50%;transform:translateX(-50%)}
+.sidebar-closed .topbar{padding-left:var(--space-3)}
+.sidebar-header{height:auto;display:flex;flex-direction:column;align-items:stretch;gap:var(--space-1);padding:var(--space-2);overflow:visible;white-space:normal}
+.sidebar-brand{height:var(--space-11);display:flex;align-items:center;gap:var(--space-2);padding-inline:var(--space-2);font-size:var(--font-size-component);font-weight:var(--font-weight-semibold);color:var(--color-text)}
+.sidebar-project-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:var(--space-1) var(--space-2);font-size:var(--font-size-body);font-weight:var(--font-weight-medium);color:var(--color-text-secondary)}
+.input-group{height:var(--control-height-default);min-width:0;display:flex;align-items:center;border:1px solid var(--color-input-border);border-radius:var(--radius-default);background:var(--color-app-bg)}
+.input-group:focus-within{outline:var(--focus-width) solid var(--color-focus-ring);outline-offset:2px}
+.input-group .input-group-input{flex:1;min-width:0;height:100%;padding:0 var(--space-2) 0 0;border:0;background:transparent;outline:0;color:var(--color-text);font-size:var(--font-size-body)}
+.input-group-addon{order:-1;display:inline-flex;align-items:center;justify-content:center;padding-inline:var(--space-2);color:var(--color-text-muted)}
+
+/* Breadcrumb composition follows the Base UI styled shadcn pattern. */
+.breadcrumb{min-width:0}
+.breadcrumb-list{display:flex;align-items:center;gap:var(--space-2);min-width:0;list-style:none;margin:0;padding:0}
+.breadcrumb-item{display:flex;align-items:center;min-width:0}
+.breadcrumb-link.ui-button{padding-inline:var(--space-1);font-size:var(--font-size-component);font-weight:var(--font-weight-normal);color:var(--color-text-muted)}
+.breadcrumb-link.ui-button:hover{background:transparent;text-decoration:underline;color:var(--color-text)}
+.breadcrumb-separator{color:var(--color-text-subtle);font-size:var(--font-size-component)}
+.breadcrumb-page{display:flex;align-items:center;min-width:0;color:var(--color-text)}
+
 /* Scroll tracks stay transparent; thin thumbs appear only while interacting. */
 *{scrollbar-width:thin;scrollbar-color:transparent transparent}
 *:hover,*:focus-within{scrollbar-color:var(--color-input-border) transparent}
