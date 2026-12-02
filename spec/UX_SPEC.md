@@ -2,6 +2,8 @@
 
 **Status:** Draft baseline. The user-supplied dark three-panel mockup is the primary reference.
 
+**Revised 2026-12-02:** The Notebook toolbar groups Run Cell, Run All, conditional Stop, and Restart, and separately groups Save, Add cell, and Notebook options, using the shared Base UI styled ButtonGroup. The centered workspace switcher uses Base UI Tabs with stable Chat, Notebook, and Dashboard panels; Notebook stays mounted while inactive and selecting a source activates Chat. The sidebar search Input Group uses the 28 px small control height. Workspace text keeps DataForge's Inter Variable and type tokens, and rendered Notebook prose adopts Typeset-style rhythm without applying prose rules to controls or tables.
+
 **Revised 2026-12-02:** The shared sidebar spans from the top to the bottom of the app. Its header stacks DataForge, the project name, and a persistent search Input Group that filters Sources and Session Results. The top toolbar no longer repeats project identity. Sources uses an ellipsis Base UI action menu for Add CSV source and Refresh source status. The Notebook editor path uses a semantic Breadcrumb with Notebooks as the back action and its editable title as the current page. Existing action menus share the repository-owned Base UI dropdown styling. This supersedes earlier sidebar search and Sources glyph placement below.
 
 **Revised 2026-12-01:** The shared project sidebar places Session Results directly beneath Sources as an expandable menu row in Chat, Notebook, and Dashboard. It opens a downward inline list of project-backed named results. Without an open project, it shows a No project open state. This supersedes the earlier Notebook-only, bottom rail placement described below.
