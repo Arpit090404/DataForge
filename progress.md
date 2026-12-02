@@ -1,10 +1,16 @@
 # DataForge progress
 
+## Custom Windows title bar (2026-12-02, release build verified)
+
+The desktop window now uses a frameless 44 px title bar with a flexible drag region. New project, Open project, and a sidebar toggle for all workspace modes sit immediately left of minimize, maximize/restore, and close controls. Chat, Notebook, and Dashboard tabs moved into a separate workspace navigation row. The close request uses the existing unsaved Notebook edit confirmation, including Windows close requests. Window command permissions are scoped to the main window. Design and UX specs describe the new layout.
+
+**Verification:** `npm.cmd run tauri:build` passed design-token checks, form-control checks, TypeScript, Vite, and Rust release compilation after the final close-handler change. The standalone `apps/desktop/src-tauri/target/release/dataforge.exe` was refreshed (40,905,216 bytes, modified 2026-12-02 11:00:08 UTC). Rust emitted the existing unused `run_notebook_sql_inner` warning. `git diff --check` passed with line-ending warnings only. Native window dragging, snap, resize, controls, and close confirmation were not interactively tested.
+
 ## Notebook toolbar and typography refinement (2026-12-02, frontend verified)
 
 Grouped the Notebook Run Cell, Run All, conditional Stop, and Restart actions, and separately grouped Save, Add cell, and Notebook options with a repository-owned ButtonGroup using existing Base UI Buttons. The workspace switcher now uses controlled Base UI Tabs with stable Chat, Notebook, and Dashboard panels; Notebook remains mounted while inactive to preserve editing state, and source selection activates Chat. ADR 0010 was amended explicitly to supersede its prior no-tab-panel decision. The sidebar search Input Group uses the documented 28 px small control height. The app uses a consistent 1.5 default text line height, and rendered Notebook Markdown uses Typeset-style size, leading, and one-way flow based on DataForge type and spacing tokens. No new font or dependency was added.
 
-**Verification:** `npm.cmd run build` passed design-token checks, form-control checks, TypeScript, and Vite after the Tabs change. `node tests/markdown.cjs` and `node tests/notebook-session-results.cjs` passed. `git diff --check` passed. An earlier `npm.cmd run tauri:build` attempt passed its frontend build and reached Rust release compilation, but failed to replace `target/release/dataforge.exe` because the existing release app process (PID 18812) has the file open. The existing executable remains the 2026-12-02 08:53:32 UTC build from the previous UI revision. Native layout and interaction were not checked.
+**Verification:** `npm.cmd run build` passed design-token checks, form-control checks, TypeScript, and Vite after the Tabs change. `node tests/markdown.cjs` and `node tests/notebook-session-results.cjs` passed. After the running app was closed, `npm.cmd run tauri:build` passed its frontend checks and Rust release build, refreshing `target/release/dataforge.exe` (40,891,392 bytes, modified 2026-12-02 09:15:57 UTC). Rust emitted the existing unused `run_notebook_sql_inner` warning. `git diff --check` passed. Native layout and interaction were not checked.
 
 ## Full-height sidebar and shared controls (2026-12-02, frontend verified)
 

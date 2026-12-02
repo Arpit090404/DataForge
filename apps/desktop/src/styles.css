@@ -467,15 +467,26 @@ input[type="checkbox"]{accent-color:var(--color-accent)}
 .sidebar-menu-empty{padding:var(--space-2);font-size:var(--font-size-secondary);color:var(--color-text-subtle)}
 @media(prefers-reduced-motion:reduce){.sidebar-chevron{transition:none}}
 
-/* The navigation rail spans the toolbar and workspace. */
+/* The navigation rail fills the window below the custom title bar. */
 .app-shell{position:relative}
-.left-sidebar{position:absolute;inset:0 auto 0 0;width:var(--sidebar-width);z-index:9}
+.left-sidebar{position:absolute;inset:var(--space-11) auto 0 0;width:var(--sidebar-width);z-index:9}
 .body-grid>.main-workspace{grid-column:2}
 .body-grid>.inspector{grid-column:3}
 .body-grid.sidebar-hidden>.main-workspace{grid-column:1}
-.topbar{position:relative;display:flex;justify-content:flex-end;padding-left:calc(var(--sidebar-width) + var(--space-3))}
-.mode-switch{position:absolute;left:50%;transform:translateX(-50%)}
-.sidebar-closed .topbar{padding-left:var(--space-3)}
+.topbar{position:relative;display:flex;justify-content:flex-end;padding:0;background:var(--color-app-bg);gap:0}
+.titlebar-drag{flex:1;align-self:stretch;min-width:var(--space-6);app-region:drag}
+.top-actions{gap:var(--space-1);padding-left:var(--space-2)}
+.window-controls{height:100%;display:flex;align-items:stretch;margin-left:var(--space-2)}
+.window-controls button{width:var(--space-12);height:100%;display:grid;place-items:center;border:0;border-radius:0;background:transparent;color:var(--color-text-secondary)}
+.window-controls button:hover{background:var(--color-hover);color:var(--color-text)}
+.window-controls .window-close:hover{background:var(--color-error-border);color:var(--color-text)}
+.window-controls button:focus-visible{outline:var(--focus-width) solid var(--color-focus-ring);outline-offset:calc(-1 * var(--focus-width))}
+.body-grid.sidebar-hidden{grid-template-columns:minmax(0,1fr) 270px}
+.body-grid.sidebar-hidden.inspector-hidden{grid-template-columns:minmax(0,1fr)}
+.body-grid.sidebar-hidden>.inspector{grid-column:2}
+.workspace-nav{height:var(--space-11);flex:none;display:flex;align-items:center;justify-content:center;position:relative;border-bottom:1px solid var(--color-border);background:var(--color-app-bg)}
+.workspace-nav>.ui-button--icon{position:absolute;right:var(--space-3)}
+.mode-switch{position:static;transform:none}
 .sidebar-header{height:auto;display:flex;flex-direction:column;align-items:stretch;gap:var(--space-1);padding:var(--space-2);overflow:visible;white-space:normal}
 .sidebar-brand{height:var(--space-11);display:flex;align-items:center;gap:var(--space-2);padding-inline:var(--space-2);font-size:var(--font-size-component);font-weight:var(--font-weight-semibold);color:var(--color-text)}
 .sidebar-project-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:var(--space-1) var(--space-2);font-size:var(--font-size-body);font-weight:var(--font-weight-medium);color:var(--color-text-secondary)}
