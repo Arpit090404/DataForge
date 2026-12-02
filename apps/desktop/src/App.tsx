@@ -2,6 +2,7 @@ import { Badge } from './components/ui/badge';
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell, TableEmpty } from './components/ui/table';
 import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent, type PointerEvent } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import { open, save } from '@tauri-apps/plugin-dialog';
 import { Button, IconButton } from './components/ui/button';
 import { Input } from './components/ui/input';
@@ -17,7 +18,7 @@ import {
   Activity, Archive, ArrowRight, Download,
   ChevronDown, CircleAlert, Database, Ellipsis, FilePlus2, FileSpreadsheet, FolderOpen,
   LayoutDashboard, MessageSquare, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen,
-  Plus, RefreshCw, Search, Table2, X,
+  Plus, RefreshCw, Search, Table2, X, Minus, Square, Copy,
 } from 'lucide-react';
 
 type Mode = 'Chat' | 'Notebook' | 'Dashboard';
@@ -135,7 +136,25 @@ export default function App() {
   }, [notebookDirty]);
   const [inspectorOpen, setInspectorOpen] = useState(true);
   const inspectorCanShow = useSyncExternalStore(subscribeInspectorWidth, inspectorFits);
-  const [notebookSidebarOpen, setNotebookSidebarOpen] = useState(true);
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [maximized, setMaximized] = useState(false);
+  const [pendingClose, setPendingClose] = useState(false);
+  const allowClose = useRef(false);
+  const notebookDirtyRef = useRef(notebookDirty);
+  notebookDirtyRef.current = notebookDirty;
+  useEffect(() => {
+    const appWindow = getCurrentWindow();
+    let active = true;
+    void appWindow.isMaximized().then(value => { if (active) setMaximized(value); }).catch(() => {});
+    let unlistenResize: (() => void) | undefined;
+    let unlistenClose: (() => void) | undefined;
+    void appWindow.onResized(() => { void appWindow.isMaximized().then(value => { if (active) setMaximized(value); }).catch(() => {}); }).then(unlisten => { if (active) unlistenResize = unlisten; else unlisten(); }).catch(() => {});
+    void appWindow.onCloseRequested(event => {
+      if (notebookDirtyRef.current && !allowClose.current) { event.preventDefault(); setPendingClose(true); }
+    }).then(unlisten => { if (active) unlistenClose = unlisten; else unlisten(); }).catch(() => {});
+    return () => { active = false; unlistenResize?.(); unlistenClose?.(); };
+  }, []);
+  function windowAction(action: Promise<void>) { void action.catch(e => setError(errorMessage(e))); }
   const [sidebarWidth, setSidebarWidth] = useState(storedSidebarWidth);
   const [resizingSidebar, setResizingSidebar] = useState(false);
   const sidebarDrag = useRef<{ pointerId: number; x: number; width: number } | null>(null);
@@ -283,19 +302,22 @@ export default function App() {
   const visibleDatasets = sidebarSearch ? datasets.filter(item => item.name.toLowerCase().includes(sidebarSearch.trim().toLowerCase())) : datasets;
   const welcome = <div className="welcome-state"><div className="welcome-icon"><Table2 size={28}/></div><h1>Start with a project.</h1><p>Create a local workspace for your data sources and analysis history. You can add a CSV after the project opens.</p><div className="welcome-actions"><Button variant="primary" onClick={() => requestProject('new')}><Plus size={16}/> Create project</Button><Button variant="secondary" onClick={() => requestProject('open')}><FolderOpen size={16}/> Open project</Button></div></div>;
 
-  return <Tabs value={mode} onValueChange={next => { if (next === 'Chat' || next === 'Notebook' || next === 'Dashboard') selectMode(next); }} className={`app-shell${notebookMode ? ' notebook-mode' : ''}${notebookMode && !notebookSidebarOpen ? ' sidebar-closed' : ''}${resizingSidebar ? ' resizing-sidebar' : ''}`} style={{ '--sidebar-width': `${sidebarWidth}px` } as CSSProperties}>
+  return <Tabs value={mode} onValueChange={next => { if (next === 'Chat' || next === 'Notebook' || next === 'Dashboard') selectMode(next); }} className={`app-shell${notebookMode ? ' notebook-mode' : ''}${!sidebarOpen ? ' sidebar-closed' : ''}${resizingSidebar ? ' resizing-sidebar' : ''}`} style={{ '--sidebar-width': `${sidebarWidth}px` } as CSSProperties}>
     <header className="topbar">
-      <TabsList className="mode-switch" aria-label="Workspace mode">{(['Chat','Notebook','Dashboard'] as Mode[]).map(item => <TabsTrigger key={item} value={item}>{item}</TabsTrigger>)}</TabsList>
+      <div className="titlebar-drag" data-tauri-drag-region aria-hidden="true" />
       <div className="top-actions">
         <IconButton label="New project" onClick={() => requestProject('new')}><Plus size={16}/></IconButton>
         <IconButton label="Open project" onClick={() => requestProject('open')}><FolderOpen size={16}/></IconButton>
-        <span className="top-separator" aria-hidden="true"/>
-        {notebookMode && <IconButton label={notebookSidebarOpen ? 'Hide project sidebar' : 'Show project sidebar'} aria-pressed={notebookSidebarOpen} onClick={() => setNotebookSidebarOpen(open => !open)}>{notebookSidebarOpen ? <PanelLeftClose size={16}/> : <PanelLeftOpen size={16}/>}</IconButton>}
-        {mode !== 'Notebook' && <IconButton label={!inspectorCanShow ? 'Inspector unavailable at this window width' : inspectorVisible ? 'Hide inspector' : 'Show inspector'} aria-pressed={inspectorVisible} disabled={!inspectorCanShow} onClick={() => setInspectorOpen(open => !open)}>{inspectorVisible ? <PanelRightClose size={16}/> : <PanelRightOpen size={16}/>}</IconButton>}
+        <IconButton label={sidebarOpen ? 'Hide project sidebar' : 'Show project sidebar'} aria-pressed={sidebarOpen} onClick={() => setSidebarOpen(open => !open)}>{sidebarOpen ? <PanelLeftClose size={16}/> : <PanelLeftOpen size={16}/>}</IconButton>
+        <div className="window-controls" role="group" aria-label="Window controls">
+          <button type="button" aria-label="Minimize window" onClick={() => windowAction(getCurrentWindow().minimize())}><Minus size={16}/></button>
+          <button type="button" aria-label={maximized ? 'Restore window' : 'Maximize window'} onClick={() => windowAction(getCurrentWindow().toggleMaximize())}>{maximized ? <Copy size={14}/> : <Square size={14}/>}</button>
+          <button type="button" aria-label="Close window" className="window-close" onClick={() => windowAction(getCurrentWindow().close())}><X size={16}/></button>
+        </div>
       </div>
     </header>
-    <div className={`body-grid ${inspectorVisible ? '' : 'inspector-hidden'}${notebookMode && !notebookSidebarOpen ? ' sidebar-hidden' : ''}`}>
-      {(!notebookMode || notebookSidebarOpen) && <Sidebar aria-label="Workspace navigation">
+    <div className={`body-grid ${inspectorVisible ? '' : 'inspector-hidden'}${!sidebarOpen ? ' sidebar-hidden' : ''}`}>
+      {sidebarOpen && <Sidebar aria-label="Workspace navigation">
         <SidebarHeader>
           <div className="sidebar-brand"><div className="brand-mark" aria-hidden="true"><span/><span/><span/><span/></div><span>DataForge</span></div>
           <div className="sidebar-project-name" title={project?.name ?? 'No project open'}>{project?.name ?? 'No project open'}</div>
@@ -343,6 +365,7 @@ export default function App() {
       </Sidebar>}
 
       <main className="main-workspace">
+        <div className="workspace-nav"><TabsList className="mode-switch" aria-label="Workspace mode">{(['Chat','Notebook','Dashboard'] as Mode[]).map(item => <TabsTrigger key={item} value={item}>{item}</TabsTrigger>)}</TabsList>{mode !== 'Notebook' && <IconButton label={!inspectorCanShow ? 'Inspector unavailable at this window width' : inspectorVisible ? 'Hide inspector' : 'Show inspector'} aria-pressed={inspectorVisible} disabled={!inspectorCanShow} onClick={() => setInspectorOpen(open => !open)}>{inspectorVisible ? <PanelRightClose size={16}/> : <PanelRightOpen size={16}/>}</IconButton>}</div>
         {error && <div className="error-banner" role="alert"><CircleAlert size={16}/><span>{error}</span><IconButton label="Dismiss error" onClick={() => setError(null)}><X size={16}/></IconButton></div>}
         <div className="workspace-content">
           <TabsContent value="Chat" keepMounted className="workspace-panel">{!project ? welcome : selected ? <><DatasetWorkspace dataset={selected} inspection={inspection} busy={busy} onRefresh={() => selectDataset(selected.id)} />{inspection && <AnalyticsPanel key={selected.id} dataset={selected} columns={inspection.columns} onSelectExecution={setInspectedExecution} />}</> : <ModeEmpty mode="Chat" onAddSource={registerCsv} hasSources={datasets.length > 0} />}</TabsContent>
@@ -356,6 +379,7 @@ export default function App() {
     </div>
     {showCreate && <ProjectDialog onClose={() => setShowCreate(false)} onCreate={createProject} busy={!!busy}/>}
     <ConfirmationDialog open={pendingProject !== null} title="Discard unsaved notebook edits?" description={`Your unsaved notebook edits will be lost if you ${pendingProject === 'new' ? 'create' : 'open'} another project.`} confirmLabel="Discard edits" destructive onCancel={() => setPendingProject(null)} onConfirm={confirmProject}/>
+    <ConfirmationDialog open={pendingClose} title="Discard unsaved notebook edits?" description="Your unsaved notebook edits will be lost if you close DataForge." confirmLabel="Discard edits and close" destructive onCancel={() => setPendingClose(false)} onConfirm={() => { allowClose.current = true; void getCurrentWindow().close().catch(e => { allowClose.current = false; setError(errorMessage(e)); setPendingClose(false); }); }}/>
   </Tabs>;
 }
 
