@@ -1,5 +1,17 @@
 # DataForge progress
 
+## Window close control fix (2026-12-02, release build verified)
+
+The close button's Tauri `close()` request reaches the app's unsaved-edit listener. The installed Tauri window API then calls `destroy()` when the listener permits closing. The main-window capability allowed `close` but omitted `destroy`, so the request could not finish. Added `core:window:allow-destroy` to that main-window capability and a regression check for the installed API's close permission chain. The existing unsaved Notebook edit confirmation remains in place.
+
+**Verification:** `node tests/window-close.cjs` failed on the missing permission before the fix and passed after it. `npm.cmd run tauri:build` passed design-token checks, form-control checks, the new regression check, TypeScript, Vite, and Rust release compilation. The standalone executable was refreshed (40,908,800 bytes, modified 2026-12-02 11:25:43 UTC). Rust emitted the existing unused `run_notebook_sql_inner` warning. `git diff --check` passed with line-ending warnings only. A native click and unsaved-edit confirmation were not interactively tested.
+
+## Title bar and full-height sidebar refinement (2026-12-02, release build verified)
+
+DataForge and the sidebar toggle now share the left rail's top row, and the rail spans the full window height. Chat, Notebook, and Dashboard tabs moved back into the custom title bar. The inspector toggle sits beside New Project and Open Project immediately left of the Windows controls. Both sides of the mode tabs remain draggable, the window-control hover area fills the title-bar height, and the sidebar search uses a surface change on focus without an added focus outline. The collapsed rail leaves a DataForge label and reopen control in the title bar. Design and UX specs reflect this layout.
+
+**Verification:** `npm.cmd run build` passed design-token checks, form-control checks, TypeScript, and Vite. After the running app was closed, `npm.cmd run tauri:build` passed the same frontend checks and Rust release compilation, refreshing `apps/desktop/src-tauri/target/release/dataforge.exe` (40,905,216 bytes, modified 2026-12-02 11:17:16 UTC). Rust emitted the existing unused `run_notebook_sql_inner` warning. `git diff --check` passed. The native window layout and interactions remain untested.
+
 ## Custom Windows title bar (2026-12-02, release build verified)
 
 The desktop window now uses a frameless 44 px title bar with a flexible drag region. New project, Open project, and a sidebar toggle for all workspace modes sit immediately left of minimize, maximize/restore, and close controls. Chat, Notebook, and Dashboard tabs moved into a separate workspace navigation row. The close request uses the existing unsaved Notebook edit confirmation, including Windows close requests. Window command permissions are scoped to the main window. Design and UX specs describe the new layout.

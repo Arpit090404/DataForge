@@ -467,16 +467,17 @@ input[type="checkbox"]{accent-color:var(--color-accent)}
 .sidebar-menu-empty{padding:var(--space-2);font-size:var(--font-size-secondary);color:var(--color-text-subtle)}
 @media(prefers-reduced-motion:reduce){.sidebar-chevron{transition:none}}
 
-/* The navigation rail fills the window below the custom title bar. */
+/* The navigation rail owns the left edge from the title bar to the bottom. */
 .app-shell{position:relative}
-.left-sidebar{position:absolute;inset:var(--space-11) auto 0 0;width:var(--sidebar-width);z-index:9}
+.left-sidebar{position:absolute;inset:0 auto 0 0;width:var(--sidebar-width);z-index:9}
 .body-grid>.main-workspace{grid-column:2}
 .body-grid>.inspector{grid-column:3}
 .body-grid.sidebar-hidden>.main-workspace{grid-column:1}
 .topbar{position:relative;display:flex;justify-content:flex-end;padding:0;background:var(--color-app-bg);gap:0}
+.app-shell:not(.sidebar-closed) .topbar{padding-left:var(--sidebar-width)}
 .titlebar-drag{flex:1;align-self:stretch;min-width:var(--space-6);app-region:drag}
-.top-actions{gap:var(--space-1);padding-left:var(--space-2)}
-.window-controls{height:100%;display:flex;align-items:stretch;margin-left:var(--space-2)}
+.top-actions{gap:var(--space-1);padding-left:var(--space-2);align-self:stretch}
+.window-controls{display:flex;align-items:stretch;margin-left:var(--space-2);align-self:stretch}
 .window-controls button{width:var(--space-12);height:100%;display:grid;place-items:center;border:0;border-radius:0;background:transparent;color:var(--color-text-secondary)}
 .window-controls button:hover{background:var(--color-hover);color:var(--color-text)}
 .window-controls .window-close:hover{background:var(--color-error-border);color:var(--color-text)}
@@ -484,14 +485,16 @@ input[type="checkbox"]{accent-color:var(--color-accent)}
 .body-grid.sidebar-hidden{grid-template-columns:minmax(0,1fr) 270px}
 .body-grid.sidebar-hidden.inspector-hidden{grid-template-columns:minmax(0,1fr)}
 .body-grid.sidebar-hidden>.inspector{grid-column:2}
-.workspace-nav{height:var(--space-11);flex:none;display:flex;align-items:center;justify-content:center;position:relative;border-bottom:1px solid var(--color-border);background:var(--color-app-bg)}
-.workspace-nav>.ui-button--icon{position:absolute;right:var(--space-3)}
-.mode-switch{position:static;transform:none}
-.sidebar-header{height:auto;display:flex;flex-direction:column;align-items:stretch;gap:var(--space-1);padding:var(--space-2);overflow:visible;white-space:normal}
-.sidebar-brand{height:var(--space-11);display:flex;align-items:center;gap:var(--space-2);padding-inline:var(--space-2);font-size:var(--font-size-component);font-weight:var(--font-weight-semibold);color:var(--color-text)}
+.mode-switch{position:static;transform:none;flex:none}
+.sidebar-header{height:auto;display:flex;flex-direction:column;align-items:stretch;gap:var(--space-1);padding:0 var(--space-2) var(--space-2);overflow:visible;white-space:normal}
+.sidebar-brand{height:var(--space-11);display:flex;align-items:center;gap:var(--space-2);font-size:var(--font-size-component);font-weight:var(--font-weight-semibold);color:var(--color-text);margin-inline:calc(-1 * var(--space-2));padding-inline:var(--space-panel);border-bottom:1px solid var(--color-surface-elevated)}
+.sidebar-brand-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sidebar-brand-name[data-tauri-drag-region],.collapsed-brand [data-tauri-drag-region]{app-region:drag}
+.collapsed-brand{height:var(--space-11);display:flex;align-items:center;gap:var(--space-2);flex:none;padding-inline:var(--space-panel);background:var(--color-sidebar);font-size:var(--font-size-component);font-weight:var(--font-weight-semibold);color:var(--color-text)}
 .sidebar-project-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:var(--space-1) var(--space-2);font-size:var(--font-size-body);font-weight:var(--font-weight-medium);color:var(--color-text-secondary)}
 .input-group{height:var(--control-height-small);min-width:0;display:flex;align-items:center;border:1px solid var(--color-input-border);border-radius:var(--radius-default);background:var(--color-app-bg)}
 .input-group:focus-within{outline:var(--focus-width) solid var(--color-focus-ring);outline-offset:2px}
+.sidebar-header .input-group:focus-within{outline:0;background:var(--color-surface-secondary)}
 .input-group .input-group-input{flex:1;min-width:0;height:100%;padding:0 var(--space-2) 0 0;border:0;background:transparent;outline:0;color:var(--color-text);font-size:var(--font-size-body)}
 .input-group-addon{order:-1;display:inline-flex;align-items:center;justify-content:center;padding-inline:var(--space-2);color:var(--color-text-muted)}
 

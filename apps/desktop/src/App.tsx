@@ -304,11 +304,14 @@ export default function App() {
 
   return <Tabs value={mode} onValueChange={next => { if (next === 'Chat' || next === 'Notebook' || next === 'Dashboard') selectMode(next); }} className={`app-shell${notebookMode ? ' notebook-mode' : ''}${!sidebarOpen ? ' sidebar-closed' : ''}${resizingSidebar ? ' resizing-sidebar' : ''}`} style={{ '--sidebar-width': `${sidebarWidth}px` } as CSSProperties}>
     <header className="topbar">
+      {!sidebarOpen && <div className="collapsed-brand"><div className="brand-mark" aria-hidden="true"><span/><span/><span/><span/></div><span data-tauri-drag-region>DataForge</span><IconButton label="Show project sidebar" aria-pressed={false} onClick={() => setSidebarOpen(true)}><PanelLeftOpen size={16}/></IconButton></div>}
+      <div className="titlebar-drag" data-tauri-drag-region aria-hidden="true" />
+      <TabsList className="mode-switch" aria-label="Workspace mode">{(['Chat','Notebook','Dashboard'] as Mode[]).map(item => <TabsTrigger key={item} value={item}>{item}</TabsTrigger>)}</TabsList>
       <div className="titlebar-drag" data-tauri-drag-region aria-hidden="true" />
       <div className="top-actions">
         <IconButton label="New project" onClick={() => requestProject('new')}><Plus size={16}/></IconButton>
         <IconButton label="Open project" onClick={() => requestProject('open')}><FolderOpen size={16}/></IconButton>
-        <IconButton label={sidebarOpen ? 'Hide project sidebar' : 'Show project sidebar'} aria-pressed={sidebarOpen} onClick={() => setSidebarOpen(open => !open)}>{sidebarOpen ? <PanelLeftClose size={16}/> : <PanelLeftOpen size={16}/>}</IconButton>
+        {mode !== 'Notebook' && <IconButton label={!inspectorCanShow ? 'Inspector unavailable at this window width' : inspectorVisible ? 'Hide inspector' : 'Show inspector'} aria-pressed={inspectorVisible} disabled={!inspectorCanShow} onClick={() => setInspectorOpen(open => !open)}>{inspectorVisible ? <PanelRightClose size={16}/> : <PanelRightOpen size={16}/>}</IconButton>}
         <div className="window-controls" role="group" aria-label="Window controls">
           <button type="button" aria-label="Minimize window" onClick={() => windowAction(getCurrentWindow().minimize())}><Minus size={16}/></button>
           <button type="button" aria-label={maximized ? 'Restore window' : 'Maximize window'} onClick={() => windowAction(getCurrentWindow().toggleMaximize())}>{maximized ? <Copy size={14}/> : <Square size={14}/>}</button>
@@ -319,7 +322,7 @@ export default function App() {
     <div className={`body-grid ${inspectorVisible ? '' : 'inspector-hidden'}${!sidebarOpen ? ' sidebar-hidden' : ''}`}>
       {sidebarOpen && <Sidebar aria-label="Workspace navigation">
         <SidebarHeader>
-          <div className="sidebar-brand"><div className="brand-mark" aria-hidden="true"><span/><span/><span/><span/></div><span>DataForge</span></div>
+          <div className="sidebar-brand"><div className="brand-mark" aria-hidden="true"><span/><span/><span/><span/></div><span className="sidebar-brand-name" data-tauri-drag-region>DataForge</span><IconButton label="Hide project sidebar" aria-pressed={true} onClick={() => setSidebarOpen(false)}><PanelLeftClose size={16}/></IconButton></div>
           <div className="sidebar-project-name" title={project?.name ?? 'No project open'}>{project?.name ?? 'No project open'}</div>
           <InputGroup>
             <InputGroupInput aria-label="Search sources and session results" value={sidebarSearch} onChange={event => setSidebarSearch(event.target.value)} onKeyDown={event => { if (event.key === 'Escape') setSidebarSearch(''); }} placeholder="Search" />
@@ -365,7 +368,6 @@ export default function App() {
       </Sidebar>}
 
       <main className="main-workspace">
-        <div className="workspace-nav"><TabsList className="mode-switch" aria-label="Workspace mode">{(['Chat','Notebook','Dashboard'] as Mode[]).map(item => <TabsTrigger key={item} value={item}>{item}</TabsTrigger>)}</TabsList>{mode !== 'Notebook' && <IconButton label={!inspectorCanShow ? 'Inspector unavailable at this window width' : inspectorVisible ? 'Hide inspector' : 'Show inspector'} aria-pressed={inspectorVisible} disabled={!inspectorCanShow} onClick={() => setInspectorOpen(open => !open)}>{inspectorVisible ? <PanelRightClose size={16}/> : <PanelRightOpen size={16}/>}</IconButton>}</div>
         {error && <div className="error-banner" role="alert"><CircleAlert size={16}/><span>{error}</span><IconButton label="Dismiss error" onClick={() => setError(null)}><X size={16}/></IconButton></div>}
         <div className="workspace-content">
           <TabsContent value="Chat" keepMounted className="workspace-panel">{!project ? welcome : selected ? <><DatasetWorkspace dataset={selected} inspection={inspection} busy={busy} onRefresh={() => selectDataset(selected.id)} />{inspection && <AnalyticsPanel key={selected.id} dataset={selected} columns={inspection.columns} onSelectExecution={setInspectedExecution} />}</> : <ModeEmpty mode="Chat" onAddSource={registerCsv} hasSources={datasets.length > 0} />}</TabsContent>
