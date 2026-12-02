@@ -479,7 +479,7 @@ input[type="checkbox"]{accent-color:var(--color-accent)}
 .sidebar-header{height:auto;display:flex;flex-direction:column;align-items:stretch;gap:var(--space-1);padding:var(--space-2);overflow:visible;white-space:normal}
 .sidebar-brand{height:var(--space-11);display:flex;align-items:center;gap:var(--space-2);padding-inline:var(--space-2);font-size:var(--font-size-component);font-weight:var(--font-weight-semibold);color:var(--color-text)}
 .sidebar-project-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:var(--space-1) var(--space-2);font-size:var(--font-size-body);font-weight:var(--font-weight-medium);color:var(--color-text-secondary)}
-.input-group{height:var(--control-height-default);min-width:0;display:flex;align-items:center;border:1px solid var(--color-input-border);border-radius:var(--radius-default);background:var(--color-app-bg)}
+.input-group{height:var(--control-height-small);min-width:0;display:flex;align-items:center;border:1px solid var(--color-input-border);border-radius:var(--radius-default);background:var(--color-app-bg)}
 .input-group:focus-within{outline:var(--focus-width) solid var(--color-focus-ring);outline-offset:2px}
 .input-group .input-group-input{flex:1;min-width:0;height:100%;padding:0 var(--space-2) 0 0;border:0;background:transparent;outline:0;color:var(--color-text);font-size:var(--font-size-body)}
 .input-group-addon{order:-1;display:inline-flex;align-items:center;justify-content:center;padding-inline:var(--space-2);color:var(--color-text-muted)}
@@ -492,6 +492,28 @@ input[type="checkbox"]{accent-color:var(--color-accent)}
 .breadcrumb-link.ui-button:hover{background:transparent;text-decoration:underline;color:var(--color-text)}
 .breadcrumb-separator{color:var(--color-text-subtle);font-size:var(--font-size-component)}
 .breadcrumb-page{display:flex;align-items:center;min-width:0;color:var(--color-text)}
+
+/* Compact tab styling retains workspace navigation button semantics. */
+.app-shell{line-height:1.5}
+.mode-switch{height:var(--space-11);align-items:stretch;gap:0;padding:0;border:0;border-radius:0;background:transparent}
+.mode-switch button{height:100%;min-height:0;padding-inline:var(--space-3);border-bottom:var(--focus-width) solid transparent;border-radius:0;font-size:var(--font-size-body);font-weight:var(--font-weight-medium)}
+.mode-switch button[data-active]{background:transparent;border-bottom-color:var(--color-text);color:var(--color-text)}
+.workspace-panel{flex:1;min-width:0;min-height:0;display:flex;flex-direction:column;overflow:auto}
+.workspace-panel[hidden]{display:none}
+
+/* Group related Notebook actions without changing their existing handlers. */
+.button-group{display:inline-flex;align-items:stretch;flex:none;min-width:0}
+.button-group>.ui-button{border-radius:0}
+.button-group>.ui-button+.ui-button{margin-left:-1px}
+.button-group>.ui-button:first-child{border-radius:var(--radius-default) 0 0 var(--radius-default)}
+.button-group>.ui-button:last-child{border-radius:0 var(--radius-default) var(--radius-default) 0}
+.button-group>.ui-button--icon{border-color:var(--color-input-border);background:var(--color-surface-elevated)}
+.button-group>.ui-button:focus-visible{position:relative;z-index:1}
+
+/* Typeset-style prose rhythm uses the established desktop type scale. */
+.notebook-markdown{--typeset-size:var(--font-size-component);--typeset-leading:1.65;--typeset-flow:var(--space-2);font:var(--typeset-size)/var(--typeset-leading) var(--font-family-ui)}
+.notebook-markdown>:is(h1,h2,h3,h4,h5,h6,p,ul,ol,pre){margin-block:0}
+.notebook-markdown>*+*{margin-block-start:var(--typeset-flow)}
 
 /* Scroll tracks stay transparent; thin thumbs appear only while interacting. */
 *{scrollbar-width:thin;scrollbar-color:transparent transparent}

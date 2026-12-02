@@ -36,6 +36,10 @@ The Notebook Shortcuts disclosure now uses a shared Base UI Popover with a body 
 
 The Chat/Notebook/Dashboard selector remains a native button group: selecting a source replaces the central view, and the selector does not own stable tab panels. Giving it tab roles would misstate its relationship to the workspace. Native `title` remains for truncated table values, source paths/fingerprints, and the Notebook runtime status because these are simple, non-shared text disclosures. Execution details remains a native disclosure.
 
+## Amendment: workspace Tabs (2026-12-02)
+
+The Chat, Notebook, and Dashboard workspace views now each own a stable Base UI Tabs panel. Selecting a source activates the Chat panel; the Notebook panel stays mounted while inactive so editing state survives mode changes. The controlled Tabs root retains the app's existing mode and project state, while the sidebar, contextual inspector, and composer remain shell-owned. This supersedes the earlier no-tab-panel decision above. The user requested the Base UI Tabs pattern after the shell was revised; creating real panels makes its roles and keyboard behavior accurate. The existing Inter Variable and semantic typography tokens remain authoritative, and rendered Notebook prose adopts Typeset-style rhythm without styling controls as prose.
+
 ## Phase 7 outcome: tables and data display
 
 CSV preview, analytical results, and Notebook result replay now compose shared token-styled native Table, Header, Body, Footer, Row, Head, and Cell primitives. The existing scroll containers, sticky headers, bounded CSV preview, analytical pagination, and result replay behavior remain in place. TableEmpty replaces repeated empty table and history messages, and the source workspace and inspector use one ready/changed/missing Badge. No table library or dependency was added. Notebook Home and column profile remain custom grids for their current layout and actions. Sidebar dots, distinct screen empty layouts, and one-off loading messages remain contextual. No virtualization existed to migrate. No query, backend, or caller data contract changed.

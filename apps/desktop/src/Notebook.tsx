@@ -4,6 +4,7 @@ import type { KeyboardEvent, MouseEvent } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-dialog';
 import { Button, IconButton } from './components/ui/button';
+import { ButtonGroup } from './components/ui/button-group';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from './components/ui/dropdown-menu';
 import { ConfirmationDialog } from './components/ui/dialog';
 import { Input } from './components/ui/input';
@@ -682,14 +683,18 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
             </BreadcrumbPage></BreadcrumbItem>
           </BreadcrumbList></Breadcrumb>
           <div className="notebook-toolbar-actions" aria-label="Execution controls">
-            <Button variant="secondary" size="small" disabled={busy || !!analysisRunId || notebook.blocks.find(cell => cell.id === selectedId)?.kind !== 'code'} onClick={() => { const cell = notebook.blocks.find(item => item.id === selectedId); if (cell) void executeCells([cell]); }}>Run Cell</Button>
-            <Button variant="secondary" size="small" disabled={busy || !!analysisRunId || !notebook.blocks.some(cell => cell.kind === 'code')} onClick={() => void executeCells(notebook.blocks.filter(cell => cell.kind === 'code'), true)}>Run All</Button>
-            {runAllProgress && <><span className="notebook-save-status" role="status">Running {runAllProgress.current} of {runAllProgress.total}</span><Button variant="ghost" size="small" aria-label="Stop Run All" onClick={() => void stopExecution()}>Stop</Button></>}
+            <ButtonGroup aria-label="Run notebook code">
+              <Button variant="secondary" size="small" disabled={busy || !!analysisRunId || notebook.blocks.find(cell => cell.id === selectedId)?.kind !== 'code'} onClick={() => { const cell = notebook.blocks.find(item => item.id === selectedId); if (cell) void executeCells([cell]); }}>Run Cell</Button>
+              <Button variant="secondary" size="small" disabled={busy || !!analysisRunId || !notebook.blocks.some(cell => cell.kind === 'code')} onClick={() => void executeCells(notebook.blocks.filter(cell => cell.kind === 'code'), true)}>Run All</Button>
+              {runAllProgress && <Button variant="secondary" size="small" aria-label="Stop Run All" onClick={() => void stopExecution()}>Stop</Button>}
+              <Button variant="secondary" size="small" aria-label="Restart Python kernel" disabled={pythonRuntime.status !== 'idle' || busy || !!analysisRunId} onClick={() => void restartPython()}>Restart</Button>
+            </ButtonGroup>
+            {runAllProgress && <span className="notebook-save-status" role="status">Running {runAllProgress.current} of {runAllProgress.total}</span>}
             <span className="notebook-save-status" role="status" title={(pythonRuntime.environment ?? pythonPath) || undefined}>Kernel: {pythonRuntime.status}{pythonRuntime.python ? ` · ${pythonRuntime.python}` : ''}{pythonRuntime.environment && pythonPath && pythonRuntime.environment !== pythonPath ? ' · other environment active' : ''}</span>
-            <Button variant="ghost" size="small" aria-label="Restart Python kernel" disabled={pythonRuntime.status !== 'idle' || busy || !!analysisRunId} onClick={() => void restartPython()}>Restart</Button>
             <span className="notebook-save-status" role="status">{saveStatus}</span>
-            <Button variant="ghost" size="small" disabled={busy || !dirty} onClick={() => void action(saveNotebook)}>Save</Button>
-            <DropdownMenu>
+            <ButtonGroup aria-label="Edit notebook">
+              <Button variant="secondary" size="small" disabled={busy || !dirty} onClick={() => void action(saveNotebook)}>Save</Button>
+              <DropdownMenu>
               <DropdownMenuTrigger disabled={busy} render={<Button variant="secondary" size="small" />}>
                 <Plus aria-hidden="true"/> Add cell
               </DropdownMenuTrigger>
@@ -697,8 +702,8 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
                 <DropdownMenuItem disabled={busy} onClick={() => void action(() => insert('code'))}>Add Code cell</DropdownMenuItem>
                 <DropdownMenuItem disabled={busy} onClick={() => void action(() => insert('markdown'))}>Add Text cell</DropdownMenuItem>
               </DropdownMenuContent>
-            </DropdownMenu>
-            <Popover>
+              </DropdownMenu>
+              <Popover>
               <PopoverTrigger render={<Button variant="icon" aria-label="More notebook options" title="More notebook options" />}>
                 <Ellipsis aria-hidden="true"/>
               </PopoverTrigger>
@@ -713,7 +718,8 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
                   <section><h3>Python environment</h3><p>Compatible Python is selected automatically. Override it with an existing ipykernel environment.</p><Select aria-label="Python environment override" value={pythonPath} disabled={busy || !!analysisRunId} onChange={event => { setPythonPath(event.target.value); if (event.target.value) localStorage.setItem(pythonPreferenceKey, event.target.value); else localStorage.removeItem(pythonPreferenceKey); }}><option value="">No compatible Python</option>{pythonPath && !readyPythonPath && <option value={pythonPath}>Unavailable: {pythonPath}</option>}{pythonEnvironments.map(env => <option key={env.path} value={env.path}>{env.version} · {env.path}</option>)}</Select><Button variant="ghost" size="small" disabled={busy || !!analysisRunId} onClick={() => void browsePython()}>Choose executable</Button></section>
                 </div>
               </PopoverContent>
-            </Popover>
+              </Popover>
+            </ButtonGroup>
           </div>
         </div>
       </header>

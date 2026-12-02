@@ -1,5 +1,11 @@
 # DataForge progress
 
+## Notebook toolbar and typography refinement (2026-12-02, frontend verified)
+
+Grouped the Notebook Run Cell, Run All, conditional Stop, and Restart actions, and separately grouped Save, Add cell, and Notebook options with a repository-owned ButtonGroup using existing Base UI Buttons. The workspace switcher now uses controlled Base UI Tabs with stable Chat, Notebook, and Dashboard panels; Notebook remains mounted while inactive to preserve editing state, and source selection activates Chat. ADR 0010 was amended explicitly to supersede its prior no-tab-panel decision. The sidebar search Input Group uses the documented 28 px small control height. The app uses a consistent 1.5 default text line height, and rendered Notebook Markdown uses Typeset-style size, leading, and one-way flow based on DataForge type and spacing tokens. No new font or dependency was added.
+
+**Verification:** `npm.cmd run build` passed design-token checks, form-control checks, TypeScript, and Vite after the Tabs change. `node tests/markdown.cjs` and `node tests/notebook-session-results.cjs` passed. `git diff --check` passed. An earlier `npm.cmd run tauri:build` attempt passed its frontend build and reached Rust release compilation, but failed to replace `target/release/dataforge.exe` because the existing release app process (PID 18812) has the file open. The existing executable remains the 2026-12-02 08:53:32 UTC build from the previous UI revision. Native layout and interaction were not checked.
+
 ## Full-height sidebar and shared controls (2026-12-02, frontend verified)
 
 The left sidebar now spans the toolbar and workspace height. Its header stacks DataForge, the project name, and a persistent Base UI Input Group search that filters Sources and Session Results across modes; the toolbar no longer repeats project identity. Sources has an ellipsis Base UI action menu with Add CSV source and Refresh source status. The Notebook editor uses a semantic Breadcrumb composition for its Notebooks back action and editable current title. The shared Base UI DropdownMenu now applies the same body text and icon spacing to all existing action menus. Existing source registration, refresh, result actions, and sidebar resizing remain wired to their previous handlers. The design and UX specs were updated; ADR 0010's Base UI foundation remains in effect.
