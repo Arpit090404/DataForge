@@ -218,6 +218,13 @@ fn register_csv_inner(project: &Path, path: &str) -> Result<Dataset> {
     Ok(dataset)
 }
 
+fn unregister_source_inner(project: &Path, dataset_id: &str) -> Result<()> {
+    let conn = db(project)?;
+    let removed = conn.execute("DELETE FROM datasets WHERE id=?1", [dataset_id]).map_err(|_| storage_error())?;
+    if removed == 0 { return Err(error("source_missing", "This source is no longer registered in the project.")); }
+    Ok(())
+}
+
 struct ProfileWork { name: String, nulls: u64, distinct: HashSet<String>, distinct_capped: bool,
     all_int: bool, all_number: bool, all_bool: bool, numeric_count: u64, sum: f64, min: f64, max: f64, numbers: Vec<f64> }
 impl ProfileWork {
@@ -348,6 +355,12 @@ async fn register_csv(path: String, state: State<'_, ActiveProject>) -> Result<D
 async fn list_datasets(state: State<'_, ActiveProject>) -> Result<Vec<Dataset>> {
     let project = active(&state)?;
     tauri::async_runtime::spawn_blocking(move || list_datasets_inner(&db(&project)?)).await.map_err(|_| storage_error())?
+}
+#[tauri::command]
+async fn unregister_source_v1(dataset_id: String, state: State<'_, ActiveProject>, control: State<'_, analytics::AnalyticsControl>, kernels: State<'_, python_kernel::PythonKernels>) -> Result<()> {
+    if control.is_running() || kernels.is_running() { return Err(error("source_busy", "Wait for the active operation to finish before removing a source.")); }
+    let project = active(&state)?;
+    tauri::async_runtime::spawn_blocking(move || unregister_source_inner(&project, &dataset_id)).await.map_err(|_| storage_error())?
 }
 #[tauri::command]
 async fn inspect_csv(dataset_id: String, limit: usize, state: State<'_, ActiveProject>) -> Result<Inspection> {
@@ -659,7 +672,7 @@ pub fn run() {
         .manage(ActiveProject(Mutex::new(None)))
         .manage(analytics::AnalyticsControl::default())
         .manage(python_kernel::PythonKernels::default())
-        .invoke_handler(tauri::generate_handler![create_project, open_project, register_csv, list_datasets, inspect_csv,
+        .invoke_handler(tauri::generate_handler![create_project, open_project, register_csv, list_datasets, unregister_source_v1, inspect_csv,
             run_analytics, run_notebook_sql, list_named_results, explore_named_results, release_named_result, python_environments, inspect_python_environment, notebook_python_status, run_notebook_python,
             interrupt_notebook_python, restart_notebook_python, close_notebook_python,
             list_executions, cancel_execution, active_execution, export_result,
@@ -843,6 +856,24 @@ mod tests {
         assert_eq!(list_datasets_inner(&conn).unwrap()[0].status, "missing");
         drop(conn);
         fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn unregister_source_keeps_original_file_and_execution_history() {
+        let root = fixture(); let project = create_project_inner("Study", root.to_str().unwrap()).unwrap();
+        let source = root.join("sample.csv"); fs::write(&source, "value\n1\n").unwrap();
+        let path = Path::new(&project.project.path);
+        let dataset = register_csv_inner(path, source.to_str().unwrap()).unwrap();
+        let conn = db(path).unwrap();
+        conn.execute("INSERT INTO executions (id,project_id,dataset_id,source_fingerprint,operation_type,parameters,started_at,status,schema_version)
+            VALUES ('run-1',?1,?2,?3,'rows','{}',?4,'succeeded',1)", params![project.project.id, dataset.id, dataset.fingerprint, now()]).unwrap();
+        drop(conn);
+        unregister_source_inner(path, &dataset.id).unwrap();
+        assert!(list_datasets_inner(&db(path).unwrap()).unwrap().is_empty());
+        assert_eq!(fs::read_to_string(&source).unwrap(), "value\n1\n");
+        let conn = db(path).unwrap();
+        assert_eq!(conn.query_row("SELECT COUNT(*) FROM executions WHERE id='run-1'", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+        assert_eq!(unregister_source_inner(path, &dataset.id).unwrap_err().code, "source_missing");
+        drop(conn); fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn malformed_and_bounded_preview() {

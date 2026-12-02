@@ -8,6 +8,7 @@ import { Button, IconButton } from './components/ui/button';
 import { Input } from './components/ui/input';
 import { InputGroup, InputGroupAddon, InputGroupInput } from './components/ui/input-group';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from './components/ui/dropdown-menu';
+import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from './components/ui/context-menu';
 import { ConfirmationDialog, Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from './components/ui/dialog';
 import { Select } from './components/ui/select';
 import { Sidebar, SidebarContent, SidebarGroup, SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarMenuSub, SidebarMenuSubItem } from './components/ui/sidebar';
@@ -18,7 +19,7 @@ import {
   Activity, Archive, ArrowRight, Download,
   ChevronDown, CircleAlert, Database, Ellipsis, FilePlus2, FileSpreadsheet, FolderOpen,
   LayoutDashboard, MessageSquare, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen,
-  Plus, RefreshCw, Search, Table2, X, Minus, Square, Copy,
+  Plus, RefreshCw, Search, Table2, X, Minus, Square, Copy, Trash2,
 } from 'lucide-react';
 
 type Mode = 'Chat' | 'Notebook' | 'Dashboard';
@@ -194,6 +195,7 @@ export default function App() {
   }
   const [showCreate, setShowCreate] = useState(false);
   const [pendingProject, setPendingProject] = useState<'new' | 'open' | null>(null);
+  const [pendingSource, setPendingSource] = useState<Dataset | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const requestSerial = useRef(0);
@@ -270,6 +272,19 @@ export default function App() {
       setDatasets(next);
       await selectDataset(dataset.id);
     } catch (e) { setError(errorMessage(e)); }
+    finally { setBusy(null); }
+  }
+
+  async function removeSource() {
+    if (!pendingSource || !project) return;
+    const id = pendingSource.id;
+    setBusy('Removing source'); setError(null);
+    try {
+      await invoke('unregister_source_v1', { datasetId: id });
+      setDatasets(current => current.filter(item => item.id !== id));
+      if (selectedId === id) { requestSerial.current += 1; setSelectedId(null); setInspection(null); setInspectedExecution(null); }
+      setPendingSource(null);
+    } catch (e) { setError(errorMessage(e)); setPendingSource(null); }
     finally { setBusy(null); }
   }
 
@@ -353,8 +368,11 @@ export default function App() {
                   <IconButton label={sourcesOpen ? 'Collapse sources' : 'Expand sources'} aria-expanded={sourcesOpen} aria-controls="sidebar-sources" onClick={() => setSourcesOpen(value => !value)}><ChevronDown size={16} className={sourcesOpen ? 'sidebar-chevron open' : 'sidebar-chevron'}/></IconButton>
                 </div>
                 <SidebarMenuSub id="sidebar-sources" hidden={!sourcesOpen}>
-                  {project ? datasets.length ? visibleDatasets.map(item => <SidebarMenuSubItem key={item.id}><button className={`source-item ${selectedId === item.id ? 'selected' : ''}`} onClick={() => selectDataset(item.id)}>
-                    <FileSpreadsheet size={16}/><span className="source-copy"><span className="source-name" title={item.name}>{item.name}</span><span className="source-meta">CSV · {byteSize(item.size_bytes)}</span></span><span className={`status-dot ${item.status}`} aria-hidden="true"/>{item.status !== 'ready' && <span className="source-status">{item.status}</span>}</button></SidebarMenuSubItem>)
+                  {project ? datasets.length ? visibleDatasets.map(item => <SidebarMenuSubItem key={item.id}><ContextMenu><ContextMenuTrigger className="source-context-trigger"><button className={`source-item ${selectedId === item.id ? 'selected' : ''}`} onClick={() => selectDataset(item.id)}>
+                    <FileSpreadsheet size={16}/><span className="source-copy"><span className="source-name" title={item.name}>{item.name}</span><span className="source-meta">CSV · {byteSize(item.size_bytes)}</span></span><span className={`status-dot ${item.status}`} aria-hidden="true"/>{item.status !== 'ready' && <span className="source-status">{item.status}</span>}</button></ContextMenuTrigger><ContextMenuContent>
+                      <ContextMenuItem onClick={() => selectDataset(item.id)}><FileSpreadsheet aria-hidden="true"/> Inspect source</ContextMenuItem>
+                      <ContextMenuItem destructive disabled={!!busy} onClick={() => setPendingSource(item)}><Trash2 aria-hidden="true"/> Remove from project</ContextMenuItem>
+                    </ContextMenuContent></ContextMenu></SidebarMenuSubItem>)
                     : <SidebarMenuSubItem className="sidebar-menu-empty">No sources registered</SidebarMenuSubItem>
                     : <SidebarMenuSubItem className="sidebar-menu-empty">No project open</SidebarMenuSubItem>}
                   {project && datasets.length > 0 && visibleDatasets.length === 0 && <SidebarMenuSubItem className="sidebar-menu-empty">No matching sources</SidebarMenuSubItem>}
@@ -381,6 +399,7 @@ export default function App() {
     </div>
     {showCreate && <ProjectDialog onClose={() => setShowCreate(false)} onCreate={createProject} busy={!!busy}/>}
     <ConfirmationDialog open={pendingProject !== null} title="Discard unsaved notebook edits?" description={`Your unsaved notebook edits will be lost if you ${pendingProject === 'new' ? 'create' : 'open'} another project.`} confirmLabel="Discard edits" destructive onCancel={() => setPendingProject(null)} onConfirm={confirmProject}/>
+    <ConfirmationDialog open={pendingSource !== null} title="Remove source from project?" description={`${pendingSource?.name ?? 'This source'} will be removed from this project's source list. The original CSV file and saved execution history will remain. Re-adding it later creates a new registration.`} confirmLabel="Remove source" destructive busy={!!busy} onCancel={() => setPendingSource(null)} onConfirm={() => void removeSource()}/>
     <ConfirmationDialog open={pendingClose} title="Discard unsaved notebook edits?" description="Your unsaved notebook edits will be lost if you close DataForge." confirmLabel="Discard edits and close" destructive onCancel={() => setPendingClose(false)} onConfirm={() => { allowClose.current = true; void getCurrentWindow().close().catch(e => { allowClose.current = false; setError(errorMessage(e)); setPendingClose(false); }); }}/>
   </Tabs>;
 }

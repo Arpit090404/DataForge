@@ -5,6 +5,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-dialog';
 import { Button, IconButton } from './components/ui/button';
 import { ButtonGroup } from './components/ui/button-group';
+import { ToggleGroup, ToggleGroupItem } from './components/ui/toggle-group';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from './components/ui/dropdown-menu';
 import { ConfirmationDialog } from './components/ui/dialog';
 import { Input } from './components/ui/input';
@@ -15,7 +16,7 @@ import { Textarea } from './components/ui/textarea';
 import { Tooltip, TooltipContent, TooltipTrigger } from './components/ui/tooltip';
 import { Markdown } from './Markdown';
 import { decideDeletePress, decideNotebookKey, editCodeIndent } from './notebookKeys';
-import { runCodeSequence } from './notebookRun';
+import { runCodeSequence, selectedCodeRange } from './notebookRun';
 import type { CodeRunStatus } from './notebookRun';
 import { filterNotebooks, sortNotebooks } from './notebookHome';
 import { describeNotebookExecution, notebookExecutionLabel, registeredSourceName } from './notebookProvenance';
@@ -24,7 +25,7 @@ import { buildNotebookRequest, configurationFromExecution, defaultConfiguration 
 import type { Column, Configuration } from './notebookAnalysis';
 import { nextResultPage, previousResultPage, resultRowRange, savedResultPage } from './notebookResultPage';
 import type { ResultPage } from './notebookResultPage';
-import { BookOpen, Check, CircleX, Clock3, Ellipsis, LoaderCircle, Play, Plus, Search, Square } from 'lucide-react';
+import { BookOpen, Check, ChevronDown, CircleCheck, CircleX, Clock3, Cpu, Ellipsis, ListVideo, LoaderCircle, Play, Plus, RotateCcw, Search, Square } from 'lucide-react';
 
 type Execution = { id: string; dataset_id: string; operation_type: string; parameters: string; started_at: string; completed_at: string | null; status: string; result_row_count: number | null; error_summary: string | null; duckdb_version: string | null; source_fingerprint: string };
 type Result = { execution: Execution; columns: { name: string; data_type: string }[]; rows: (string | null)[][]; total_rows: number | null; has_more: boolean; restored?: boolean };
@@ -683,14 +684,18 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
             </BreadcrumbPage></BreadcrumbItem>
           </BreadcrumbList></Breadcrumb>
           <div className="notebook-toolbar-actions" aria-label="Execution controls">
-            <ButtonGroup aria-label="Run notebook code">
-              <Button variant="secondary" size="small" disabled={busy || !!analysisRunId || notebook.blocks.find(cell => cell.id === selectedId)?.kind !== 'code'} onClick={() => { const cell = notebook.blocks.find(item => item.id === selectedId); if (cell) void executeCells([cell]); }}>Run Cell</Button>
-              <Button variant="secondary" size="small" disabled={busy || !!analysisRunId || !notebook.blocks.some(cell => cell.kind === 'code')} onClick={() => void executeCells(notebook.blocks.filter(cell => cell.kind === 'code'), true)}>Run All</Button>
-              {runAllProgress && <Button variant="secondary" size="small" aria-label="Stop Run All" onClick={() => void stopExecution()}>Stop</Button>}
-              <Button variant="secondary" size="small" aria-label="Restart Python kernel" disabled={pythonRuntime.status !== 'idle' || busy || !!analysisRunId} onClick={() => void restartPython()}>Restart</Button>
-            </ButtonGroup>
+            <div className="notebook-run-controls">
+              <ToggleGroup value={[]} aria-label="Run notebook code">
+                <ToggleGroupItem value="cell" aria-label="Run selected cell" title="Run selected cell" disabled={busy || !!analysisRunId || notebook.blocks.find(cell => cell.id === selectedId)?.kind !== 'code'} onClick={() => { const cell = notebook.blocks.find(item => item.id === selectedId); if (cell) void executeCells([cell]); }}><Play aria-hidden="true"/></ToggleGroupItem>
+                <ToggleGroupItem value="all" aria-label="Run all code cells" title="Run all code cells" disabled={busy || !!analysisRunId || !notebook.blocks.some(cell => cell.kind === 'code')} onClick={() => void executeCells(notebook.blocks.filter(cell => cell.kind === 'code'), true)}><ListVideo aria-hidden="true"/></ToggleGroupItem>
+              </ToggleGroup>
+              <DropdownMenu><DropdownMenuTrigger render={<Button variant="secondary" size="small" className="notebook-run-more" aria-label="More run options" disabled={busy || !!analysisRunId || notebook.blocks.find(cell => cell.id === selectedId)?.kind !== 'code'} />}><ChevronDown aria-hidden="true"/></DropdownMenuTrigger><DropdownMenuContent align="start">
+                <DropdownMenuItem onClick={() => void executeCells(selectedCodeRange(notebook.blocks, selectedId, 'below'), true)}>Run selected and below</DropdownMenuItem>
+                <DropdownMenuItem onClick={() => void executeCells(selectedCodeRange(notebook.blocks, selectedId, 'above'), true)}>Run selected and above</DropdownMenuItem>
+              </DropdownMenuContent></DropdownMenu>
+            </div>
+            {runAllProgress && <Button variant="secondary" size="small" aria-label="Stop running cells" onClick={() => void stopExecution()}><Square aria-hidden="true"/> Stop</Button>}
             {runAllProgress && <span className="notebook-save-status" role="status">Running {runAllProgress.current} of {runAllProgress.total}</span>}
-            <span className="notebook-save-status" role="status" title={(pythonRuntime.environment ?? pythonPath) || undefined}>Kernel: {pythonRuntime.status}{pythonRuntime.python ? ` · ${pythonRuntime.python}` : ''}{pythonRuntime.environment && pythonPath && pythonRuntime.environment !== pythonPath ? ' · other environment active' : ''}</span>
             <span className="notebook-save-status" role="status">{saveStatus}</span>
             <ButtonGroup aria-label="Edit notebook">
               <Button variant="secondary" size="small" disabled={busy || !dirty} onClick={() => void action(saveNotebook)}>Save</Button>
@@ -720,6 +725,10 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
               </PopoverContent>
               </Popover>
             </ButtonGroup>
+            <div className="notebook-kernel-actions">
+              <span className="notebook-save-status notebook-kernel-status" role="status" data-status={pythonRuntime.status} title={(pythonRuntime.environment ?? pythonPath) || undefined}><Cpu aria-hidden="true"/>{pythonRuntime.python ? `Python ${pythonRuntime.python}` : 'Python kernel'}{pythonRuntime.status === 'idle' ? <CircleCheck aria-hidden="true"/> : pythonRuntime.status === 'running' ? <LoaderCircle aria-hidden="true" className="kernel-running"/> : pythonRuntime.status === 'unavailable' ? <CircleX aria-hidden="true"/> : <Square aria-hidden="true"/>}<span>{pythonRuntime.status}{pythonRuntime.environment && pythonPath && pythonRuntime.environment !== pythonPath ? ' · other environment active' : ''}</span></span>
+              <IconButton label="Restart Python kernel" disabled={pythonRuntime.status !== 'idle' || busy || !!analysisRunId} onClick={() => void restartPython()}><RotateCcw aria-hidden="true"/></IconButton>
+            </div>
           </div>
         </div>
       </header>

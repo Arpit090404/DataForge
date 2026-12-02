@@ -7,8 +7,13 @@ const source = fs.readFileSync(path.resolve(__dirname, '../src/notebookRun.ts'),
 const { code } = esbuild.transformSync(source, { loader: 'ts', format: 'cjs' });
 const mod = { exports: {} };
 new Function('module', 'exports', code)(mod, mod.exports);
-const { runCodeSequence } = mod.exports;
+const { runCodeSequence, selectedCodeRange } = mod.exports;
 const cells = [{ id: 'sql' }, { id: 'python' }, { id: 'last' }];
+
+const mixed = [{ id: 'a', kind: 'code' }, { id: 'text', kind: 'markdown' }, { id: 'b', kind: 'code' }, { id: 'result', kind: 'result' }, { id: 'c', kind: 'code' }];
+assert.deepEqual(selectedCodeRange(mixed, 'b', 'above').map(cell => cell.id), ['a', 'b']);
+assert.deepEqual(selectedCodeRange(mixed, 'b', 'below').map(cell => cell.id), ['b', 'c']);
+assert.deepEqual(selectedCodeRange(mixed, 'text', 'below'), []);
 
 async function run() {
   const order = [], states = {};

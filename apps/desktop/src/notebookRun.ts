@@ -1,5 +1,11 @@
 export type CodeRunStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
 
+export function selectedCodeRange<T extends { id: string; kind: string }>(blocks: T[], selectedId: string | null, direction: 'above' | 'below'): T[] {
+  const selected = blocks.findIndex(block => block.id === selectedId && block.kind === 'code');
+  if (selected < 0) return [];
+  return blocks.filter((block, index) => block.kind === 'code' && (direction === 'above' ? index <= selected : index >= selected));
+}
+
 export async function runCodeSequence<T extends { id: string }>(
   cells: T[], execute: (cell: T) => Promise<'completed' | 'failed' | 'cancelled'>,
   stopped: () => boolean, update: (id: string, status: CodeRunStatus | null) => void,

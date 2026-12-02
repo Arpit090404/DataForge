@@ -524,6 +524,25 @@ input[type="checkbox"]{accent-color:var(--color-accent)}
 .button-group>.ui-button--icon{border-color:var(--color-input-border);background:var(--color-surface-elevated)}
 .button-group>.ui-button:focus-visible{position:relative;z-index:1}
 
+/* Shell surfaces and Notebook execution controls. */
+.left-sidebar,.main-workspace,.collapsed-brand,.notebook-editor-toolbar{background:var(--color-app-bg)}
+.source-context-trigger{display:block;width:100%}
+.notebook-run-controls{display:inline-flex;align-items:stretch;flex:none}
+.ui-toggle-group{display:inline-flex;align-items:stretch;gap:0}
+.ui-toggle-group-item{display:grid;place-items:center;width:var(--control-height-small);height:var(--control-height-small);padding:0;border:1px solid var(--color-input-border);border-radius:0;background:var(--color-surface-elevated);color:var(--color-text-secondary);cursor:pointer}
+.ui-toggle-group-item:hover:not(:disabled){background:var(--color-hover);color:var(--color-text)}
+.ui-toggle-group-item:focus-visible{position:relative;z-index:1;outline:var(--focus-width) solid var(--color-focus-ring);outline-offset:2px}
+.ui-toggle-group-item:disabled{cursor:not-allowed;opacity:.5}
+.ui-toggle-group-item svg{width:var(--icon-size-default);height:var(--icon-size-default);stroke-width:var(--icon-stroke)}
+.ui-toggle-group-item:first-child{border-radius:var(--radius-default) 0 0 var(--radius-default)}
+.ui-toggle-group-item+.ui-toggle-group-item{margin-left:-1px}
+.notebook-run-more.ui-button{width:var(--control-height-small);padding:0;margin-left:-1px;border-radius:0 var(--radius-default) var(--radius-default) 0}
+.notebook-kernel-actions{display:flex;align-items:center;gap:var(--space-1);margin-left:auto}
+.notebook-kernel-status{display:inline-flex;align-items:center;gap:var(--space-1)}
+.notebook-kernel-status svg{width:var(--icon-size-small);height:var(--icon-size-small);stroke-width:var(--icon-stroke)}
+.notebook-kernel-status[data-status="idle"] svg:nth-of-type(2){color:var(--color-success)}
+.notebook-kernel-status[data-status="unavailable"] svg:nth-of-type(2){color:var(--color-error)}
+
 /* Typeset-style prose rhythm uses the established desktop type scale. */
 .notebook-markdown{--typeset-size:var(--font-size-component);--typeset-leading:1.65;--typeset-flow:var(--space-2);font:var(--typeset-size)/var(--typeset-leading) var(--font-family-ui)}
 .notebook-markdown>:is(h1,h2,h3,h4,h5,h6,p,ul,ol,pre){margin-block:0}

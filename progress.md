@@ -1,5 +1,13 @@
 # DataForge progress
 
+## Source context menu and Notebook run toolbar (2026-12-02, release build verified)
+
+Registered source rows now open a Base UI context menu on right-click with the same popup and item styles as shared dropdown menus. Remove from project requires confirmation and unregisters only the selected source; the original CSV, saved executions, named results, and derived representations remain. Re-registering the same file creates a new source ID. The host rejects removal while analytics or Python work is running, and the workspace clears a removed selection. The sidebar, workspace, and title bar now share the darker application background token.
+
+The Notebook toolbar uses connected Base UI Toggle Group styling for glyph-only Run Cell and Run All actions, with an attached dropdown for running the selected Code cell and all Code cells above or below it. Stop remains beside Run. The kernel version, status glyph and text, and Restart glyph are aligned to the toolbar's right edge. Run actions keep momentary behavior. Design, UX, and data-registration specs were updated.
+
+**Verification:** `npm.cmd run build` passed design-token, form-control, close-permission, TypeScript, and Vite checks. `node tests/notebook-run.cjs` passed, including selected-and-above/below ranges. `cargo test unregister_source_keeps_original_file_and_execution_history --lib` passed (1 test) and verified the CSV and execution record remain after unregistering. `npm.cmd run tauri:build` passed and refreshed `apps/desktop/src-tauri/target/release/dataforge.exe` (40,905,216 bytes, modified 2026-12-02 14:16:02 UTC). Rust emitted the existing unused `run_notebook_sql_inner` warning; `git diff --check` passed with line-ending warnings. Native context-menu and toolbar interactions were not visually tested.
+
 ## Window close control fix (2026-12-02, release build verified)
 
 The close button's Tauri `close()` request reaches the app's unsaved-edit listener. The installed Tauri window API then calls `destroy()` when the listener permits closing. The main-window capability allowed `close` but omitted `destroy`, so the request could not finish. Added `core:window:allow-destroy` to that main-window capability and a regression check for the installed API's close permission chain. The existing unsaved Notebook edit confirmation remains in place.
