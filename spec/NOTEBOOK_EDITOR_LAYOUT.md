@@ -10,7 +10,7 @@ The header and cell-boundary changes are presentational; idle saving after 1200 
 
 ## 2. Header and toolbar blueprint
 
-The sticky Notebook toolbar groups the Notebooks breadcrumb and editable title on the left, with live save status, Save, Add cell, and More notebook options on the right. Add cell appends Code or Text. Save uses the existing save handler and is disabled while busy or clean. More notebook options opens the shortcut reference and execution availability note.
+The sticky Notebook toolbar groups the Notebooks breadcrumb and editable title on the left, with execution controls, a compact Audit count action, live save status, Save, Add cell, and More notebook options on the right. Audit opens a shared Dialog for the objective, marked targets, and manually added context with reasons; Save draft persists editable scope, and Confirm scope pins it without starting a review. Add cell appends Code or Text. Save uses the existing save handler and is disabled while busy or clean. More notebook options opens the shortcut reference and execution availability note.
 
 The centered toolbar aligns with the cell track. Small controls sit in a 45 px row when space permits. The action group wraps below the breadcrumb when the available center width requires it. The labeled title Input uses component type and is capped at 240 px. Existing keyboard shortcuts, idle save, and save-before-Back remain available.
 
