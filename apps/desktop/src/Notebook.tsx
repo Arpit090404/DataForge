@@ -616,7 +616,7 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
     setAuditContext(current => current.filter(item => item.cell_id !== id));
     setAuditNotice('');
   }
-  async function saveAudit(confirmScope: boolean) {
+  async function saveAudit(confirmScope: boolean, excluded: string[] = []) {
     if (!notebook || auditBusy) return;
     const targets = orderedAuditTargets(notebook.blocks, auditMarkedIds);
     if (!auditObjective.trim() || !targets.length || targets.length + auditContext.length > 40 || auditContext.some(item => !item.reason.trim())) {
@@ -629,12 +629,12 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
       if (auditDraft) {
         run = await invoke<AuditRun>('update_audit_draft_v1', { id: auditDraft.id, input: { objective: auditObjective, targets, context: auditContext } });
       } else {
-        const investigation = await invoke<{ id: string }>('create_investigation_v1', { title: notebook.title, objective: auditObjective });
-        run = await invoke<AuditRun>('create_audit_v1', { input: { investigation_id: investigation.id, objective: auditObjective, targets, context: auditContext, evidence_ids: [] } });
+
+        run = await invoke<AuditRun>('create_audit_v1', { input: { investigation_id: '', objective: auditObjective, targets, context: auditContext, evidence_ids: [] }, investigationTitle: title });
       }
       setAuditDraft(run);
       if (confirmScope) {
-        await invoke<AuditRun>('confirm_audit_scope_v1', { id: run.id });
+        await invoke<AuditRun>('confirm_audit_scope_v1', { id: run.id, excluded });
         setAuditDraft(null); setAuditMarkedIds([]); setAuditContext([]); setAuditObjective('');
         setAuditNotice('Audit scope confirmed. No review has started.');
       } else setAuditNotice('Audit draft saved.');
@@ -824,7 +824,7 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
       <NotebookAnalysisForm sources={sources} sourceId={analysisSourceId} onSourceChange={id => { setAnalysisSourceId(id); setConfiguration(defaultConfiguration()); setTargetResultId(null); setAnalysisError(''); }} columns={columns} schemaLoading={schemaLoading} schemaError={schemaError} config={configuration} onConfigChange={setConfiguration} targetResultId={targetResultId} onNewResult={() => { setTargetResultId(null); setAnalysisNotice("The next run will add a new result cell."); }} running={!!analysisRunId} canCancel={analysisCanCancel} notice={analysisNotice} error={analysisError} onRun={() => void runAnalysis()} onCancel={() => void cancelAnalysis()}/>
       {!!executions.length && <div className="notebook-add"><label htmlFor="execution-select">Saved execution</label><Select id="execution-select" value={executionId} onChange={e => setExecutionId(e.target.value)}><option value="">Choose an execution</option>{executions.map(item => <option key={item.id} value={item.id}>{notebookExecutionLabel(item, sources)}</option>)}</Select><Button disabled={busy || !succeeded} onClick={() => void action(async () => { const block = await invoke<Block>('add_block', { notebookId: notebook.id, kind: 'result', content: '', executionId }); await reload(); setSelectedId(block.id); focusCell(block.id); })}>Add result</Button>{succeeded && <details className="notebook-execution-choice-details"><summary>Selected execution details</summary><small>Execution ID: {succeeded.id}<br/>Dataset ID: {succeeded.dataset_id}<br/>Source fingerprint: {succeeded.source_fingerprint}<br/>Recorded status: {succeeded.status}</small><div>Original parameters</div><pre>{succeeded.parameters}</pre></details>}</div>}
     </>}
-    <NotebookAuditDialog open={auditDialogOpen} blocks={notebook?.blocks ?? []} markedIds={auditMarkedIds} objective={auditObjective} context={auditContext} busy={auditBusy} error={auditError} onObjectiveChange={setAuditObjective} onContextChange={setAuditContext} onUnmark={toggleAuditCell} onClose={() => setAuditDialogOpen(false)} onSave={() => void saveAudit(false)} onConfirm={() => void saveAudit(true)}/>
+    <NotebookAuditDialog notebookId={notebook?.id} open={auditDialogOpen} blocks={notebook?.blocks ?? []} markedIds={auditMarkedIds} objective={auditObjective} context={auditContext} busy={auditBusy} error={auditError} onObjectiveChange={setAuditObjective} onContextChange={setAuditContext} onUnmark={toggleAuditCell} onClose={() => setAuditDialogOpen(false)} onSave={() => void saveAudit(false)} onConfirm={excluded => void saveAudit(true, excluded)}/>
     <ConfirmationDialog open={pendingOutputAction !== null} title={pendingOutputAction === 'cleanup' ? 'Permanently clean up saved outputs?' : 'Clear all Code outputs?'} description={pendingOutputAction === 'cleanup' ? `Permanently remove ${outputUsage?.reclaimable_blobs ?? 0} unused blobs (${((outputUsage?.reclaimable_bytes ?? 0) / 1024).toFixed(1)} KiB) from this project? Execution records remain.` : 'Hide all saved Code outputs in this notebook? Execution records remain. Unused storage can be reclaimed separately.'} confirmLabel={pendingOutputAction === 'cleanup' ? 'Clean up' : 'Clear outputs'} destructive onCancel={() => setPendingOutputAction(null)} onConfirm={() => { const selected=pendingOutputAction; setPendingOutputAction(null); if (selected) void action(() => selected === 'cleanup' ? cleanupOutputs() : clearOutputs()); }}/>
     <ConfirmationDialog open={pendingDelete !== null} title={pendingDelete?.kind === 'notebook' ? 'Delete notebook?' : 'Delete cell?'} description={pendingDelete?.kind === 'notebook' ? `Delete “${pendingDelete.title}” and all its cells? This cannot be undone.` : 'Delete this cell? This cannot be undone.'} confirmLabel="Delete" destructive onCancel={() => setPendingDelete(null)} onConfirm={confirmDelete}/>
   </div>;

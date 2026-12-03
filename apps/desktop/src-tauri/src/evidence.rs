@@ -40,6 +40,10 @@ pub(super) struct Evidence {
     notebooks: Vec<NotebookAttachment>,
 }
 
+impl Evidence {
+    pub(super) fn belongs_to(&self, investigation: &str) -> bool { self.investigation_id == investigation }
+}
+
 #[derive(Debug, Serialize)]
 pub(super) struct Citation { evidence_id: String, role: String, source_status: String, output_status: String }
 
@@ -501,7 +505,7 @@ mod tests {
             DROP TABLE evidence_notebooks; DROP TABLE investigation_evidence; PRAGMA user_version=9;").unwrap();
         drop(conn);
         crate::open_project_inner(project.to_str().unwrap()).unwrap();
-        assert_eq!(db(&project).unwrap().pragma_query_value::<i64,_>(None,"user_version",|r|r.get(0)).unwrap(),11);
+        assert_eq!(db(&project).unwrap().pragma_query_value::<i64,_>(None,"user_version",|r|r.get(0)).unwrap(), 12);
         assert!(list(&project,&investigation).unwrap().is_empty());
         fs::remove_dir_all(root).unwrap();
     }
