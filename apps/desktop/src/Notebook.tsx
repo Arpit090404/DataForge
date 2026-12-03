@@ -25,7 +25,7 @@ import { buildNotebookRequest, configurationFromExecution, defaultConfiguration 
 import type { Column, Configuration } from './notebookAnalysis';
 import { nextResultPage, previousResultPage, resultRowRange, savedResultPage } from './notebookResultPage';
 import type { ResultPage } from './notebookResultPage';
-import { BookOpen, Check, ChevronDown, CircleCheck, CircleX, Clock3, Cpu, Ellipsis, ListVideo, LoaderCircle, Play, Plus, RotateCcw, Search, Square } from 'lucide-react';
+import { BookOpen, Check, ChevronDown, CircleCheck, CircleX, Clock3, Code2, Cpu, Ellipsis, ListVideo, LoaderCircle, Play, Plus, RotateCcw, Search, Square, Type } from 'lucide-react';
 
 type Execution = { id: string; dataset_id: string; operation_type: string; parameters: string; started_at: string; completed_at: string | null; status: string; result_row_count: number | null; error_summary: string | null; duckdb_version: string | null; source_fingerprint: string };
 type Result = { execution: Execution; columns: { name: string; data_type: string }[]; rows: (string | null)[][]; total_rows: number | null; has_more: boolean; restored?: boolean };
@@ -90,7 +90,7 @@ export function PythonOutputView({ output }: { output: PythonOutput }) {
 }
 
 function InsertionSlot({ disabled, insert, location }: { disabled: boolean; insert: (kind: 'code' | 'markdown') => void; location: string }) {
-  return <div className="notebook-insertion"><div className="notebook-insertion-actions"><Button variant="secondary" size="small" type="button" aria-label={`Insert Code ${location}`} disabled={disabled} onClick={() => insert('code')}>+ Code</Button><Button variant="secondary" size="small" type="button" aria-label={`Insert Text ${location}`} disabled={disabled} onClick={() => insert('markdown')}>+ Text</Button></div></div>;
+  return <div className="notebook-insertion"><div className="notebook-insertion-actions"><Button variant="secondary" size="small" className="notebook-insert-button" type="button" aria-label={`Insert Code ${location}`} title={`Insert Code ${location}`} disabled={disabled} onClick={() => insert('code')}><Code2 aria-hidden="true"/></Button><Button variant="secondary" size="small" className="notebook-insert-button" type="button" aria-label={`Insert Text ${location}`} title={`Insert Text ${location}`} disabled={disabled} onClick={() => insert('markdown')}><Type aria-hidden="true"/></Button></div></div>;
 }
 
 export function CodeGutter({ number, state, disabled, onRun, onStop }: { number: number; state?: CodeRunStatus; disabled: boolean; onRun: () => void; onStop: () => void }) {

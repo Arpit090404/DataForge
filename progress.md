@@ -1,5 +1,17 @@
 # DataForge progress
 
+## Catppuccin Mocha theme (2026-12-03, release build verified)
+
+Replaced the four-swatch black/red theme with official Catppuccin Mocha values in the shared semantic tokens. The shell and native startup use Mocha Base; panels, controls, selection, text, focus, links, and status use matching Mocha roles. Important primary buttons remain white as previously requested. The compact Notebook insertion buttons and smaller welcome actions from the preceding change remain. Design and UX specs now describe the Mocha mapping.
+
+**Verification:** `npm.cmd run build` passed design-token contrast, form-control, window-close, TypeScript, and Vite checks after rerunning outside the restricted sandbox, which denied Vite access to its config. `npm.cmd run tauri:build` passed the same checks and Rust release compilation; the refreshed `apps/desktop/src-tauri/target/release/dataforge.exe` is 40,905,216 bytes, modified 2026-12-03 07:21:29 UTC. Rust emitted the existing unused `run_notebook_sql_inner` warning. `git diff --check` passed with a line-ending warning. Native visual layout was not interactively inspected.
+
+## Four-swatch palette and compact actions (2026-12-03, release build verified)
+
+The supplied palette now drives the shared tokens: black for the shell and code canvas, deep maroon for panels and secondary controls, dark red for hover/selection and thin borders, and bright red for sparse accent/error/focus use. The native window startup background is black too. Primary actions remain white with black labels. Regular shared Button labels use the 11 px secondary type role. Notebook boundary insertion now uses 28 px square Code and Text glyph buttons with accessible names and titles. The welcome Create/Open project and first-source actions use the 28 px small Button size, matching New Notebook. Design and UX specs record the palette and sizes.
+
+**Verification:** `npm.cmd run build` passed design-token checks (including text-role contrast against hover), form-control checks, close-permission checks, TypeScript, and Vite. `npm.cmd run tauri:build` passed the same frontend checks and Rust release compilation, refreshing `apps/desktop/src-tauri/target/release/dataforge.exe` (40,905,216 bytes, modified 2026-12-03 06:51:33 UTC). Rust emitted the existing unused `run_notebook_sql_inner` warning. `git diff --check` passed. Native visual layout and contrast were not interactively inspected.
+
 ## Source context menu and Notebook run toolbar (2026-12-02, release build verified)
 
 Registered source rows now open a Base UI context menu on right-click with the same popup and item styles as shared dropdown menus. Remove from project requires confirmation and unregisters only the selected source; the original CSV, saved executions, named results, and derived representations remain. Re-registering the same file creates a new source ID. The host rejects removal while analytics or Python work is running, and the workspace clears a removed selection. The sidebar, workspace, and title bar now share the darker application background token.
