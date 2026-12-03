@@ -677,6 +677,11 @@ async fn create_audit_v1(input: audit::DraftAuditInput, state: State<'_, ActiveP
     tauri::async_runtime::spawn_blocking(move || audit::create(&project, input)).await.map_err(|_| storage_error())?
 }
 #[tauri::command]
+async fn update_audit_draft_v1(id: String, input: audit::AuditDraftEditInput, state: State<'_, ActiveProject>) -> Result<audit::AuditRun> {
+    let project = active(&state)?;
+    tauri::async_runtime::spawn_blocking(move || audit::update_draft(&project, &id, input)).await.map_err(|_| storage_error())?
+}
+#[tauri::command]
 async fn confirm_audit_scope_v1(id: String, state: State<'_, ActiveProject>) -> Result<audit::AuditRun> {
     let project = active(&state)?;
     tauri::async_runtime::spawn_blocking(move || audit::confirm(&project, &id)).await.map_err(|_| storage_error())?
@@ -690,6 +695,11 @@ async fn get_audit_v1(id: String, state: State<'_, ActiveProject>) -> Result<aud
 async fn list_audits_v1(investigation_id: String, state: State<'_, ActiveProject>) -> Result<Vec<audit::AuditRun>> {
     let project = active(&state)?;
     tauri::async_runtime::spawn_blocking(move || audit::list(&project, &investigation_id)).await.map_err(|_| storage_error())?
+}
+#[tauri::command]
+async fn list_audits_for_notebook_v1(notebook_id: String, state: State<'_, ActiveProject>) -> Result<Vec<audit::AuditRun>> {
+    let project = active(&state)?;
+    tauri::async_runtime::spawn_blocking(move || audit::list_for_notebook(&project, &notebook_id)).await.map_err(|_| storage_error())?
 }
 #[tauri::command]
 async fn cancel_audit_v1(id: String, state: State<'_, ActiveProject>) -> Result<audit::AuditRun> {
@@ -716,7 +726,7 @@ pub fn run() {
             attach_investigation_evidence_v1, publish_investigation_evidence_result_v1,
             create_investigation_finding_v1, get_investigation_finding_v1,
             list_investigation_findings_v1,
-            create_audit_v1, confirm_audit_scope_v1, get_audit_v1, list_audits_v1, cancel_audit_v1])
+            create_audit_v1, update_audit_draft_v1, confirm_audit_scope_v1, get_audit_v1, list_audits_v1, list_audits_for_notebook_v1, cancel_audit_v1])
         .run(tauri::generate_context!()).expect("DataForge could not start");
 }
 

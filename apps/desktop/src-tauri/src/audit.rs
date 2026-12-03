@@ -24,6 +24,14 @@ pub(super) struct DraftAuditInput {
     pub(super) evidence_ids: Vec<String>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct AuditDraftEditInput {
+    pub(super) objective: String,
+    pub(super) targets: Vec<String>,
+    pub(super) context: Vec<AuditContextInput>,
+}
+
 #[derive(Debug, Serialize)]
 pub(super) struct AuditCell {
     cell_id: String, notebook_id: String, role: String, reason: Option<String>,
@@ -52,6 +60,7 @@ pub(super) fn create_tables(conn: &Connection) -> Result<()> {
             reason TEXT, kind TEXT NOT NULL, content TEXT, language TEXT, content_hash TEXT,
             execution_id TEXT, latest_execution_id TEXT,
             PRIMARY KEY(audit_id,cell_id));
+        CREATE INDEX IF NOT EXISTS audit_cells_notebook ON audit_cells(notebook_id,audit_id);
         CREATE TABLE IF NOT EXISTS audit_evidence (
             audit_id TEXT NOT NULL REFERENCES audit_runs(id), evidence_id TEXT NOT NULL REFERENCES investigation_evidence(id),
             PRIMARY KEY(audit_id,evidence_id));")
@@ -67,6 +76,20 @@ pub(super) fn recover(conn: &Connection) -> Result<()> {
 fn valid_text(value: &str, max: usize) -> bool {
     let trimmed = value.trim();
     !trimmed.is_empty() && trimmed.len() <= max && !trimmed.chars().any(|c| c.is_control() && c != '\n' && c != '\t')
+}
+
+fn validate_scope(objective: &str, targets: &[String], context: &[AuditContextInput], evidence_ids: &[String]) -> Result<()> {
+    if !valid_text(objective, 2000) || targets.is_empty() ||
+        targets.len()+context.len()>MAX_CELLS || evidence_ids.len()>MAX_EVIDENCE {
+        return Err(error("invalid_audit_scope","Use a review objective and 1–40 selected cells."));
+    }
+    let mut seen=HashSet::new();
+    if targets.iter().chain(context.iter().map(|c|&c.cell_id)).any(|id|!seen.insert(id.clone())) ||
+        context.iter().any(|c|!valid_text(&c.reason,500)) ||
+        evidence_ids.iter().collect::<HashSet<_>>().len()!=evidence_ids.len() {
+        return Err(error("invalid_audit_scope","Selected cells and evidence must be unique; context needs a reason."));
+    }
+    Ok(())
 }
 
 fn project_id(conn: &Connection) -> Result<String> {
@@ -126,17 +149,19 @@ fn cell_snapshot(conn: &Connection, project: &str, id: &str, role: &str, reason:
         latest_execution_id, availability:"available".into() })
 }
 
+fn store_cells(conn: &Connection, owner: &str, audit_id: &str, targets: &[String], context: &[AuditContextInput]) -> Result<()> {
+    for (cell_id,role,reason) in targets.iter().map(|id|(id,"target",None))
+        .chain(context.iter().map(|c|(&c.cell_id,"context",Some(c.reason.clone())))) {
+        let cell=cell_snapshot(conn,owner,cell_id,role,reason)?;
+        conn.execute("INSERT INTO audit_cells(audit_id,cell_id,notebook_id,role,reason,kind,content,language,content_hash,execution_id,latest_execution_id)
+            VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+            params![audit_id,cell_id,cell.notebook_id,role,cell.reason,cell.kind,cell.content,cell.language,cell.content_hash,cell.execution_id,cell.latest_execution_id]).map_err(|_|storage_error())?;
+    }
+    Ok(())
+}
+
 pub(super) fn create(project: &Path, input: DraftAuditInput) -> Result<AuditRun> {
-    if !valid_text(&input.objective, 2000) || input.targets.is_empty() ||
-        input.targets.len()+input.context.len()>MAX_CELLS || input.evidence_ids.len()>MAX_EVIDENCE {
-        return Err(error("invalid_audit_scope","Use a review objective and 1–40 selected cells."));
-    }
-    let mut seen=HashSet::new();
-    if input.targets.iter().chain(input.context.iter().map(|c|&c.cell_id)).any(|id|!seen.insert(id.clone())) ||
-        input.context.iter().any(|c|!valid_text(&c.reason,500)) ||
-        input.evidence_ids.iter().collect::<HashSet<_>>().len()!=input.evidence_ids.len() {
-        return Err(error("invalid_audit_scope","Selected cells and evidence must be unique; context needs a reason."));
-    }
+    validate_scope(&input.objective,&input.targets,&input.context,&input.evidence_ids)?;
     let mut conn=db(project)?;
     let tx=conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|_|storage_error())?;
     let owner=project_id(&tx)?;
@@ -153,18 +178,35 @@ pub(super) fn create(project: &Path, input: DraftAuditInput) -> Result<AuditRun>
     let availability_hash=availability_hash(&tx,project,&selected,&input.evidence_ids)?;
     tx.execute("INSERT INTO audit_runs(id,investigation_id,objective,status,created_at,updated_at,availability_hash) VALUES(?1,?2,?3,'draft',?4,?4,?5)",
         params![id,input.investigation_id,input.objective,timestamp,availability_hash]).map_err(|_|storage_error())?;
-    for (cell_id,role,reason) in input.targets.iter().map(|id|(id,"target",None))
-        .chain(input.context.iter().map(|c|(&c.cell_id,"context",Some(c.reason.clone())))) {
-        let cell=cell_snapshot(&tx,&owner,cell_id,role,reason)?;
-        tx.execute("INSERT INTO audit_cells(audit_id,cell_id,notebook_id,role,reason,kind,content,language,content_hash,execution_id,latest_execution_id)
-            VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
-            params![id,cell_id,cell.notebook_id,role,cell.reason,cell.kind,cell.content,cell.language,cell.content_hash,cell.execution_id,cell.latest_execution_id]).map_err(|_|storage_error())?;
-    }
+    store_cells(&tx,&owner,&id,&input.targets,&input.context)?;
     for evidence_id in &input.evidence_ids {
         tx.execute("INSERT INTO audit_evidence(audit_id,evidence_id) VALUES(?1,?2)",params![id,evidence_id]).map_err(|_|storage_error())?;
     }
     tx.commit().map_err(|_|storage_error())?;
     get(project,&id)
+}
+
+pub(super) fn update_draft(project: &Path, id: &str, input: AuditDraftEditInput) -> Result<AuditRun> {
+    let mut conn=db(project)?;
+    let tx=conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|_|storage_error())?;
+    let owner=project_id(&tx)?;
+    let status:Option<String>=tx.query_row("SELECT a.status FROM audit_runs a JOIN investigations i ON i.id=a.investigation_id
+        WHERE a.id=?1 AND i.project_id=?2",params![id,owner],|r|r.get(0)).optional().map_err(|_|storage_error())?;
+    if status.as_deref()!=Some("draft") {return Err(error("invalid_audit_state","Only a draft audit can be edited."));}
+    let evidence_ids:Vec<String>={
+        let mut stmt=tx.prepare("SELECT evidence_id FROM audit_evidence WHERE audit_id=?1 ORDER BY evidence_id").map_err(|_|storage_error())?;
+        let rows=stmt.query_map([id],|r|r.get(0)).map_err(|_|storage_error())?.collect::<rusqlite::Result<_>>().map_err(|_|storage_error())?;
+        rows
+    };
+    validate_scope(&input.objective,&input.targets,&input.context,&evidence_ids)?;
+    let selected:Vec<String>=input.targets.iter().chain(input.context.iter().map(|c|&c.cell_id)).cloned().collect();
+    let hash=availability_hash(&tx,project,&selected,&evidence_ids)?;
+    tx.execute("DELETE FROM audit_cells WHERE audit_id=?1",[id]).map_err(|_|storage_error())?;
+    store_cells(&tx,&owner,id,&input.targets,&input.context)?;
+    tx.execute("UPDATE audit_runs SET objective=?1,updated_at=?2,availability_hash=?3 WHERE id=?4",
+        params![input.objective,now(),hash,id]).map_err(|_|storage_error())?;
+    tx.commit().map_err(|_|storage_error())?;
+    get(project,id)
 }
 
 pub(super) fn confirm(project: &Path, id: &str) -> Result<AuditRun> {
@@ -275,6 +317,19 @@ pub(super) fn list(project: &Path, investigation_id: &str) -> Result<Vec<AuditRu
     ids.iter().map(|id|load(&conn,project,id)).collect()
 }
 
+pub(super) fn list_for_notebook(project: &Path, notebook_id: &str) -> Result<Vec<AuditRun>> {
+    let conn=db(project)?;
+    let exists:Option<i64>=conn.query_row("SELECT 1 FROM notebooks WHERE id=?1",[notebook_id],|r|r.get(0)).optional().map_err(|_|storage_error())?;
+    if exists.is_none() {return Err(error("notebook_missing","This notebook is not in the active project."));}
+    let mut stmt=conn.prepare("SELECT a.id FROM audit_runs a
+        JOIN investigations i ON i.id=a.investigation_id JOIN project p ON p.id=i.project_id
+        WHERE EXISTS(SELECT 1 FROM audit_cells c WHERE c.audit_id=a.id AND c.notebook_id=?1)
+        ORDER BY a.created_at DESC,a.id DESC").map_err(|_|storage_error())?;
+    let ids:Vec<String>=stmt.query_map([notebook_id],|r|r.get(0)).map_err(|_|storage_error())?
+        .collect::<rusqlite::Result<_>>().map_err(|_|storage_error())?;
+    ids.iter().map(|id|load(&conn,project,id)).collect()
+}
+
 pub(super) fn request_cancel(project: &Path, id: &str) -> Result<AuditRun> {
     let conn=db(project)?;
     let status=load(&conn,project,id)?.status;
@@ -375,6 +430,33 @@ mod tests {
         fs::write(&source,"value\n2\n").unwrap();
         assert_eq!(confirm(&project,&draft.id).unwrap_err().code,"audit_scope_changed");
         assert_eq!(get(&project,&draft.id).unwrap().status,"draft");
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn draft_edit_repins_scope_and_reopens_without_changing_identity() {
+        let (root,project,investigation,target,context)=fixture();
+        let draft=create(&project,input(&investigation,&target,&context)).unwrap();
+        crate::notebook::update_block_inner(&project,&target,"SELECT 2",None).unwrap();
+        assert_eq!(update_draft(&project,&draft.id,AuditDraftEditInput {
+            objective:"Invalid duplicate".into(),targets:vec![target.clone()],
+            context:vec![AuditContextInput{cell_id:target.clone(),reason:"Duplicate".into()}],
+        }).unwrap_err().code,"invalid_audit_scope");
+        assert_eq!(get(&project,&draft.id).unwrap().objective,"Check this calculation");
+        let edited=update_draft(&project,&draft.id,AuditDraftEditInput {
+            objective:"Review the revised calculation".into(),targets:vec![target.clone()],
+            context:vec![AuditContextInput{cell_id:context.clone(),reason:"Comparison note".into()}],
+        }).unwrap();
+        assert_eq!(edited.id,draft.id);
+        assert_eq!(edited.objective,"Review the revised calculation");
+        assert_eq!(edited.cells.iter().find(|cell|cell.cell_id==target).unwrap().content.as_deref(),Some("SELECT 2"));
+        assert_eq!(edited.cells.iter().find(|cell|cell.cell_id==context).unwrap().reason.as_deref(),Some("Comparison note"));
+        crate::open_project_inner(project.to_str().unwrap()).unwrap();
+        let notebook_id=edited.cells[0].notebook_id.clone();
+        assert_eq!(list_for_notebook(&project,&notebook_id).unwrap()[0].id,draft.id);
+        assert_eq!(confirm(&project,&draft.id).unwrap().status,"ready");
+        assert_eq!(update_draft(&project,&draft.id,AuditDraftEditInput {
+            objective:"Too late".into(),targets:vec![target],context:vec![],
+        }).unwrap_err().code,"invalid_audit_state");
         fs::remove_dir_all(root).unwrap();
     }
 }
