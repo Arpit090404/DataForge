@@ -205,10 +205,16 @@ fn record_step_revision(conn: &Connection, id: &str, timestamp: &str) -> Result<
 }
 
 pub(super) fn create(project: &Path, title: &str, objective: &str) -> Result<Investigation> {
-    let title = text(title, 120, "invalid_title")?;
-    let objective = text(objective, 4000, "invalid_objective")?;
     let mut conn = db(project)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|_| crate::storage_error())?;
+    let id = insert(&tx, title, objective)?;
+    tx.commit().map_err(|_| crate::storage_error())?;
+    get(project, &id)
+}
+
+pub(super) fn insert(tx: &Connection, title: &str, objective: &str) -> Result<String> {
+    let title = text(title, 120, "invalid_title")?;
+    let objective = text(objective, 4000, "invalid_objective")?;
     let owner = project_id(&tx)?;
     let count: i64 = tx.query_row("SELECT COUNT(*) FROM investigations WHERE project_id=?1", [&owner], |r| r.get(0))
         .map_err(|_| crate::storage_error())?;
@@ -222,8 +228,7 @@ pub(super) fn create(project: &Path, title: &str, objective: &str) -> Result<Inv
     tx.execute("INSERT INTO investigation_objectives(id,investigation_id,version,objective,created_at)
         VALUES(?1,?2,1,?3,?4)", params![revision_id,id,objective,timestamp])
         .map_err(|_| crate::storage_error())?;
-    tx.commit().map_err(|_| crate::storage_error())?;
-    get(project, &id)
+    Ok(id)
 }
 pub(super) fn list(project: &Path) -> Result<Vec<InvestigationSummary>> {
     let conn = db(project)?;
@@ -648,7 +653,7 @@ mod tests {
         crate::open_project_inner(project.to_str().unwrap()).unwrap();
         let conn = db(&project).unwrap();
         let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
-        assert_eq!(version, 11);
+        assert_eq!(version, 12);
         assert!(conn.prepare("SELECT id FROM executions").is_ok());
         drop(conn);
         assert!(create(&project, "After migration", "Can the record be saved?").is_ok());
@@ -676,7 +681,7 @@ mod tests {
         let reopened = get(&project,&id).unwrap();
         assert_eq!(reopened.summary.objective,"What happened?");
         assert_eq!(reopened.plan_steps[0].status,"proposed");
-        assert_eq!(db(&project).unwrap().pragma_query_value::<i64,_>(None,"user_version",|r|r.get(0)).unwrap(),11);
+        assert_eq!(db(&project).unwrap().pragma_query_value::<i64,_>(None,"user_version",|r|r.get(0)).unwrap(), 12);
         fs::remove_dir_all(root).unwrap();
     }
 

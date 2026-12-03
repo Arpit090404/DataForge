@@ -1,4 +1,12 @@
 # DataForge progress
+## Audit Context Builder (2026-12-03)
+
+Notebook audit scope now offers suggested supporting cells from recorded execution order, named result inputs, and shared registered sources. Analysts can include, exclude, or manually add context in the existing dialog. Confirmation atomically pins the version 1 package in project schema 12. The package carries saved revisions, execution metadata, bounded saved outputs, recorded schemas and provenance, evidence references, exclusions, and limitations. The first Notebook audit now creates its investigation and draft in one transaction.
+
+**Verification.** The full Rust library suite passed all 68 tests with cargo test --offline --manifest-path apps/desktop/src-tauri/Cargo.toml --lib --quiet. Coverage includes persisted scope, recorded-input suggestions, missing evidence and sources, partial output, schema 11 migration, and rollback after an injected audit insert failure. npm.cmd run build in apps/desktop passed design, form, window, TypeScript, and Vite checks after retrying with filesystem access to the Vite config. Vite reported the existing chunk size advisory. git diff --check passed with line-ending warnings.
+
+**Limits.** Suggestions inspect recent recorded history in the current notebook. Shared sources do not establish lineage. Reopening a draft recomputes suggestions and restores selected context. Python kernel state and unrecorded reads remain unknown. Outputs without a saved snapshot or an unambiguous named result are reported as missing. The package is retrievable through the host command. Earlier confirmed audits retain their scope but have no package. Native dialog interaction, deterministic checks, and provider requests were outside this verification.
+
 
 ## Local desktop build refreshed (2026-12-03)
 

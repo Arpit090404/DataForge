@@ -1,3 +1,6 @@
+#[path = "audit_context.rs"]
+pub(super) mod context;
+
 use std::{collections::HashSet, path::Path};
 
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
@@ -160,10 +163,18 @@ fn store_cells(conn: &Connection, owner: &str, audit_id: &str, targets: &[String
     Ok(())
 }
 
+#[cfg(test)]
 pub(super) fn create(project: &Path, input: DraftAuditInput) -> Result<AuditRun> {
+    create_with_investigation(project, input, None)
+}
+
+pub(super) fn create_with_investigation(project: &Path, mut input: DraftAuditInput, title: Option<&str>) -> Result<AuditRun> {
     validate_scope(&input.objective,&input.targets,&input.context,&input.evidence_ids)?;
     let mut conn=db(project)?;
     let tx=conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|_|storage_error())?;
+    if let Some(title) = title {
+        input.investigation_id = crate::investigation::insert(&tx, title, &input.objective)?;
+    }
     let owner=project_id(&tx)?;
     let valid:i64=tx.query_row("SELECT COUNT(*) FROM investigations WHERE id=?1 AND project_id=?2",params![input.investigation_id,owner],|r|r.get(0)).map_err(|_|storage_error())?;
     if valid==0 {return Err(error("investigation_missing","The investigation is not in the active project."));}
@@ -182,8 +193,9 @@ pub(super) fn create(project: &Path, input: DraftAuditInput) -> Result<AuditRun>
     for evidence_id in &input.evidence_ids {
         tx.execute("INSERT INTO audit_evidence(audit_id,evidence_id) VALUES(?1,?2)",params![id,evidence_id]).map_err(|_|storage_error())?;
     }
+    let run = load(&tx, project, &id)?;
     tx.commit().map_err(|_|storage_error())?;
-    get(project,&id)
+    Ok(run)
 }
 
 pub(super) fn update_draft(project: &Path, id: &str, input: AuditDraftEditInput) -> Result<AuditRun> {
@@ -209,7 +221,12 @@ pub(super) fn update_draft(project: &Path, id: &str, input: AuditDraftEditInput)
     get(project,id)
 }
 
-pub(super) fn confirm(project: &Path, id: &str) -> Result<AuditRun> {
+#[cfg(test)]
+fn confirm(project: &Path, id: &str) -> Result<AuditRun> {
+    confirm_with_exclusions(project, id, Vec::new())
+}
+
+pub(super) fn confirm_with_exclusions(project: &Path, id: &str, excluded: Vec<String>) -> Result<AuditRun> {
     let mut conn=db(project)?;
     let tx=conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|_|storage_error())?;
     let owner=project_id(&tx)?;
@@ -242,6 +259,8 @@ pub(super) fn confirm(project: &Path, id: &str) -> Result<AuditRun> {
     if availability_hash(&tx,project,&selected,&evidence_ids)?!=original_availability {
         return Err(error("audit_scope_changed","Selected source or evidence availability changed after the draft was created. Create a new draft."));
     }
+    let run = load(&tx, project, id)?;
+    context::pin(&tx, project, &run, excluded)?;
     let timestamp=now();
     tx.execute("UPDATE audit_runs SET status='ready',confirmed_at=?1,updated_at=?1 WHERE id=?2",params![timestamp,id]).map_err(|_|storage_error())?;
     tx.commit().map_err(|_|storage_error())?;
@@ -457,6 +476,72 @@ mod tests {
         assert_eq!(update_draft(&project,&draft.id,AuditDraftEditInput {
             objective:"Too late".into(),targets:vec![target],context:vec![],
         }).unwrap_err().code,"invalid_audit_state");
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn new_investigation_rolls_back_when_audit_insert_fails() {
+        let (root, project, _, target, support) = fixture();
+        let conn = db(&project).unwrap();
+        conn.execute_batch("CREATE TRIGGER reject_audit BEFORE INSERT ON audit_runs
+            BEGIN SELECT RAISE(ABORT, 'test audit insert failure'); END;").unwrap();
+        assert!(create_with_investigation(&project, input("", &target, &support), Some("New audit")).is_err());
+        for table in ["investigations", "investigation_objectives"] {
+            let count: i64 = conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0)).unwrap();
+            assert_eq!(count, 1);
+        }
+        drop(conn);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn context_pins_schema_output_revision_and_records_excluded_producer() {
+        let (root, project, investigation, target, support) = fixture();
+        let conn = db(&project).unwrap();
+        conn.execute_batch("DROP TABLE audit_context_packages; PRAGMA user_version=11;").unwrap();
+        drop(conn);
+        let conn = db(&project).unwrap();
+        let notebook: String = conn.query_row("SELECT id FROM notebooks", [], |r| r.get(0)).unwrap();
+        crate::notebook::add_block_inner(&project, &notebook, "code", "SELECT 0", None, None, None, Some("sql")).unwrap();
+        let producer: String = conn.query_row("SELECT id FROM notebook_blocks WHERE content='SELECT 0'", [], |r| r.get(0)).unwrap();
+        conn.execute_batch("INSERT INTO representations VALUES('rep','dataset','fingerprint','table','engine','version','[]','2026-01-01','ready');").unwrap();
+        for (execution, cell, started, metadata) in [
+            ("first", &producer, "2026-01-01", serde_json::json!({"sql":"SELECT 0"})),
+            ("second", &target, "2026-01-02", serde_json::json!({"sql":"SELECT 1","result_inputs":[{"execution_id":"first"}]})),
+        ] {
+            let mut metadata = metadata;
+            metadata["code_block_id"] = serde_json::json!(cell);
+            conn.execute("INSERT INTO executions(id,project_id,dataset_id,representation_id,source_fingerprint,operation_type,parameters,started_at,status,schema_version)
+                VALUES(?1,(SELECT id FROM project),'dataset','rep','fingerprint','sql',?2,?3,'succeeded',3)",
+                params![execution,metadata.to_string(),started]).unwrap();
+        }
+        crate::code_outputs::store(&conn, &target, "second", "sql", &serde_json::json!({"rows":[["1"]],"has_more":true})).unwrap();
+        let suggestions = serde_json::to_value(context::suggest(&project, &notebook, &[target.clone()]).unwrap()).unwrap();
+        assert_eq!(suggestions[0]["cell_id"], producer);
+        assert!(suggestions[0]["reason"].as_str().unwrap().contains("produced"));
+        let evidence = uuid::Uuid::new_v4().to_string();
+        conn.execute("INSERT INTO investigation_evidence(id,investigation_id,execution_id,created_at)
+            VALUES(?1,?2,'first','2026-01-02')", params![evidence,investigation]).unwrap();
+        let mut scope = input(&investigation, &target, &support);
+        scope.evidence_ids.push(evidence.clone());
+        let draft = create(&project, scope).unwrap();
+        assert!(context::get(&project, &draft.id).is_err());
+        assert!(confirm_with_exclusions(&project, &draft.id, vec![target.clone()]).is_err());
+        assert_eq!(get(&project, &draft.id).unwrap().status, "draft");
+        confirm_with_exclusions(&project, &draft.id, vec![producer.clone()]).unwrap();
+        let package = serde_json::to_value(context::get(&project, &draft.id).unwrap()).unwrap();
+        assert_eq!(package["version"], 1);
+        assert_eq!(package["evidence"][0]["id"], evidence);
+        assert_eq!(package["evidence"][0]["output_status"], "unavailable");
+        conn.execute("UPDATE executions SET status='failed' WHERE id='first'", []).unwrap();
+        let stale = serde_json::to_value(context::get(&project, &draft.id).unwrap()).unwrap();
+        assert!(stale["freshness_reasons"].as_array().unwrap().contains(&serde_json::json!(format!("evidence_unavailable:{evidence}"))));
+        assert_eq!(package["excluded_cell_ids"][0], producer);
+        assert_eq!(package["cells"][0]["saved_revision"], "SELECT 1");
+        assert_eq!(package["cells"][0]["sources"][0]["schema"], serde_json::json!([]));
+        assert_eq!(package["cells"][0]["output"]["value"]["rows"][0][0], "1");
+        assert!(package["cells"][0]["limitations"].as_array().unwrap().contains(&serde_json::json!("saved_output_partial")));
+        assert!(package["cells"][0]["limitations"].as_array().unwrap().contains(&serde_json::json!("source_missing")));
+        drop(conn);
         fs::remove_dir_all(root).unwrap();
     }
 }
