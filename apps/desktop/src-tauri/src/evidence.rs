@@ -505,7 +505,7 @@ mod tests {
             DROP TABLE evidence_notebooks; DROP TABLE investigation_evidence; PRAGMA user_version=9;").unwrap();
         drop(conn);
         crate::open_project_inner(project.to_str().unwrap()).unwrap();
-        assert_eq!(db(&project).unwrap().pragma_query_value::<i64,_>(None,"user_version",|r|r.get(0)).unwrap(), 12);
+        assert_eq!(db(&project).unwrap().pragma_query_value::<i64,_>(None,"user_version",|r|r.get(0)).unwrap(), 13);
         assert!(list(&project,&investigation).unwrap().is_empty());
         fs::remove_dir_all(root).unwrap();
     }

@@ -1,4 +1,14 @@
 # DataForge progress
+## Phase 4 deterministic analytical validation (2026-12-03)
+
+The host now runs deterministic checks on confirmed audit context packages. Findings record rule versions, outcomes, parameters, counts or other observations, references to pinned material, and limitations. Checks cover nulls, exact duplicates, explicit and inferred candidate keys, schema and supported data types, row counts, truncation, execution status, stale or missing sources, and provenance and evidence gaps. Project schema 13 persists the versioned report and package digest. A completed runner may contain failed checks.
+
+A ready audit can be claimed once. The runner observes cancellation at cell boundaries and checks state again when committing results. Completion and report publication are atomic. Interrupted and cancelled attempts leave no report. Users can retrieve findings through get_audit_validation_v1 and current freshness through get_audit_v1.
+
+**Verification.** The focused audit validation tests exercised pinned defects, passed and inconclusive checks, row shape errors, scope and duplicate-start rejection, persistence after reopening, cancellation, interruption, and transaction rollback. The final cargo test --offline --manifest-path apps/desktop/src-tauri/Cargo.toml --lib --quiet run passed 72 tests. git diff --check passed with line-ending warnings. rustfmt could not run because the installed stable toolchain lacks the component.
+
+**Limits.** Validation covers the retained package. It cannot infer full-table cleanliness from a preview, recover typed values from Python display tables, or inspect sources whose rows were never pinned. Missingness means explicit nulls. Duplicate and key comparison use exact saved values. Type checks cover boolean, integer, floating point, and text representations. Freshness at confirmation belongs to the findings and later freshness remains available on the audit record. Native command invocation was not exercised from the desktop window.
+
 ## Audit Context Builder (2026-12-03)
 
 Notebook audit scope now offers suggested supporting cells from recorded execution order, named result inputs, and shared registered sources. Analysts can include, exclude, or manually add context in the existing dialog. Confirmation atomically pins the version 1 package in project schema 12. The package carries saved revisions, execution metadata, bounded saved outputs, recorded schemas and provenance, evidence references, exclusions, and limitations. The first Notebook audit now creates its investigation and draft in one transaction.

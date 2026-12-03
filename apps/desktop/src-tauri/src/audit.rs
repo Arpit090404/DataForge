@@ -1,5 +1,7 @@
 #[path = "audit_context.rs"]
 pub(super) mod context;
+#[path = "audit_validation.rs"]
+pub(super) mod validation;
 
 use std::{collections::HashSet, path::Path};
 
@@ -350,11 +352,13 @@ pub(super) fn list_for_notebook(project: &Path, notebook_id: &str) -> Result<Vec
 }
 
 pub(super) fn request_cancel(project: &Path, id: &str) -> Result<AuditRun> {
-    let conn=db(project)?;
-    let status=load(&conn,project,id)?.status;
-    let next=match status.as_str() {"draft"|"ready"=>"cancelled","running"=>"cancel_requested", "cancel_requested"|"cancelled"=>return load(&conn,project,id),
+    let mut conn=db(project)?;
+    let tx=conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|_|storage_error())?;
+    let status=validation::state(&tx,id)?;
+    let next=match status.as_str() {"draft"|"ready"=>"cancelled","running"=>"cancel_requested", "cancel_requested"|"cancelled"=>return load(&tx,project,id),
         _=>return Err(error("invalid_audit_state","This audit can no longer be cancelled."))};
-    conn.execute("UPDATE audit_runs SET status=?1,updated_at=?2 WHERE id=?3 AND status=?4",params![next,now(),id,status]).map_err(|_|storage_error())?;
+    tx.execute("UPDATE audit_runs SET status=?1,updated_at=?2 WHERE id=?3 AND status=?4",params![next,now(),id,status]).map_err(|_|storage_error())?;
+    tx.commit().map_err(|_|storage_error())?;
     load(&conn,project,id)
 }
 
@@ -363,7 +367,7 @@ mod tests {
     use super::*;
     use std::{fs, path::PathBuf};
 
-    fn fixture() -> (PathBuf, PathBuf, String, String, String) {
+    pub(super) fn fixture() -> (PathBuf, PathBuf, String, String, String) {
         let root=std::env::temp_dir().join(format!("dataforge-audit-{}",uuid::Uuid::new_v4()));
         fs::create_dir(&root).unwrap();
         crate::create_project_inner("Audit test",root.to_str().unwrap()).unwrap();
@@ -378,7 +382,7 @@ mod tests {
         let context:String=conn.query_row("SELECT id FROM notebook_blocks WHERE kind='markdown'",[],|r|r.get(0)).unwrap();
         (root,project,investigation,target,context)
     }
-    fn input(investigation: &str, target: &str, context: &str) -> DraftAuditInput {
+    pub(super) fn input(investigation: &str, target: &str, context: &str) -> DraftAuditInput {
         DraftAuditInput { investigation_id:investigation.into(),objective:"Check this calculation".into(),targets:vec![target.into()],
             context:vec![AuditContextInput{cell_id:context.into(),reason:"Defines the expected measure".into()}],evidence_ids:vec![] }
     }
