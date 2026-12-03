@@ -1,4 +1,10 @@
 # DataForge progress
+## Shared inspector and Base UI controls
+
+Chat, Notebook, and Dashboard share one tabbed right inspector with an expand and restore action. The Audit tab follows the open Notebook and brings it into view for report and cell links. Audit history uses shadcn Base Select. Code cell language uses shadcn Base Combobox. App-defined right-click menus share the Base Context Menu wrapper. Audit, source, and result status tags use semantic Badge variants.
+
+**Verification.** npm.cmd run tauri:build in apps/desktop passed the design, form, window, TypeScript, Vite, and Rust release stages. node tests/notebook-audit.cjs and node tests/notebook-session-results.cjs passed. The Session Results test needed normal filesystem access for esbuild and now checks the shared inspector layout. git diff --check passed with line-ending warnings. The desktop executable was refreshed and interactive checks were left to the user.
+
 ## Audit tool tabs and report refinement
 
 The optional Notebook inspector starts with a picker for Data Explorer and Audit. Opened tools appear in a compact tab strip with an Add menu and a close action. The audit sidebar now shows outcome counts and highlights failed or inconclusive checks. The full report separates findings, scope, evidence, and limitations, with observations shown in a table and technical details available in disclosures.

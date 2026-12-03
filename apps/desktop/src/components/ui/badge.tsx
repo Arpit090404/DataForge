@@ -1,9 +1,21 @@
+﻿import { cva, type VariantProps } from 'class-variance-authority';
 import { cn } from 'cn';
 import { forwardRef, type ComponentPropsWithRef } from 'react';
 
-type BadgeProps = ComponentPropsWithRef<'span'> & { status: 'ready' | 'changed' | 'missing' };
+const badgeVariants = cva('inline-flex items-center rounded-[var(--radius-small)] border px-[var(--space-2)] py-[var(--space-1)] text-[length:var(--font-size-meta)] leading-none', {
+  variants: {
+    variant: {
+      outline: 'border-[var(--color-border)] text-[var(--color-text-secondary)]',
+      ready: 'border-[var(--color-success-border)] text-[var(--color-success)]',
+      changed: 'border-[var(--color-warning-border)] text-[var(--color-warning)]',
+      missing: 'border-[var(--color-error-border)] text-[var(--color-error)]',
+    },
+  },
+  defaultVariants: { variant: 'outline' },
+});
 
-export const Badge = forwardRef<HTMLSpanElement, BadgeProps>(function Badge({ status, className, ...props }, ref) {
-  const tone = status === 'ready' ? 'border-[var(--color-success-border)] text-[var(--color-success)]' : status === 'changed' ? 'border-[var(--color-warning-border)] text-[var(--color-warning)]' : 'border-[var(--color-error-border)] text-[var(--color-error)]';
-  return <span ref={ref} data-slot="badge" className={cn('inline-flex items-center rounded-[var(--radius-small)] border px-[7px] py-[3px] text-[length:var(--font-size-meta)] capitalize', tone, className)} {...props} />;
+type BadgeProps = ComponentPropsWithRef<'span'> & VariantProps<typeof badgeVariants>;
+
+export const Badge = forwardRef<HTMLSpanElement, BadgeProps>(function Badge({ variant, className, ...props }, ref) {
+  return <span ref={ref} data-slot="badge" data-variant={variant ?? 'outline'} className={cn(badgeVariants({ variant }), className)} {...props}/>;
 });
