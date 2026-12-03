@@ -72,7 +72,7 @@ assert.match(app, /Search sources and session results/);
 assert.match(app, /<InputGroupInput aria-label="Search sources and session results"/);
 assert.doesNotMatch(app, /sidebarSearchOpen/);
 assert.match(sessionSource, /setSelectedId\(current => current === item.id \? null : item.id\)/);
-assert.match(styles, /\.body-grid\.inspector-expanded\{--inspector-width:/);
+assert.match(app, /<SidebarResizeHandle side="right"/);
 assert.match(sessionSource, /<SidebarMenuSub id="session-results-list" className="session-results-list" hidden=\{!expanded\}>/);
 assert.doesNotMatch(sessionSource, /Popover/);
 assert.match(styles, /\.session-results-list\{[^}]*max-height:calc\(3 \* var\(--space-12\)\);overflow-y:auto/);

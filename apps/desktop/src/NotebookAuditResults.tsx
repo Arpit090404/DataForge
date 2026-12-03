@@ -201,7 +201,10 @@ export function NotebookAuditResults({ notebookId, blocks, active, inspectorTarg
         if (id) { setSelectedId(id); setActionError(''); }
       }}>
         <SelectTrigger aria-label="Audit history"><SelectValue placeholder="No saved audits"/></SelectTrigger>
-        <SelectContent>{historyItems.map(item => <SelectItem key={item.value} value={item.value}>{item.label}</SelectItem>)}</SelectContent>
+        <SelectContent>{history.map(run => <SelectItem key={run.id} value={run.id}>
+          <span>{run.objective}</span>
+          <span className="audit-option-meta">{new Date(run.confirmed_at ?? run.created_at).toLocaleString()}{run.freshness === 'outdated' ? ' · Outdated' : ''}</span>
+        </SelectItem>)}</SelectContent>
       </SelectRoot>
     </div>
     <IconButton label="Refresh audit history" onClick={() => setRefresh(value => value + 1)}><RefreshCw aria-hidden="true"/></IconButton>

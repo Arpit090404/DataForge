@@ -1,3 +1,4 @@
+import { Button } from './button';
 import { Select as SelectPrimitive } from '@base-ui/react/select';
 import { Check, ChevronDown } from 'lucide-react';
 import type { ComponentProps } from 'react';
@@ -14,7 +15,7 @@ export const SelectRoot = SelectPrimitive.Root;
 export const SelectValue = SelectPrimitive.Value;
 
 export function SelectTrigger({ className, children, ...props }: ComponentProps<typeof SelectPrimitive.Trigger>) {
-  return <SelectPrimitive.Trigger {...props} className={cn(fieldStyles, 'base-select-trigger ui-select', className)}>
+  return <SelectPrimitive.Trigger {...props} render={<Button variant="secondary"/>} className={cn(fieldStyles, 'base-select-trigger ui-select', className)}>
     {children}<SelectPrimitive.Icon><ChevronDown aria-hidden="true"/></SelectPrimitive.Icon>
   </SelectPrimitive.Trigger>;
 }

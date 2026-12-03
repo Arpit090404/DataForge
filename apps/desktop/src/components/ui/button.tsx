@@ -16,6 +16,7 @@ const buttonVariants = cva(
         icon: 'ui-button--icon border-0 bg-transparent text-[var(--color-text-muted)] enabled:hover:text-[var(--color-text)]',
       },
       size: {
+        xs: 'h-[var(--control-height-xs)] px-[var(--space-2)]',
         small: 'h-[var(--control-height-small)] px-[var(--space-2)] text-[length:var(--font-size-secondary)]',
         default: 'h-[var(--control-height-default)]',
         large: 'h-[var(--control-height-large)] px-[var(--space-4)] text-[length:var(--font-size-component)]',
@@ -28,7 +29,7 @@ const buttonVariants = cva(
 
 type ButtonProps = ButtonPrimitive.Props & {
   variant?: 'primary' | 'secondary' | 'ghost' | 'destructive' | 'text' | 'icon';
-  size?: 'small' | 'default' | 'large';
+  size?: 'xs' | 'small' | 'default' | 'large';
   loading?: boolean;
 };
 

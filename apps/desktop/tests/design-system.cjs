@@ -25,11 +25,17 @@ assert.match(tailwind, /@import "tailwindcss\/utilities\.css"/, 'Tailwind utilit
 assert.doesNotMatch(tailwind, /preflight\.css|@import "tailwindcss"/, 'Preflight must stay disabled during the pilot');
 assert.match(tailwind, /--color-primary: var\(--color-action\)/, 'Tailwind must use the existing action token');
 assert.match(button, /@base-ui\/react\/button/, 'Button must use the selected Base UI foundation');
+assert.doesNotMatch(rules, /(?:^|[{},])\s*button\s*(?:,[^{]*)?\{[^}]*font:inherit/, 'Unlayered button font reset overrides shared Button typography');
 for (const variant of ['primary', 'secondary', 'ghost', 'destructive', 'icon']) {
   assert.match(button, new RegExp(`\\b${variant}:`), `Missing Button variant ${variant}`);
 }
 assert.doesNotMatch(rules, /^\.ui-button(?:--[\w-]+)?\s*\{/m, 'Legacy Button styling must not compete with Tailwind');
 assert.doesNotMatch(rules, /\.(?:primary|secondary|icon|text)-button\s*\{/, 'Legacy button styling must use the shared Button rules');
+const notebook = fs.readFileSync(path.join(root, 'Notebook.tsx'), 'utf8');
+assert.match(notebook, /className="notebook-home-actions"/);
+assert.match(rules, /\.notebook-home-row>\.notebook-home-actions\{grid-column:4;/);
+assert.match(rules, /\.notebook-home-row>\.notebook-home-actions\{grid-column:2;grid-row:1\/3/);
+assert.doesNotMatch(rules, /\.notebook-home-row>\.ui-button\b/, 'The open button must stay in the name column at every width');
 for (const [name, source] of [['styles.css', rules], ...['App.tsx', 'Notebook.tsx'].map(name => [name, fs.readFileSync(path.join(root, name), 'utf8')])]) {
   assert.doesNotMatch(source, /#[\da-f]{3,8}\b|\brgba?\s*\(/i, `${name} has a color outside the token palette`);
   if (name.endsWith('.tsx')) for (const match of source.matchAll(/\bsize=\{(\d+)\}/g)) {
