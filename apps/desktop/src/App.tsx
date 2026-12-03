@@ -17,12 +17,17 @@ import NotebookWorkspace from './Notebook';
 import NotebookSessionResults from './NotebookSessionResults';
 import {
   Activity, Archive, ArrowRight, Download,
-  ChevronDown, CircleAlert, Database, Ellipsis, FilePlus2, FileSpreadsheet, FolderOpen,
+  ChevronDown, CircleAlert, ClipboardCheck, Database, Ellipsis, FilePlus2, FileSpreadsheet, FolderOpen,
   LayoutDashboard, MessageSquare, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen,
   Plus, RefreshCw, Search, Table2, X, Minus, Square, Copy, Trash2,
 } from 'lucide-react';
 
 type Mode = 'Chat' | 'Notebook' | 'Dashboard';
+const notebookTools = [
+  { id: 'data', label: 'Data Explorer', icon: Database },
+  { id: 'audit', label: 'Audit', icon: ClipboardCheck },
+] as const;
+type NotebookTool = (typeof notebookTools)[number]['id'];
 type Status = 'ready' | 'missing' | 'changed';
 type Project = { id: string; name: string; path: string; created_at: string };
 type Dataset = { id: string; name: string; path: string; size_bytes: number; registered_at: string; fingerprint: string; status: Status };
@@ -137,7 +142,8 @@ export default function App() {
   }, [notebookDirty]);
   const [inspectorOpen, setInspectorOpen] = useState(true);
   const [notebookInspectorOpen, setNotebookInspectorOpen] = useState(false);
-  const [notebookInspector, setNotebookInspector] = useState<'data' | 'audit'>('data');
+  const [notebookToolsState, setNotebookToolsState] = useState<{ open: NotebookTool[]; selected: NotebookTool | null }>({ open: [], selected: null });
+  const notebookInspector = notebookToolsState.selected;
   const [auditInspectorTarget, setAuditInspectorTarget] = useState<HTMLDivElement | null>(null);
   const inspectorCanShow = useSyncExternalStore(subscribeInspectorWidth, inspectorFits);
   const [sidebarOpen, setSidebarOpen] = useState(true);
@@ -315,6 +321,19 @@ export default function App() {
     setSelectedId(null); setInspection(null); setMode(next); setError(null); setBusy(null);
   }
 
+  function openNotebookTool(id: NotebookTool) {
+    setNotebookToolsState(previous => ({ open: previous.open.includes(id) ? previous.open : [...previous.open, id], selected: id }));
+    setNotebookInspectorOpen(true);
+  }
+
+  function closeNotebookTool() {
+    setNotebookToolsState(previous => {
+      const index = previous.open.findIndex(id => id === previous.selected);
+      const open = previous.open.filter(id => id !== previous.selected);
+      return { open, selected: open[Math.min(index, open.length - 1)] ?? null };
+    });
+  }
+
   const notebookMode = !!project && mode === 'Notebook';
   const inspectorVisible = inspectorCanShow && (mode === 'Notebook' ? notebookMode && notebookInspectorOpen : inspectorOpen);
   const visibleDatasets = sidebarSearch ? datasets.filter(item => item.name.toLowerCase().includes(sidebarSearch.trim().toLowerCase())) : datasets;
@@ -392,26 +411,45 @@ export default function App() {
         {error && <div className="error-banner" role="alert"><CircleAlert size={16}/><span>{error}</span><IconButton label="Dismiss error" onClick={() => setError(null)}><X size={16}/></IconButton></div>}
         <div className="workspace-content">
           <TabsContent value="Chat" keepMounted className="workspace-panel">{!project ? welcome : selected ? <><DatasetWorkspace dataset={selected} inspection={inspection} busy={busy} onRefresh={() => selectDataset(selected.id)} />{inspection && <AnalyticsPanel key={selected.id} dataset={selected} columns={inspection.columns} onSelectExecution={setInspectedExecution} />}</> : <ModeEmpty mode="Chat" onAddSource={registerCsv} hasSources={datasets.length > 0} />}</TabsContent>
-          <TabsContent value="Notebook" keepMounted className="workspace-panel">{!project ? welcome : <div className="notebook-surface"><NotebookWorkspace key={projectSession} active={mode === 'Notebook'} projectId={project.id} projectName={project.name} auditInspectorTarget={notebookMode && inspectorVisible && notebookInspector === 'audit' ? auditInspectorTarget : null} onShowAudit={() => { if (!inspectorCanShow) return false; setNotebookInspector('audit'); setNotebookInspectorOpen(true); return true; }} sources={datasets} onDirtyChange={setNotebookDirty} onResultsChange={() => setResultRevision(value => value + 1)} /></div>}</TabsContent>
+          <TabsContent value="Notebook" keepMounted className="workspace-panel">{!project ? welcome : <div className="notebook-surface"><NotebookWorkspace key={projectSession} active={mode === 'Notebook'} projectId={project.id} projectName={project.name} auditInspectorTarget={notebookMode && inspectorVisible && notebookInspector === 'audit' ? auditInspectorTarget : null} onShowAudit={() => { if (!inspectorCanShow) return false; openNotebookTool('audit'); return true; }} sources={datasets} onDirtyChange={setNotebookDirty} onResultsChange={() => setResultRevision(value => value + 1)} /></div>}</TabsContent>
           <TabsContent value="Dashboard" keepMounted className="workspace-panel">{!project ? welcome : <ModeEmpty mode="Dashboard" onAddSource={registerCsv} hasSources={datasets.length > 0} />}</TabsContent>
         </div>
         {!notebookMode && <div className="composer"><div className="composer-box"><div className="composer-heading"><MessageSquare size={14}/> Agent workspace unavailable</div><div className="composer-row"><span>Connect an agent in a later release to investigate with chat.</span><button disabled aria-label="Send unavailable"><ArrowRight size={16}/></button></div></div><div className="composer-note">No data is sent to an AI provider in this version.</div></div>}
       </main>
 
       {inspectorVisible && <aside className="inspector" aria-label="Context inspector">
-        {notebookMode ? <Tabs value={notebookInspector} onValueChange={value => { if (value === 'data' || value === 'audit') setNotebookInspector(value); }} className="audit-inspector-tabs">
-          <TabsList className="mode-switch audit-inspector-switch" aria-label="Notebook inspector view">
-            <TabsTrigger value="data">Data Explorer</TabsTrigger>
-            <TabsTrigger value="audit">Audit</TabsTrigger>
-          </TabsList>
-          <TabsContent value="data" className="audit-inspector-panel">
+        {notebookMode ? <Tabs value={notebookInspector} onValueChange={value => {
+          if (value === 'data' || value === 'audit') setNotebookToolsState(previous => ({ ...previous, selected: value }));
+        }} className="audit-inspector-tabs">
+          <div className="notebook-tool-bar">
+            {!!notebookToolsState.open.length && <TabsList className="notebook-tool-tabs" aria-label="Open Notebook tools">
+              {notebookToolsState.open.map(id => {
+                const tool = notebookTools.find(item => item.id === id)!;
+                return <TabsTrigger key={id} value={id}><tool.icon aria-hidden="true"/><span>{tool.label}</span></TabsTrigger>;
+              })}
+            </TabsList>}
+            <DropdownMenu>
+              <DropdownMenuTrigger render={<Button variant="icon" aria-label="Open sidebar tool" title="Open sidebar tool"/>}><Plus aria-hidden="true"/></DropdownMenuTrigger>
+              <DropdownMenuContent align="start">{notebookTools.map(tool => <DropdownMenuItem key={tool.id} onClick={() => openNotebookTool(tool.id)}>
+                <tool.icon aria-hidden="true"/>{tool.label}
+              </DropdownMenuItem>)}</DropdownMenuContent>
+            </DropdownMenu>
+            {notebookInspector && <IconButton label="Close active sidebar tab" onClick={closeNotebookTool}><X aria-hidden="true"/></IconButton>}
+          </div>
+          {!notebookToolsState.open.length && <div className="notebook-tool-picker">
+            <h2>Open a tool</h2>
+            {notebookTools.map(tool => <Button key={tool.id} size="small" variant="ghost" onClick={() => openNotebookTool(tool.id)}>
+              <tool.icon aria-hidden="true"/>{tool.label}
+            </Button>)}
+          </div>}
+          {notebookToolsState.open.includes('data') && <TabsContent value="data" keepMounted className="audit-inspector-panel">
             <div className="audit-source-picker"><Select aria-label="Explorer source" value={selectedId ?? ''} onChange={event => {
               if (event.target.value) void selectDataset(event.target.value, true);
               else { requestSerial.current++; setSelectedId(null); setInspection(null); setBusy(null); }
             }}><option value="">Select a source</option>{datasets.map(dataset => <option key={dataset.id} value={dataset.id}>{dataset.name}</option>)}</Select></div>
             {selected ? <DatasetInspector dataset={selected} inspection={inspection} execution={null}/> : <p className="audit-source-picker">Choose a registered source to view its details.</p>}
-          </TabsContent>
-          <TabsContent value="audit" className="audit-inspector-panel"><div ref={setAuditInspectorTarget}/></TabsContent>
+          </TabsContent>}
+          {notebookToolsState.open.includes('audit') && <TabsContent value="audit" className="audit-inspector-panel"><div ref={setAuditInspectorTarget}/></TabsContent>}
         </Tabs> : <>
           <div className="inspector-header"><span>INSPECTOR</span></div>
           {selected ? <DatasetInspector dataset={selected} inspection={inspection} execution={inspectedExecution?.dataset_id === selected.id ? inspectedExecution : null}/> : <div className="inspector-empty"><div className="inspector-empty-icon"><Search size={20}/></div><strong>Nothing selected</strong><p>Select a source to see its details and column profile.</p></div>}
