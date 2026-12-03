@@ -68,7 +68,7 @@ export function NotebookAuditDialog({ notebookId, open, blocks, markedIds, objec
         </div>
       </div>
       {error && <p className="inline-error" role="alert">{error}</p>}
-      <DialogFooter><Button type="button" variant="ghost" disabled={busy} onClick={onClose}>Close</Button><Button type="button" variant="secondary" disabled={busy || !objective.trim() || !targets.length || context.some(item => !item.reason.trim())} onClick={onSave}>Save draft</Button><Button type="button" variant="primary" disabled={busy || suggestionStatus === 'loading' || !objective.trim() || !targets.length || context.some(item => !item.reason.trim())} onClick={() => onConfirm(excluded)}>Confirm scope</Button></DialogFooter>
+      <DialogFooter><Button type="button" size="xs" variant="ghost" disabled={busy} onClick={onClose}>Close</Button><Button type="button" size="xs" variant="secondary" disabled={busy || !objective.trim() || !targets.length || context.some(item => !item.reason.trim())} onClick={onSave}>Save draft</Button><Button type="button" size="xs" variant="primary" disabled={busy || suggestionStatus === 'loading' || !objective.trim() || !targets.length || context.some(item => !item.reason.trim())} onClick={() => onConfirm(excluded)}>Confirm scope</Button></DialogFooter>
     </DialogContent>
   </Dialog>;
 }

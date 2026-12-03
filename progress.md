@@ -1,4 +1,17 @@
 # DataForge progress
+
+## Notebook Home row alignment and compact actions
+
+Notebook Home assigns the trailing grid column only to the row menu, restoring the notebook name, modified date, and cell count alignment at wide and narrow widths. The shared shadcn Base Button now has a 24 px extra-small size used by the project entry actions and the project and audit dialog footers. The Notebook audit trigger uses the same size, and report tabs use the existing 28 px height. The button font reset now runs before the shared component styles so those styles control label typography.
+
+**Verification.** `npm.cmd run tauri:build` in `apps/desktop` passed design, form, window, TypeScript, Vite, and Rust release checks. `node apps/desktop/tests/notebook-audit.cjs` passed. The compiled CSS contains the compact Button and both Notebook menu placements. The standard release executable contains the current CSS and JS assets and is the only executable in the release root. `git diff --check` passed with line-ending warnings. Interactive testing remains manual.
+
+## Resizable inspector and shared workspace controls
+
+The right inspector now resizes with a drag handle or keyboard and remembers its width across workspace modes and restarts. The title bar places the left sidebar toggle between Open Project and the right sidebar toggle. Notebook cells use the compact native language selector again. Audit history options show the objective and date on separate lines with dividers. Workspace right-click actions share shadcn Base Context Menu, including Notebook cells and results. Native text controls retain their editing menus. Action buttons use the shared shadcn Base Button.
+
+**Verification.** In `apps/desktop`, `node tests/form-controls.cjs`, `node tests/notebook-audit.cjs`, `node tests/notebook-session-results.cjs`, and the TypeScript check passed. `npm.cmd run tauri:build` passed frontend checks and linked the release executable. Windows blocked replacement of the running executable, so the new build was copied to `apps/desktop/src-tauri/target/release/dataforge-sidebar.exe` and verified against the linked binary's SHA-256 and the embedded frontend asset. Interactive testing was left to the user. `git diff --check` passed with line-ending warnings.
+
 ## Shared inspector and Base UI controls
 
 Chat, Notebook, and Dashboard share one tabbed right inspector with an expand and restore action. The Audit tab follows the open Notebook and brings it into view for report and cell links. Audit history uses shadcn Base Select. Code cell language uses shadcn Base Combobox. App-defined right-click menus share the Base Context Menu wrapper. Audit, source, and result status tags use semantic Badge variants.

@@ -19,9 +19,15 @@ const ui = path.resolve(__dirname, '../src/components/ui');
 const { Input } = require(path.join(ui, 'input.tsx'));
 const { Textarea } = require(path.join(ui, 'textarea.tsx'));
 const { Select, SelectRoot, SelectTrigger, SelectValue } = require(path.join(ui, 'select.tsx'));
-const { Combobox, ComboboxTrigger } = require(path.join(ui, 'combobox.tsx'));
 const { Badge } = require(path.join(ui, 'badge.tsx'));
+const { Button } = require(path.join(ui, 'button.tsx'));
 const h = React.createElement;
+
+const compactButton = renderToStaticMarkup(h(Button, { size: 'xs', variant: 'primary', loading: true }, 'Creating project'));
+assert.match(compactButton, /data-slot="button"/);
+assert.match(compactButton, /h-\[var\(--control-height-xs\)\]/);
+assert.match(compactButton, /aria-busy="true"/);
+assert.match(compactButton, /disabled=""/);
 
 const input = renderToStaticMarkup(h(Input, { defaultValue: 'draft', required: true, 'aria-invalid': true, 'aria-describedby': 'name-error' }));
 assert.match(input, /<input\b[^>]*value="draft"/);
@@ -46,10 +52,10 @@ const history = renderToStaticMarkup(h(SelectRoot, { items: [{ label: 'Revenue r
   h(SelectTrigger, { 'aria-label': 'Audit history' }, h(SelectValue))));
 assert.match(history, /aria-label="Audit history"/);
 assert.match(history, /Revenue review/);
-const language = renderToStaticMarkup(h(Combobox, { items: ['Python', 'SQL'], value: 'SQL' },
-  h(ComboboxTrigger, { 'aria-label': 'Code language' }, 'SQL')));
-assert.match(language, /aria-label="Code language"/);
-assert.match(language, />SQL/);
 const badge = renderToStaticMarkup(h(Badge, { variant: 'changed' }, 'Outdated'));
 assert.match(badge, /data-slot="badge".*data-variant="changed".*>Outdated<\/span>/);
+const sources = path.resolve(ui, '../..');
+for (const file of fs.readdirSync(sources, { recursive: true }).filter(name => /\.tsx?$/.test(name))) {
+  assert.doesNotMatch(fs.readFileSync(path.join(sources, file), 'utf8'), /<button\b/, `${file} must use the shared Button for action buttons`);
+}
 console.log('Form control prop and accessibility checks passed.');

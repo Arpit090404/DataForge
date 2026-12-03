@@ -7,12 +7,12 @@ import { open } from '@tauri-apps/plugin-dialog';
 import { Button, IconButton } from './components/ui/button';
 import { ButtonGroup } from './components/ui/button-group';
 import { ToggleGroup, ToggleGroupItem } from './components/ui/toggle-group';
+import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from './components/ui/context-menu';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from './components/ui/dropdown-menu';
 import { ConfirmationDialog } from './components/ui/dialog';
 import { Input } from './components/ui/input';
 import { Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator } from './components/ui/breadcrumb';
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from './components/ui/popover';
-import { Combobox, ComboboxTrigger, ComboboxContent, ComboboxInput, ComboboxList, ComboboxItem, ComboboxEmpty } from './components/ui/combobox';
 import { Select } from './components/ui/select';
 import { Textarea } from './components/ui/textarea';
 import { Tooltip, TooltipContent, TooltipTrigger } from './components/ui/tooltip';
@@ -35,8 +35,6 @@ import { BookOpen, BookmarkCheck, Check, ChevronDown, CircleCheck, CircleX, Cloc
 
 type Execution = { id: string; dataset_id: string; operation_type: string; parameters: string; started_at: string; completed_at: string | null; status: string; result_row_count: number | null; error_summary: string | null; duckdb_version: string | null; source_fingerprint: string };
 type Result = { execution: Execution; columns: { name: string; data_type: string }[]; rows: (string | null)[][]; total_rows: number | null; has_more: boolean; restored?: boolean };
-const codeLanguages = ['python', 'sql'] as const;
-
 type Block = { id: string; notebook_id: string; position: number; kind: 'markdown' | 'code' | 'result'; content: string; language: 'python' | 'sql' | null; execution_id: string | null; created_at: string; updated_at: string };
 type Notebook = { id: string; title: string; created_at: string; updated_at: string; blocks: Block[] };
 type Summary = { id: string; title: string; updated_at: string; block_count: number };
@@ -737,15 +735,25 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
       <div className="notebook-home-controls"><label className="notebook-search"><Search size={16}/><span className="sr-only">Search notebooks</span><Input disabled={listStatus !== 'ready'} value={search} onChange={event => setSearch(event.target.value)} placeholder="Search notebooks" /></label><label className="notebook-sort"><span className="sr-only">Sort notebooks</span><Select disabled={listStatus !== 'ready'} value={sort} onChange={event => setSort(event.target.value as 'modified' | 'name')}><option value="modified">Last modified</option><option value="name">Name</option></Select></label></div>
       <div className="notebook-home-list">{listStatus === 'loading' ? <div className="notebook-home-loading" role="status">Loading notebooks…</div>
         : listStatus === 'error' || listStatus === 'retrying' ? <div className="notebook-home-empty" role={listStatus === 'error' ? 'alert' : 'status'}><h2>Could not load notebooks</h2><p>{listError || 'Try again.'}</p><Button loading={listStatus === 'retrying'} onClick={() => void loadList('retry')}>{listStatus === 'retrying' ? 'Retrying…' : 'Retry'}</Button></div>
-          : <>{visibleNotebooks.length > 0 && <div className="notebook-home-columns"><span>Name</span><span className="notebook-home-date-heading">Modified</span><span className="notebook-home-count-heading">Cells</span><span className="sr-only">Actions</span></div>}{visibleNotebooks.map(item => <div className="notebook-home-row" key={item.id}>
+          : <>{visibleNotebooks.length > 0 && <div className="notebook-home-columns"><span>Name</span><span className="notebook-home-date-heading">Modified</span><span className="notebook-home-count-heading">Cells</span><span className="sr-only">Actions</span></div>}{visibleNotebooks.map(item => {
+        const openNotebook = () => void action(async () => { await saveHomeRename(); await load(item.id); });
+        const renameNotebook = () => void action(async () => { await saveHomeRename(); setRenamingId(item.id); setRenameTitle(item.title); });
+        const deleteNotebook = () => setPendingDelete({ kind: 'notebook', id: item.id, title: item.title });
+        return <ContextMenu key={item.id}><ContextMenuTrigger className="notebook-home-row">
         {renamingId === item.id ? <form onSubmit={event => { event.preventDefault(); void action(saveHomeRename); }}><Input ref={renameInputRef} aria-label="Notebook title" maxLength={120} autoFocus value={renameTitle} onChange={event => setRenameTitle(event.target.value)}/><Button size="small" disabled={busy}>Save</Button><Button variant="ghost" size="small" type="button" disabled={busy} onClick={() => setRenamingId(null)}>Cancel</Button></form>
-          : <><button className="notebook-home-open" title={item.title} disabled={busy} onClick={() => void action(async () => { await saveHomeRename(); await load(item.id); })}><BookOpen size={16}/><strong>{item.title}</strong></button><span className="notebook-home-meta"><span className="notebook-home-date">{new Date(item.updated_at).toLocaleString()}</span><span className="notebook-home-count"><span className="sr-only">Cells: </span>{item.block_count}<span className="notebook-home-count-unit" aria-hidden="true"> cells</span></span></span></>}
-        <DropdownMenu><DropdownMenuTrigger render={<Button variant="icon" aria-label={`Actions for ${item.title}`} title="Notebook actions" disabled={busy} />}><Ellipsis size={16}/></DropdownMenuTrigger><DropdownMenuContent>
-          <DropdownMenuItem disabled={busy || renamingId === item.id} onClick={() => void action(async () => { await saveHomeRename(); setRenamingId(item.id); setRenameTitle(item.title); })}>Rename</DropdownMenuItem>
+          : <><Button variant="ghost" className="notebook-home-open" title={item.title} disabled={busy} onClick={openNotebook}><BookOpen size={16}/><strong>{item.title}</strong></Button><span className="notebook-home-meta"><span className="notebook-home-date">{new Date(item.updated_at).toLocaleString()}</span><span className="notebook-home-count"><span className="sr-only">Cells: </span>{item.block_count}<span className="notebook-home-count-unit" aria-hidden="true"> cells</span></span></span></>}
+        <DropdownMenu><DropdownMenuTrigger render={<Button variant="icon" className="notebook-home-actions" aria-label={`Actions for ${item.title}`} title="Notebook actions" disabled={busy} />}><Ellipsis size={16}/></DropdownMenuTrigger><DropdownMenuContent>
+          <DropdownMenuItem disabled={busy || renamingId === item.id} onClick={renameNotebook}>Rename</DropdownMenuItem>
           <DropdownMenuSeparator />
-          <DropdownMenuItem destructive disabled={busy} onClick={() => setPendingDelete({ kind: 'notebook', id: item.id, title: item.title })}>Delete</DropdownMenuItem>
+          <DropdownMenuItem destructive disabled={busy} onClick={deleteNotebook}>Delete</DropdownMenuItem>
         </DropdownMenuContent></DropdownMenu>
-      </div>)}{!visibleNotebooks.length && <div className="notebook-home-empty"><BookOpen size={28}/><h2>{notebooks.length ? 'No matching notebooks' : 'Your notebooks start here'}</h2><p>{notebooks.length ? 'Try a different search.' : 'Write text and code, then add saved analytical results as your investigation grows.'}</p></div>}</>}</div>
+        </ContextMenuTrigger><ContextMenuContent>
+          <ContextMenuItem disabled={busy} onClick={openNotebook}>Open notebook</ContextMenuItem>
+          <ContextMenuItem disabled={busy || renamingId === item.id} onClick={renameNotebook}>Rename</ContextMenuItem>
+          <ContextMenuSeparator/>
+          <ContextMenuItem destructive disabled={busy} onClick={deleteNotebook}>Delete</ContextMenuItem>
+        </ContextMenuContent></ContextMenu>;
+      })}{!visibleNotebooks.length && <div className="notebook-home-empty"><BookOpen size={28}/><h2>{notebooks.length ? 'No matching notebooks' : 'Your notebooks start here'}</h2><p>{notebooks.length ? 'Try a different search.' : 'Write text and code, then add saved analytical results as your investigation grows.'}</p></div>}</>}</div>
     </> : <>
       <header className="notebook-editor-toolbar" aria-label="Notebook controls">
         <div className="notebook-toolbar-inner">
@@ -782,7 +790,7 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
             </div>
             {runAllProgress && <Button variant="secondary" size="small" aria-label="Stop running cells" onClick={() => void stopExecution()}><Square aria-hidden="true"/> Stop</Button>}
             {runAllProgress && <span className="notebook-save-status" role="status">Running {runAllProgress.current} of {runAllProgress.total}</span>}
-            <Button variant="secondary" size="small" aria-label={`Configure audit, ${auditMarkedIds.length} marked cells`} disabled={busy || auditBusy || (!auditMarkedIds.length && !auditDraft)} onClick={() => { setAuditError(''); setAuditDialogOpen(true); }}><BookmarkCheck aria-hidden="true"/> Audit {auditMarkedIds.length}</Button>
+          <Button variant="secondary" size="xs" aria-label={`Configure audit, ${auditMarkedIds.length} marked cells`} disabled={busy || auditBusy || (!auditMarkedIds.length && !auditDraft)} onClick={() => { setAuditError(''); setAuditDialogOpen(true); }}><BookmarkCheck aria-hidden="true"/> Audit {auditMarkedIds.length}</Button>
             <Button ref={auditHistoryButton} variant="ghost" size="small" onClick={showAudits}>Audit history</Button>
             {auditNotice && <span className="notebook-save-status" role="status">{auditNotice}</span>}
             <span className="notebook-save-status" role="status">{saveStatus}</span>
@@ -829,49 +837,44 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
         const label = block.kind === 'markdown' ? 'Text' : block.kind === 'code' ? 'Code' : 'Result';
           const sqlPanel = <SqlCodePanel sqlText={draft} sources={sources} result={sqlResults[block.id]} execution={codeExecutionForBlock(sqlExecutions, block.id)} error={sqlErrors[block.id]} running={sqlRunningBlock === block.id} disabled={busy || !!analysisRunId} canCancel={sqlCanCancel} resultName={sqlResultNames[block.id]} onResultNameChange={name => setSqlResultNames(current => ({ ...current, [block.id]: name }))} onRun={() => void executeCells([block])} onCancel={() => void cancelSql()}/>;
           const pythonPanel = <PythonCodePanel selected={readyPythonPath} result={pythonResults[block.id]} error={pythonErrors[block.id]} running={pythonRunningBlock === block.id} code={draft}/>;
-        return <Fragment key={block.id}><InsertionSlot disabled={busy} location={`before cell ${index + 1}`} insert={kind => void action(() => insert(kind, block.id, 'before'))}/><section ref={element => { cellRefs.current[block.id] = element; }} tabIndex={selected ? 0 : -1} aria-label={`${label} cell ${index + 1}`} className={`notebook-block${block.kind === 'code' ? ' notebook-block--code' : ''}${selected ? ' selected' : ''}${editing ? ' editing' : ''}`} onClick={event => onCellClick(event, block.id)}>
-          <div className={`notebook-block-toolbar${changed || deleteArmed === block.id ? ' has-state' : ''}`}>{(changed || deleteArmed === block.id) && <span className="notebook-cell-state">{changed && <em>Unsaved</em>}{deleteArmed === block.id && <em>Press D again to delete</em>}</span>}{block.kind === 'code' && <Combobox items={codeLanguages} value={language ?? 'python'} disabled={busy} itemToStringLabel={value => value === 'sql' ? 'SQL' : 'Python'}
-              onValueChange={value => {
-                if (!value) return;
+        const cellActions = (Item: typeof DropdownMenuItem, Separator: typeof DropdownMenuSeparator) => <>
+              {block.kind !== 'result' && <><Item onClick={() => { setSelectedId(block.id); editing ? commandMode() : setEditingId(block.id); }}>{editing ? 'Preview' : 'Edit'}</Item><Separator /></>}
+              <Item disabled={busy} onClick={() => void action(() => insert('code', block.id, 'before'))}>Insert Code above</Item>
+              <Item disabled={busy} onClick={() => void action(() => insert('markdown', block.id, 'before'))}>Insert Text above</Item>
+              <Item disabled={busy} onClick={() => void action(() => insert('code', block.id, 'after'))}>Insert Code below</Item>
+              <Item disabled={busy} onClick={() => void action(() => insert('markdown', block.id, 'after'))}>Insert Text below</Item>
+              <Separator />
+              <Item disabled={busy || auditBusy} onClick={() => toggleAuditCell(block.id)}>{auditMarkedIds.includes(block.id) ? 'Unmark for Audit' : 'Mark for Audit'}</Item>
+              <Separator />
+              <Item disabled={busy || index === 0} onClick={() => void action(() => move(block.id, 'up'))}>Move up</Item>
+              <Item disabled={busy || index === notebook.blocks.length - 1} onClick={() => void action(() => move(block.id, 'down'))}>Move down</Item>
+              <Separator />
+              {block.kind === 'code' && <><Item disabled={busy || !!analysisRunId} onClick={() => void action(() => clearOutputs(block.id))}>Clear Output</Item><Separator /></>}
+              <Item destructive disabled={busy} onClick={() => setPendingDelete({ kind: 'cell', id: block.id })}>Delete</Item>
+        </>;
+        return <Fragment key={block.id}><InsertionSlot disabled={busy} location={`before cell ${index + 1}`} insert={kind => void action(() => insert(kind, block.id, 'before'))}/><ContextMenu><ContextMenuTrigger render={<section/>} ref={element => { cellRefs.current[block.id] = element; }} tabIndex={selected ? 0 : -1} aria-label={`${label} cell ${index + 1}`} className={`notebook-block${block.kind === 'code' ? ' notebook-block--code' : ''}${selected ? ' selected' : ''}${editing ? ' editing' : ''}`} onClick={event => onCellClick(event, block.id)}>
+          <div className={`notebook-block-toolbar${changed || deleteArmed === block.id ? ' has-state' : ''}`}>{(changed || deleteArmed === block.id) && <span className="notebook-cell-state">{changed && <em>Unsaved</em>}{deleteArmed === block.id && <em>Press D again to delete</em>}</span>}{block.kind === 'code' && <Select aria-label={`Language for code cell ${index + 1}`} value={language ?? 'python'} disabled={busy}
+              onChange={event => {
+                const value = event.target.value;
+                if (value !== 'python' && value !== 'sql') return;
                 setLanguages(current => {
                   const next = { ...current };
                   if (value === block.language) delete next[block.id];
                   else next[block.id] = value;
                   return next;
                 });
-              }}>
-              <ComboboxTrigger aria-label={`Language for code cell ${index + 1}: ${language === 'sql' ? 'SQL' : 'Python'}`}>
-                {language === 'sql' ? 'SQL' : 'Python'}
-              </ComboboxTrigger>
-              <ComboboxContent>
-                <ComboboxInput aria-label="Filter code languages" placeholder="Find language"/>
-                <ComboboxEmpty>No matching language</ComboboxEmpty>
-                <ComboboxList>{(item: 'python' | 'sql') => <ComboboxItem key={item} value={item}>{item === 'sql' ? 'SQL' : 'Python'}</ComboboxItem>}</ComboboxList>
-              </ComboboxContent>
-            </Combobox>}
+              }}><option value="python">Python</option><option value="sql">SQL</option></Select>}
             {selected && !editing && block.kind !== 'result' && <Button variant="ghost" size="small" aria-label={`Edit ${label} cell ${index + 1}`} disabled={busy} onClick={event => { event.stopPropagation(); setEditingId(block.id); }}>Edit {label}</Button>}
             {block.kind === 'result' && block.execution_id && executions.find(item => item.id === block.execution_id) && <Button variant="ghost" size="small" disabled={busy || !!analysisRunId} onClick={event => { event.stopPropagation(); editResult(block, executions.find(item => item.id === block.execution_id)!); }}>Edit analysis</Button>}
             <DropdownMenu><DropdownMenuTrigger render={<Button variant="icon" aria-label={`Actions for cell ${index + 1}`} title="Cell actions" disabled={busy} />} onClick={() => select(block.id)}><Ellipsis aria-hidden="true"/></DropdownMenuTrigger><DropdownMenuContent>
-              {block.kind !== 'result' && <><DropdownMenuItem onClick={() => { setSelectedId(block.id); editing ? commandMode() : setEditingId(block.id); }}>{editing ? 'Preview' : 'Edit'}</DropdownMenuItem><DropdownMenuSeparator /></>}
-              <DropdownMenuItem disabled={busy} onClick={() => void action(() => insert('code', block.id, 'before'))}>Insert Code above</DropdownMenuItem>
-              <DropdownMenuItem disabled={busy} onClick={() => void action(() => insert('markdown', block.id, 'before'))}>Insert Text above</DropdownMenuItem>
-              <DropdownMenuItem disabled={busy} onClick={() => void action(() => insert('code', block.id, 'after'))}>Insert Code below</DropdownMenuItem>
-              <DropdownMenuItem disabled={busy} onClick={() => void action(() => insert('markdown', block.id, 'after'))}>Insert Text below</DropdownMenuItem>
-              <DropdownMenuSeparator />
-              <DropdownMenuItem disabled={busy || auditBusy} onClick={() => toggleAuditCell(block.id)}>{auditMarkedIds.includes(block.id) ? 'Unmark for Audit' : 'Mark for Audit'}</DropdownMenuItem>
-              <DropdownMenuSeparator />
-              <DropdownMenuItem disabled={busy || index === 0} onClick={() => void action(() => move(block.id, 'up'))}>Move up</DropdownMenuItem>
-              <DropdownMenuItem disabled={busy || index === notebook.blocks.length - 1} onClick={() => void action(() => move(block.id, 'down'))}>Move down</DropdownMenuItem>
-              <DropdownMenuSeparator />
-              {block.kind === 'code' && <><DropdownMenuItem disabled={busy || !!analysisRunId} onClick={() => void action(() => clearOutputs(block.id))}>Clear Output</DropdownMenuItem><DropdownMenuSeparator /></>}
-              <DropdownMenuItem destructive disabled={busy} onClick={() => setPendingDelete({ kind: 'cell', id: block.id })}>Delete</DropdownMenuItem>
+              {cellActions(DropdownMenuItem, DropdownMenuSeparator)}
             </DropdownMenuContent></DropdownMenu></div>
           {block.kind === 'code' ? <CodeGutter number={index + 1} state={runState} marked={auditMarkedIds.includes(block.id)} disabled={busy || !!analysisRunId} onRun={() => void executeCells([block])} onStop={() => void (language === 'sql' ? cancelSql() : interruptPython())}/> : auditMarkedIds.includes(block.id) && <span className="notebook-audit-gutter-mark notebook-audit-gutter-mark--standalone" role="img" aria-label="Marked for audit"><BookmarkCheck aria-hidden="true"/></span>}
           {block.kind === 'result' ? block.execution_id ? <ResultBlock key={block.execution_id} executionId={block.execution_id} execution={executions.find(item => item.id === block.execution_id)} sources={sources} initialResult={analysisResult?.execution.id === block.execution_id ? analysisResult : undefined}/> : <p>Execution reference unavailable.</p>
 : editing ? <div className={block.kind === 'code' ? 'notebook-code-frame' : 'notebook-text-frame'}><Textarea ref={editorRef} rows={Math.max(3, draft.split('\n').length + 1)} className={block.kind === 'code' ? 'notebook-code-editor' : ''} aria-label={`${label} cell ${index + 1} editor`} value={draft} readOnly={busy} spellCheck={block.kind === 'markdown'} onKeyDown={event => { if (block.kind !== 'code' || !['Tab', 'Enter'].includes(event.key) || event.ctrlKey || event.altKey || event.metaKey || (event.key === 'Enter' && event.shiftKey)) return; event.preventDefault(); const [value, start, end] = editCodeIndent(draft, event.currentTarget.selectionStart, event.currentTarget.selectionEnd, event.key as 'Tab' | 'Enter', event.shiftKey, language === 'sql' ? 'sql' : 'python'); setDrafts(current => ({ ...current, [block.id]: value })); cursor.current[block.id] = [start, end]; requestAnimationFrame(() => editorRef.current?.setSelectionRange(start, end)); }} onSelect={event => { cursor.current[block.id] = [event.currentTarget.selectionStart, event.currentTarget.selectionEnd]; }} onChange={event => { const value = event.target.value; setDrafts(current => { const next = { ...current }; if (value === block.content) delete next[block.id]; else next[block.id] = value; return next; }); }}/>{block.kind === 'code' && <div className="notebook-code-output">{language === 'sql' ? sqlPanel : pythonPanel}</div>}</div>
               : block.kind === 'markdown' ? <div className="notebook-preview" onDoubleClick={() => setEditingId(block.id)}><Markdown text={draft}/></div>
                 : <div className="notebook-code-preview"><div className="notebook-code-source"><pre>{draft || 'Press Enter to write code.'}</pre></div><div className="notebook-code-output">{language === 'sql' ? sqlPanel : pythonPanel}</div></div>}
-        </section></Fragment>;
+        </ContextMenuTrigger><ContextMenuContent>{cellActions(ContextMenuItem, ContextMenuSeparator)}</ContextMenuContent></ContextMenu></Fragment>;
       })}<InsertionSlot disabled={busy} location={notebook.blocks.length ? `after cell ${notebook.blocks.length}` : 'in the empty notebook'} insert={kind => void action(() => insert(kind, notebook.blocks.at(-1)?.id, notebook.blocks.length ? 'after' : undefined))}/>{!notebook.blocks.length && <div className="notebook-empty-hint"><p>Add a cell to begin this notebook.</p><div><Button disabled={busy} onClick={() => void action(() => insert('code'))}>+ Code</Button><Button disabled={busy} onClick={() => void action(() => insert('markdown'))}>+ Text</Button></div></div>}</div>
       <NotebookAnalysisForm sources={sources} sourceId={analysisSourceId} onSourceChange={id => { setAnalysisSourceId(id); setConfiguration(defaultConfiguration()); setTargetResultId(null); setAnalysisError(''); }} columns={columns} schemaLoading={schemaLoading} schemaError={schemaError} config={configuration} onConfigChange={setConfiguration} targetResultId={targetResultId} onNewResult={() => { setTargetResultId(null); setAnalysisNotice("The next run will add a new result cell."); }} running={!!analysisRunId} canCancel={analysisCanCancel} notice={analysisNotice} error={analysisError} onRun={() => void runAnalysis()} onCancel={() => void cancelAnalysis()}/>
       {!!executions.length && <div className="notebook-add"><label htmlFor="execution-select">Saved execution</label><Select id="execution-select" value={executionId} onChange={e => setExecutionId(e.target.value)}><option value="">Choose an execution</option>{executions.map(item => <option key={item.id} value={item.id}>{notebookExecutionLabel(item, sources)}</option>)}</Select><Button disabled={busy || !succeeded} onClick={() => void action(async () => { const block = await invoke<Block>('add_block', { notebookId: notebook.id, kind: 'result', content: '', executionId }); await reload(); setSelectedId(block.id); focusCell(block.id); })}>Add result</Button>{succeeded && <details className="notebook-execution-choice-details"><summary>Selected execution details</summary><small>Execution ID: {succeeded.id}<br/>Dataset ID: {succeeded.dataset_id}<br/>Source fingerprint: {succeeded.source_fingerprint}<br/>Recorded status: {succeeded.status}</small><div>Original parameters</div><pre>{succeeded.parameters}</pre></details>}</div>}

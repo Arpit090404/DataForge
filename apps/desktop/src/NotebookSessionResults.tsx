@@ -4,6 +4,7 @@ import { Braces, ChevronDown, Database, Table2 } from 'lucide-react';
 import { Button } from './components/ui/button';
 import { Badge } from './components/ui/badge';
 import { ConfirmationDialog } from './components/ui/dialog';
+import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from './components/ui/context-menu';
 import { SidebarMenuButton, SidebarMenuItem, SidebarMenuSub, SidebarMenuSubItem } from './components/ui/sidebar';
 import { pythonReference, resultAccessName, sqlReference } from './notebookDataRefs';
 
@@ -43,19 +44,25 @@ export function SessionResultItem({ item, source, selected, onSelect, onCopy, on
   item: SessionResult; source: string; selected: boolean; onSelect: () => void;
   onCopy: (language: 'SQL' | 'Python') => void; onRelease: () => void;
 }) {
-  return <div className="session-result-item">
+  return <ContextMenu><ContextMenuTrigger className="session-result-item">
     <span className={`session-result-glyph session-result-glyph--${item.operation_type === 'python' ? 'python' : 'sql'}`} title={item.operation_type === 'python' ? 'Python DataFrame' : 'SQL table'}>{item.operation_type === 'python' ? <Braces size={16} aria-hidden="true"/> : <Database size={16} aria-hidden="true"/>}</span>
-    <button className="session-result-select" aria-expanded={selected} aria-label={`${item.name ?? `result_${item.id.replaceAll('-', '')}`}, source ${source}, ${!item.available ? 'unavailable' : item.stale ? 'stale' : 'complete'}`} onClick={onSelect}>
+    <Button variant="ghost" className="session-result-select" aria-expanded={selected} aria-label={`${item.name ?? `result_${item.id.replaceAll('-', '')}`}, source ${source}, ${!item.available ? 'unavailable' : item.stale ? 'stale' : 'complete'}`} onClick={onSelect}>
       <span className="session-result-name">{item.name ?? `result_${item.id.replaceAll('-', '')}`}</span>
       <span className="session-result-meta">{source}</span>
-    </button>
+    </Button>
     {selected && <div className="session-result-details">
       <p><Badge variant={!item.available ? 'missing' : item.stale ? 'changed' : 'ready'}>{!item.available ? 'Unavailable' : item.stale ? 'Stale' : 'Complete'}</Badge> {!item.available ? 'Released or damaged result.' : item.stale ? 'An input has changed.' : 'Saved table, available after reopening the project.'} {item.row_count === null ? 'Rows unavailable.' : `${item.row_count.toLocaleString()} complete rows.`}</p>
       {!!item.columns.length && <div className="session-result-schema">{item.columns.map(column => <div key={column.name}><span>{column.name}</span><small>{column.data_type}</small></div>)}</div>}
       <div className="session-result-actions"><Button variant="ghost" size="small" disabled={!item.available} onClick={() => onCopy('SQL')}>Copy SQL</Button><Button variant="ghost" size="small" disabled={!item.available} onClick={() => onCopy('Python')}>Copy Python</Button>{item.available && <Button variant="ghost" size="small" onClick={onRelease}>Release</Button>}</div>
       <details><summary>Provenance</summary><dl><div><dt>Result ID</dt><dd>{item.id}</dd></div><div><dt>Execution ID</dt><dd>{item.execution_id}</dd></div><div><dt>Produced by</dt><dd>{item.operation_type.toUpperCase()}</dd></div><div><dt>Created</dt><dd>{item.created_at}</dd></div></dl><pre>{JSON.stringify({ inputs: item.provenance?.inputs ?? [], result_inputs: item.provenance?.result_inputs ?? [] }, null, 2)}</pre></details>
     </div>}
-  </div>;
+  </ContextMenuTrigger><ContextMenuContent>
+    <ContextMenuItem onClick={onSelect}>{selected ? 'Hide details' : 'Show details'}</ContextMenuItem>
+    <ContextMenuSeparator/>
+    <ContextMenuItem disabled={!item.available} onClick={() => onCopy('SQL')}>Copy SQL</ContextMenuItem>
+    <ContextMenuItem disabled={!item.available} onClick={() => onCopy('Python')}>Copy Python</ContextMenuItem>
+    {item.available && <ContextMenuItem destructive onClick={onRelease}>Release</ContextMenuItem>}
+  </ContextMenuContent></ContextMenu>;
 }
 
 export default function NotebookSessionResults({ projectId, datasets, revision, search, onReleased }: {

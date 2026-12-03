@@ -1,6 +1,6 @@
 import { Badge } from './components/ui/badge';
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell, TableEmpty } from './components/ui/table';
-import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent, type PointerEvent } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { open, save } from '@tauri-apps/plugin-dialog';
@@ -12,13 +12,14 @@ import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } 
 import { ConfirmationDialog, Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from './components/ui/dialog';
 import { Select } from './components/ui/select';
 import { Sidebar, SidebarContent, SidebarGroup, SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarMenuSub, SidebarMenuSubItem } from './components/ui/sidebar';
+import { SidebarResizeHandle } from './components/ui/sidebar-resize-handle';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from './components/ui/tabs';
 import NotebookWorkspace from './Notebook';
 import NotebookSessionResults from './NotebookSessionResults';
 import {
   Activity, Archive, ArrowRight, Download,
   ChevronDown, CircleAlert, ClipboardCheck, Database, Ellipsis, FilePlus2, FileSpreadsheet, FolderOpen,
-  LayoutDashboard, MessageSquare, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Maximize2, Minimize2,
+  LayoutDashboard, MessageSquare, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen,
   Plus, RefreshCw, Search, Table2, X, Minus, Square, Copy, Trash2,
 } from 'lucide-react';
 
@@ -48,6 +49,10 @@ const SIDEBAR_WIDTH_DEFAULT = 248;
 const SIDEBAR_WIDTH_MIN = 210;
 const SIDEBAR_WIDTH_MAX = 340;
 const SIDEBAR_WIDTH_KEY = 'dataforge:left-sidebar-width';
+const INSPECTOR_WIDTH_DEFAULT = 270;
+const INSPECTOR_WIDTH_MIN = 250;
+const INSPECTOR_WIDTH_MAX = 480;
+const INSPECTOR_WIDTH_KEY = 'dataforge:right-sidebar-width';
 const INSPECTOR_MEDIA = '(min-width: 1101px)';
 
 function subscribeInspectorWidth(onChange: () => void): () => void {
@@ -58,15 +63,11 @@ function subscribeInspectorWidth(onChange: () => void): () => void {
 
 function inspectorFits(): boolean { return window.matchMedia(INSPECTOR_MEDIA).matches; }
 
-function clampSidebarWidth(value: number): number {
-  return Math.min(SIDEBAR_WIDTH_MAX, Math.max(SIDEBAR_WIDTH_MIN, value));
-}
-
-function storedSidebarWidth(): number {
+function storedSidebarWidth(key: string, min: number, max: number, fallback: number): number {
   try {
-    const value = Number(window.localStorage.getItem(SIDEBAR_WIDTH_KEY));
-    return Number.isFinite(value) && value > 0 ? clampSidebarWidth(value) : SIDEBAR_WIDTH_DEFAULT;
-  } catch { return SIDEBAR_WIDTH_DEFAULT; }
+    const value = Number(window.localStorage.getItem(key));
+    return Number.isFinite(value) && value > 0 ? Math.min(max, Math.max(min, value)) : fallback;
+  } catch { return fallback; }
 }
 
 function errorMessage(error: unknown): string {
@@ -116,7 +117,7 @@ function ProjectDialog({ onClose, onCreate, busy }: { onClose: () => void; onCre
       <label className="field-label" htmlFor="project-location">Parent folder</label>
       <div className="folder-field"><Input id="project-location" value={location} readOnly placeholder="Choose a folder" /><Button type="button" variant="secondary" onClick={pickFolder} disabled={busy}>Browse</Button></div>
       {error && <div className="inline-error" role="alert"><CircleAlert size={16}/>{error}</div>}
-      <DialogFooter><Button type="button" variant="text" onClick={onClose} disabled={busy}>Cancel</Button><Button type="submit" variant="primary" loading={busy}>{busy ? 'Creating…' : 'Create project'}<ArrowRight size={16}/></Button></DialogFooter>
+      <DialogFooter><Button type="button" size="xs" variant="text" onClick={onClose} disabled={busy}>Cancel</Button><Button type="submit" size="xs" variant="primary" loading={busy}>{busy ? 'Creating…' : 'Create project'}<ArrowRight size={16}/></Button></DialogFooter>
     </form>
     </DialogContent>
   </Dialog>;
@@ -141,7 +142,7 @@ export default function App() {
     return () => window.removeEventListener('beforeunload', warn);
   }, [notebookDirty]);
   const [inspectorOpen, setInspectorOpen] = useState(true);
-  const [inspectorExpanded, setInspectorExpanded] = useState(false);
+
   const [inspectorToolsState, setInspectorToolsState] = useState<{ open: InspectorTool[]; selected: InspectorTool | null }>({ open: [], selected: null });
   const inspectorTool = inspectorToolsState.selected;
   const [auditInspectorTarget, setAuditInspectorTarget] = useState<HTMLDivElement | null>(null);
@@ -165,43 +166,15 @@ export default function App() {
     return () => { active = false; unlistenResize?.(); unlistenClose?.(); };
   }, []);
   function windowAction(action: Promise<void>) { void action.catch(e => setError(errorMessage(e))); }
-  const [sidebarWidth, setSidebarWidth] = useState(storedSidebarWidth);
+  const [sidebarWidth, setSidebarWidth] = useState(() => storedSidebarWidth(SIDEBAR_WIDTH_KEY, SIDEBAR_WIDTH_MIN, SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_DEFAULT));
+  const [inspectorWidth, setInspectorWidth] = useState(() => storedSidebarWidth(INSPECTOR_WIDTH_KEY, INSPECTOR_WIDTH_MIN, INSPECTOR_WIDTH_MAX, INSPECTOR_WIDTH_DEFAULT));
   const [resizingSidebar, setResizingSidebar] = useState(false);
-  const sidebarDrag = useRef<{ pointerId: number; x: number; width: number } | null>(null);
   useEffect(() => {
-    try { window.localStorage.setItem(SIDEBAR_WIDTH_KEY, String(sidebarWidth)); } catch { /* Layout remains usable when storage is unavailable. */ }
-  }, [sidebarWidth]);
-
-  function onSidebarPointerDown(event: PointerEvent<HTMLDivElement>) {
-    if (event.button !== 0) return;
-    sidebarDrag.current = { pointerId: event.pointerId, x: event.clientX, width: sidebarWidth };
-    event.currentTarget.setPointerCapture(event.pointerId);
-    setResizingSidebar(true);
-  }
-
-  function onSidebarPointerMove(event: PointerEvent<HTMLDivElement>) {
-    const drag = sidebarDrag.current;
-    if (drag?.pointerId === event.pointerId) setSidebarWidth(clampSidebarWidth(drag.width + event.clientX - drag.x));
-  }
-
-  function onSidebarPointerEnd(event: PointerEvent<HTMLDivElement>) {
-    if (sidebarDrag.current?.pointerId !== event.pointerId) return;
-    sidebarDrag.current = null;
-    setResizingSidebar(false);
-    if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
-  }
-
-  function onSidebarKeyDown(event: KeyboardEvent<HTMLDivElement>) {
-    const step = event.shiftKey ? 20 : 10;
-    let width: number;
-    if (event.key === 'ArrowLeft') width = sidebarWidth - step;
-    else if (event.key === 'ArrowRight') width = sidebarWidth + step;
-    else if (event.key === 'Home') width = SIDEBAR_WIDTH_MIN;
-    else if (event.key === 'End') width = SIDEBAR_WIDTH_MAX;
-    else return;
-    event.preventDefault();
-    setSidebarWidth(clampSidebarWidth(width));
-  }
+    try {
+      window.localStorage.setItem(SIDEBAR_WIDTH_KEY, String(sidebarWidth));
+      window.localStorage.setItem(INSPECTOR_WIDTH_KEY, String(inspectorWidth));
+    } catch { /* Layout remains usable when storage is unavailable. */ }
+  }, [sidebarWidth, inspectorWidth]);
   const [showCreate, setShowCreate] = useState(false);
   const [pendingProject, setPendingProject] = useState<'new' | 'open' | null>(null);
   const [pendingSource, setPendingSource] = useState<Dataset | null>(null);
@@ -337,29 +310,31 @@ export default function App() {
   const notebookMode = !!project && mode === 'Notebook';
   const inspectorVisible = inspectorCanShow && inspectorOpen;
   const visibleDatasets = sidebarSearch ? datasets.filter(item => item.name.toLowerCase().includes(sidebarSearch.trim().toLowerCase())) : datasets;
-  const welcome = <div className="welcome-state"><div className="welcome-icon"><Table2 size={28}/></div><h1>Start with a project.</h1><p>Create a local workspace for your data sources and analysis history. You can add a CSV after the project opens.</p><div className="welcome-actions"><Button variant="primary" size="small" onClick={() => requestProject('new')}><Plus size={16}/> Create project</Button><Button variant="secondary" size="small" onClick={() => requestProject('open')}><FolderOpen size={16}/> Open project</Button></div></div>;
+  const welcome = <div className="welcome-state"><div className="welcome-icon"><Table2 size={28}/></div><h1>Start with a project.</h1><p>Create a local workspace for your data sources and analysis history. You can add a CSV after the project opens.</p><div className="welcome-actions"><Button variant="primary" size="xs" onClick={() => requestProject('new')}><Plus size={16}/> Create project</Button><Button variant="secondary" size="xs" onClick={() => requestProject('open')}><FolderOpen size={16}/> Open project</Button></div></div>;
 
-  return <Tabs value={mode} onValueChange={next => { if (next === 'Chat' || next === 'Notebook' || next === 'Dashboard') selectMode(next); }} className={`app-shell${notebookMode ? ' notebook-mode' : ''}${!sidebarOpen ? ' sidebar-closed' : ''}${resizingSidebar ? ' resizing-sidebar' : ''}`} style={{ '--sidebar-width': `${sidebarWidth}px` } as CSSProperties}>
+  return <ContextMenu><ContextMenuTrigger render={<Tabs value={mode} onValueChange={next => { if (next === 'Chat' || next === 'Notebook' || next === 'Dashboard') selectMode(next); }} className={`app-shell${notebookMode ? ' notebook-mode' : ''}${!sidebarOpen ? ' sidebar-closed' : ''}${resizingSidebar ? ' resizing-sidebar' : ''}`} style={{ '--sidebar-width': `${sidebarWidth}px`, '--inspector-width': `${inspectorWidth}px` } as CSSProperties}/>}>
     <header className="topbar">
-      {!sidebarOpen && <div className="collapsed-brand"><div className="brand-mark" aria-hidden="true"><span/><span/><span/><span/></div><span data-tauri-drag-region>DataForge</span><IconButton label="Show project sidebar" aria-pressed={false} onClick={() => setSidebarOpen(true)}><PanelLeftOpen size={16}/></IconButton></div>}
+      {!sidebarOpen && <div className="collapsed-brand"><div className="brand-mark" aria-hidden="true"><span/><span/><span/><span/></div><span data-tauri-drag-region>DataForge</span></div>}
       <div className="titlebar-drag" data-tauri-drag-region aria-hidden="true" />
       <TabsList className="mode-switch" aria-label="Workspace mode">{(['Chat','Notebook','Dashboard'] as Mode[]).map(item => <TabsTrigger key={item} value={item}>{item}</TabsTrigger>)}</TabsList>
       <div className="titlebar-drag" data-tauri-drag-region aria-hidden="true" />
       <div className="top-actions">
         <IconButton label="New project" onClick={() => requestProject('new')}><Plus size={16}/></IconButton>
         <IconButton label="Open project" onClick={() => requestProject('open')}><FolderOpen size={16}/></IconButton>
+        <IconButton label={sidebarOpen ? 'Hide project sidebar' : 'Show project sidebar'} aria-pressed={sidebarOpen}
+          onClick={() => setSidebarOpen(open => !open)}>{sidebarOpen ? <PanelLeftClose aria-hidden="true"/> : <PanelLeftOpen aria-hidden="true"/>}</IconButton>
         <IconButton label={!inspectorCanShow ? 'Inspector unavailable at this window width' : inspectorVisible ? 'Hide inspector' : 'Show inspector'} aria-pressed={inspectorVisible} disabled={!inspectorCanShow} onClick={() => setInspectorOpen(open => !open)}>{inspectorVisible ? <PanelRightClose size={16}/> : <PanelRightOpen size={16}/>}</IconButton>
         <div className="window-controls" role="group" aria-label="Window controls">
-          <button type="button" aria-label="Minimize window" onClick={() => windowAction(getCurrentWindow().minimize())}><Minus size={16}/></button>
-          <button type="button" aria-label={maximized ? 'Restore window' : 'Maximize window'} onClick={() => windowAction(getCurrentWindow().toggleMaximize())}>{maximized ? <Copy size={14}/> : <Square size={14}/>}</button>
-          <button type="button" aria-label="Close window" className="window-close" onClick={() => windowAction(getCurrentWindow().close())}><X size={16}/></button>
+          <Button variant="icon" type="button" aria-label="Minimize window" onClick={() => windowAction(getCurrentWindow().minimize())}><Minus size={16}/></Button>
+          <Button variant="icon" type="button" aria-label={maximized ? 'Restore window' : 'Maximize window'} onClick={() => windowAction(getCurrentWindow().toggleMaximize())}>{maximized ? <Copy size={14}/> : <Square size={14}/>}</Button>
+          <Button variant="icon" type="button" aria-label="Close window" className="window-close" onClick={() => windowAction(getCurrentWindow().close())}><X size={16}/></Button>
         </div>
       </div>
     </header>
-    <div className={`body-grid${inspectorExpanded ? ' inspector-expanded' : ''} ${inspectorVisible ? '' : 'inspector-hidden'}${!sidebarOpen ? ' sidebar-hidden' : ''}`}>
+    <div className={`body-grid ${inspectorVisible ? '' : 'inspector-hidden'}${!sidebarOpen ? ' sidebar-hidden' : ''}`}>
       {sidebarOpen && <Sidebar aria-label="Workspace navigation">
         <SidebarHeader>
-          <div className="sidebar-brand"><div className="brand-mark" aria-hidden="true"><span/><span/><span/><span/></div><span className="sidebar-brand-name" data-tauri-drag-region>DataForge</span><IconButton label="Hide project sidebar" aria-pressed={true} onClick={() => setSidebarOpen(false)}><PanelLeftClose size={16}/></IconButton></div>
+          <div className="sidebar-brand"><div className="brand-mark" aria-hidden="true"><span/><span/><span/><span/></div><span className="sidebar-brand-name" data-tauri-drag-region>DataForge</span></div>
           <div className="sidebar-project-name" title={project?.name ?? 'No project open'}>{project?.name ?? 'No project open'}</div>
           <InputGroup>
             <InputGroupInput aria-label="Search sources and session results" value={sidebarSearch} onChange={event => setSidebarSearch(event.target.value)} onKeyDown={event => { if (event.key === 'Escape') setSidebarSearch(''); }} placeholder="Search" />
@@ -390,8 +365,8 @@ export default function App() {
                   <IconButton label={sourcesOpen ? 'Collapse sources' : 'Expand sources'} aria-expanded={sourcesOpen} aria-controls="sidebar-sources" onClick={() => setSourcesOpen(value => !value)}><ChevronDown size={16} className={sourcesOpen ? 'sidebar-chevron open' : 'sidebar-chevron'}/></IconButton>
                 </div>
                 <SidebarMenuSub id="sidebar-sources" hidden={!sourcesOpen}>
-                  {project ? datasets.length ? visibleDatasets.map(item => <SidebarMenuSubItem key={item.id}><ContextMenu><ContextMenuTrigger className="source-context-trigger"><button className={`source-item ${selectedId === item.id ? 'selected' : ''}`} onClick={() => selectDataset(item.id)}>
-                    <FileSpreadsheet size={16}/><span className="source-copy"><span className="source-name" title={item.name}>{item.name}</span><span className="source-meta">CSV · {byteSize(item.size_bytes)}</span></span><span className={`status-dot ${item.status}`} aria-hidden="true"/>{item.status !== 'ready' && <Badge variant={item.status} className="source-status">{item.status === 'changed' ? 'Changed' : 'Missing'}</Badge>}</button></ContextMenuTrigger><ContextMenuContent>
+                  {project ? datasets.length ? visibleDatasets.map(item => <SidebarMenuSubItem key={item.id}><ContextMenu><ContextMenuTrigger className="source-context-trigger"><Button variant="ghost" className={`source-item ${selectedId === item.id ? 'selected' : ''}`} onClick={() => selectDataset(item.id)}>
+                    <FileSpreadsheet size={16}/><span className="source-copy"><span className="source-name" title={item.name}>{item.name}</span><span className="source-meta">CSV · {byteSize(item.size_bytes)}</span></span><span className={`status-dot ${item.status}`} aria-hidden="true"/>{item.status !== 'ready' && <Badge variant={item.status} className="source-status">{item.status === 'changed' ? 'Changed' : 'Missing'}</Badge>}</Button></ContextMenuTrigger><ContextMenuContent>
                       <ContextMenuItem onClick={() => selectDataset(item.id)}><FileSpreadsheet aria-hidden="true"/> Inspect source</ContextMenuItem>
                       <ContextMenuItem destructive disabled={!!busy} onClick={() => setPendingSource(item)}><Trash2 aria-hidden="true"/> Remove from project</ContextMenuItem>
                     </ContextMenuContent></ContextMenu></SidebarMenuSubItem>)
@@ -404,7 +379,8 @@ export default function App() {
             </SidebarMenu>
           </SidebarGroup>
         </SidebarContent>
-        <div className="sidebar-resize-handle" role="separator" aria-label="Resize left sidebar" aria-orientation="vertical" aria-valuemin={SIDEBAR_WIDTH_MIN} aria-valuemax={SIDEBAR_WIDTH_MAX} aria-valuenow={sidebarWidth} aria-valuetext={`${sidebarWidth} pixels`} tabIndex={0} onPointerDown={onSidebarPointerDown} onPointerMove={onSidebarPointerMove} onPointerUp={onSidebarPointerEnd} onPointerCancel={onSidebarPointerEnd} onLostPointerCapture={onSidebarPointerEnd} onDoubleClick={() => setSidebarWidth(SIDEBAR_WIDTH_DEFAULT)} onKeyDown={onSidebarKeyDown}/>
+        <SidebarResizeHandle side="left" width={sidebarWidth} min={SIDEBAR_WIDTH_MIN} max={SIDEBAR_WIDTH_MAX}
+          defaultWidth={SIDEBAR_WIDTH_DEFAULT} onWidth={setSidebarWidth} onResize={setResizingSidebar}/>
       </Sidebar>}
 
       <main className="main-workspace">
@@ -414,10 +390,12 @@ export default function App() {
           <TabsContent value="Notebook" keepMounted className="workspace-panel">{!project ? welcome : <div className="notebook-surface"><NotebookWorkspace key={projectSession} active={mode === 'Notebook'} projectId={project.id} projectName={project.name} auditInspectorTarget={inspectorVisible && inspectorTool === 'audit' ? auditInspectorTarget : null} onShowNotebook={() => setMode('Notebook')} onShowAudit={() => { if (!inspectorCanShow) return false; openInspectorTool('audit'); return true; }} sources={datasets} onDirtyChange={setNotebookDirty} onResultsChange={() => setResultRevision(value => value + 1)} /></div>}</TabsContent>
           <TabsContent value="Dashboard" keepMounted className="workspace-panel">{!project ? welcome : <ModeEmpty mode="Dashboard" onAddSource={registerCsv} hasSources={datasets.length > 0} />}</TabsContent>
         </div>
-        {!notebookMode && <div className="composer"><div className="composer-box"><div className="composer-heading"><MessageSquare size={14}/> Agent workspace unavailable</div><div className="composer-row"><span>Connect an agent in a later release to investigate with chat.</span><button disabled aria-label="Send unavailable"><ArrowRight size={16}/></button></div></div><div className="composer-note">No data is sent to an AI provider in this version.</div></div>}
+        {!notebookMode && <div className="composer"><div className="composer-box"><div className="composer-heading"><MessageSquare size={14}/> Agent workspace unavailable</div><div className="composer-row"><span>Connect an agent in a later release to investigate with chat.</span><Button variant="icon" disabled aria-label="Send unavailable"><ArrowRight size={16}/></Button></div></div><div className="composer-note">No data is sent to an AI provider in this version.</div></div>}
       </main>
 
       {inspectorVisible && <aside className="inspector" aria-label="Context inspector">
+        <SidebarResizeHandle side="right" width={inspectorWidth} min={INSPECTOR_WIDTH_MIN} max={INSPECTOR_WIDTH_MAX}
+          defaultWidth={INSPECTOR_WIDTH_DEFAULT} onWidth={setInspectorWidth} onResize={setResizingSidebar}/>
         <Tabs value={inspectorTool} onValueChange={value => {
           if (value === 'data' || value === 'audit') setInspectorToolsState(previous => ({ ...previous, selected: value }));
         }} className="audit-inspector-tabs">
@@ -435,10 +413,6 @@ export default function App() {
               </DropdownMenuItem>)}</DropdownMenuContent>
             </DropdownMenu>
             {inspectorTool && <IconButton label="Close active sidebar tab" onClick={closeInspectorTool}><X aria-hidden="true"/></IconButton>}
-            <IconButton className="inspector-expand" label={inspectorExpanded ? 'Restore inspector width' : 'Expand inspector'}
-              aria-pressed={inspectorExpanded} onClick={() => setInspectorExpanded(expanded => !expanded)}>
-              {inspectorExpanded ? <Minimize2 aria-hidden="true"/> : <Maximize2 aria-hidden="true"/>}
-            </IconButton>
           </div>
           {!inspectorToolsState.open.length && <div className="notebook-tool-picker">
             <h2>Open a tool</h2>
@@ -461,7 +435,13 @@ export default function App() {
     <ConfirmationDialog open={pendingProject !== null} title="Discard unsaved notebook edits?" description={`Your unsaved notebook edits will be lost if you ${pendingProject === 'new' ? 'create' : 'open'} another project.`} confirmLabel="Discard edits" destructive onCancel={() => setPendingProject(null)} onConfirm={confirmProject}/>
     <ConfirmationDialog open={pendingSource !== null} title="Remove source from project?" description={`${pendingSource?.name ?? 'This source'} will be removed from this project's source list. The original CSV file and saved execution history will remain. Re-adding it later creates a new registration.`} confirmLabel="Remove source" destructive busy={!!busy} onCancel={() => setPendingSource(null)} onConfirm={() => void removeSource()}/>
     <ConfirmationDialog open={pendingClose} title="Discard unsaved notebook edits?" description="Your unsaved notebook edits will be lost if you close DataForge." confirmLabel="Discard edits and close" destructive onCancel={() => setPendingClose(false)} onConfirm={() => { allowClose.current = true; void getCurrentWindow().close().catch(e => { allowClose.current = false; setError(errorMessage(e)); setPendingClose(false); }); }}/>
-  </Tabs>;
+  </ContextMenuTrigger>
+    <ContextMenuContent>
+      <ContextMenuItem onClick={() => setSidebarOpen(open => !open)}>{sidebarOpen ? 'Hide project sidebar' : 'Show project sidebar'}</ContextMenuItem>
+      <ContextMenuItem disabled={!inspectorCanShow} onClick={() => setInspectorOpen(open => !open)}>{inspectorVisible ? 'Hide inspector' : 'Show inspector'}</ContextMenuItem>
+      <ContextMenuItem onClick={() => requestProject('open')}>Open project</ContextMenuItem>
+    </ContextMenuContent>
+  </ContextMenu>;
 }
 
 function ModeEmpty({ mode, onAddSource, hasSources }: { mode: Mode; onAddSource: () => void; hasSources: boolean }) {
@@ -691,10 +671,10 @@ function AnalyticsPanel({ dataset, columns, onSelectExecution }: { dataset: Data
       {history.filter(item => item.dataset_id === dataset.id).length
         ? <div className="history-list">{history.filter(item => item.dataset_id === dataset.id).map(item => {
           const description = describeExecution(item);
-          return <button key={item.id} className={selectedExecution?.id === item.id ? 'selected' : ''} onClick={() => setSelectedExecution(item)} aria-pressed={selectedExecution?.id === item.id}>
+          return <Button variant="ghost" key={item.id} className={selectedExecution?.id === item.id ? 'selected' : ''} onClick={() => setSelectedExecution(item)} aria-pressed={selectedExecution?.id === item.id}>
             <span className="history-operation"><strong>{description.operation}</strong><span>{description.configuration.map(([label, value]) => `${label}: ${value}`).join(' · ') || 'Configuration unavailable'}</span></span>
             <small><span className={`execution-status status-${item.status}`}>{executionStatus(item.status)}</span> · {new Date(item.started_at).toLocaleString()} · {description.duration}</small>
-          </button>;
+          </Button>;
         })}</div>
         : <TableEmpty>No analytical operations have been run for this source.</TableEmpty>}
       {selectedExecution && selectedDescription && <div className="execution-details">
