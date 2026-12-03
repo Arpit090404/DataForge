@@ -14,30 +14,30 @@ const MAX_INPUTS: usize = 8;
 
 #[derive(Serialize, Deserialize)]
 pub(in crate::audit) struct Material {
-    cell_id: String,
+    pub(in crate::audit) cell_id: String,
     notebook_id: String,
-    role: String,
+    pub(in crate::audit) role: String,
     reason: Option<String>,
-    kind: String,
+    pub(in crate::audit) kind: String,
     language: Option<String>,
-    content_hash: Option<String>,
+    pub(in crate::audit) content_hash: Option<String>,
     saved_revision: Option<String>,
-    execution_id: Option<String>,
-    execution: Option<Value>,
-    output: Option<Value>,
-    sources: Vec<Value>,
-    limitations: Vec<String>,
+    pub(in crate::audit) execution_id: Option<String>,
+    pub(in crate::audit) execution: Option<Value>,
+    pub(in crate::audit) output: Option<Value>,
+    pub(in crate::audit) sources: Vec<Value>,
+    pub(in crate::audit) limitations: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct ContextPackage {
-    version: u32,
+    pub(in crate::audit) version: u32,
     audit_id: String,
     investigation_id: String,
     objective: String,
-    cells: Vec<Material>,
-    evidence: Vec<Value>,
-    excluded_cell_ids: Vec<String>,
+    pub(in crate::audit) cells: Vec<Material>,
+    pub(in crate::audit) evidence: Vec<Value>,
+    pub(in crate::audit) excluded_cell_ids: Vec<String>,
     freshness: String,
     freshness_reasons: Vec<String>,
 }
@@ -232,12 +232,23 @@ pub(in crate::audit) fn pin(conn: &Connection, project: &Path, run: &AuditRun, m
 pub(crate) fn get(project: &Path, id: &str) -> Result<ContextPackage> {
     let conn = db(project)?;
     let run = super::load(&conn, project, id)?;
+    let mut package = read_pinned(&conn, id)?;
+    package.freshness = run.freshness;
+    package.freshness_reasons = run.freshness_reasons;
+    Ok(package)
+}
+
+pub(in crate::audit) fn read_pinned(conn: &Connection, id: &str) -> Result<ContextPackage> {
     let payload: String = conn.query_row("SELECT payload FROM audit_context_packages WHERE audit_id=?1", [id], |r| r.get(0))
         .optional().map_err(|_| storage_error())?
         .ok_or_else(|| error("audit_context_missing", "Confirm a new audit scope to create a context package."))?;
-    let mut package: ContextPackage = serde_json::from_str(&payload).map_err(|_| storage_error())?;
-    package.freshness = run.freshness;
-    package.freshness_reasons = run.freshness_reasons;
+    if payload.len() > 12 * 1024 * 1024 {
+        return Err(error("audit_package_limit", "The pinned package exceeds its byte budget."));
+    }
+    let package: ContextPackage = serde_json::from_str(&payload).map_err(|_| storage_error())?;
+    if package.version != 1 || package.audit_id != id || package.cells.len() > MAX_CELLS {
+        return Err(error("invalid_audit_package", "The pinned package does not match the supported audit scope."));
+    }
     Ok(package)
 }
 

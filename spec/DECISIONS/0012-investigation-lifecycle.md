@@ -1,6 +1,6 @@
 # ADR 0012: Host-owned investigation lifecycle and Analytical Audit
 
-- Status: Phases 1–3 implemented. Analyst-controlled audit direction accepted by product revision on 2026-12-01; audit Phase 1 scope records and freshness are implemented; package assembly, checks, and provider workflow below remain proposed. ACP Phase 4 is paused with its partial no-go proof retained. Autonomous execution is outside the active product scope.
+- Status: Phases 1–3 implemented. Analyst-controlled audit direction accepted by product revision on 2026-12-01; audit scope, freshness, context packages, and the local deterministic runner are implemented. Provider workflow remains proposed. ACP Phase 4 is paused with its partial no-go proof retained. Autonomous execution is outside the active product scope.
 - Date: 2026-11-30
 
 ## Current decision: analyst-controlled Analytical Audit (2026-12-01)
@@ -29,7 +29,7 @@ Reuse existing project SQLite, investigation ownership, authorization patterns, 
 
 ### Lifecycle and freshness
 
-Proposed run states are draft, ready after scope confirmation, running, cancel_requested, and completed/failed/cancelled/interrupted. AI submission additionally requires a valid disclosure confirmation. Starting claims a stable request/run identity once; duplicate submissions must not create duplicate reviews. Cancellation prevents late responses from publishing. Reopening preserves completed records, marks unfinished runs interrupted, and never silently resends provider data; retry is a new manually confirmed run linked to the earlier attempt.
+Run states are draft, ready after scope confirmation, running, cancel_requested, and completed/failed/cancelled/interrupted. The deterministic runner claims a ready audit once and publishes versioned observations in the same transaction as completion. AI submission additionally requires a valid disclosure confirmation. Starting claims a stable request/run identity once; duplicate submissions must not create duplicate reviews. Cancellation prevents late responses from publishing. Reopening preserves completed records, marks unfinished runs interrupted, and never silently resends provider data; retry is a new manually confirmed run linked to the earlier attempt.
 
 Freshness is independent of completion. Compare pinned target and included-context content/language, selected/latest execution identity, input fingerprints and relevant schema/result versions with current records. An edit or rerun marks the previous audit outdated even when output values appear identical; deleting a cell or releasing evidence also exposes unavailable references. Unrelated edits and excluded suggestions do not invalidate the run. During an in-flight review, preserve its pinned package and mark the resulting review outdated if relevant state changed. Never retarget old citations to a new execution or alias. Explain each outdated reason and retain historical findings. Current means the reviewed material still matches, not that the analysis is correct.
 
