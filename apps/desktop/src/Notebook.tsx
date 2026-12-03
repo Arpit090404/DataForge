@@ -12,6 +12,7 @@ import { ConfirmationDialog } from './components/ui/dialog';
 import { Input } from './components/ui/input';
 import { Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator } from './components/ui/breadcrumb';
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from './components/ui/popover';
+import { Combobox, ComboboxTrigger, ComboboxContent, ComboboxInput, ComboboxList, ComboboxItem, ComboboxEmpty } from './components/ui/combobox';
 import { Select } from './components/ui/select';
 import { Textarea } from './components/ui/textarea';
 import { Tooltip, TooltipContent, TooltipTrigger } from './components/ui/tooltip';
@@ -34,6 +35,8 @@ import { BookOpen, BookmarkCheck, Check, ChevronDown, CircleCheck, CircleX, Cloc
 
 type Execution = { id: string; dataset_id: string; operation_type: string; parameters: string; started_at: string; completed_at: string | null; status: string; result_row_count: number | null; error_summary: string | null; duckdb_version: string | null; source_fingerprint: string };
 type Result = { execution: Execution; columns: { name: string; data_type: string }[]; rows: (string | null)[][]; total_rows: number | null; has_more: boolean; restored?: boolean };
+const codeLanguages = ['python', 'sql'] as const;
+
 type Block = { id: string; notebook_id: string; position: number; kind: 'markdown' | 'code' | 'result'; content: string; language: 'python' | 'sql' | null; execution_id: string | null; created_at: string; updated_at: string };
 type Notebook = { id: string; title: string; created_at: string; updated_at: string; blocks: Block[] };
 type Summary = { id: string; title: string; updated_at: string; block_count: number };
@@ -170,7 +173,7 @@ function ResultBlock({ executionId, execution: historyExecution, sources, initia
   </div>;
 }
 
-export default function NotebookWorkspace({ active, onDirtyChange, onResultsChange, projectId, projectName, sources, auditInspectorTarget, onShowAudit }: { active: boolean; onDirtyChange: (dirty: boolean) => void; onResultsChange: () => void; projectId: string; projectName?: string; sources: Source[]; auditInspectorTarget?: HTMLElement | null; onShowAudit?: () => boolean }) {
+export default function NotebookWorkspace({ active, onDirtyChange, onResultsChange, projectId, projectName, sources, auditInspectorTarget, onShowAudit, onShowNotebook }: { active: boolean; onDirtyChange: (dirty: boolean) => void; onResultsChange: () => void; projectId: string; projectName?: string; sources: Source[]; auditInspectorTarget?: HTMLElement | null; onShowAudit?: () => boolean; onShowNotebook?: () => void }) {
   const pythonPreferenceKey = `dataforge.notebook.python:${projectId}`;
   const [notebooks, setNotebooks] = useState<Summary[]>([]);
   const [listStatus, setListStatus] = useState<'loading' | 'retrying' | 'ready' | 'error'>('loading');
@@ -664,8 +667,9 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
     else void action(async () => { await saveHomeRename(); await invoke('delete_notebook', { id: target.id }); await refresh(); });
   }
   function openAuditReport() {
+    onShowNotebook?.();
     if (auditReportOpen) return;
-    notebookScroll.current = notebookViewport.current?.scrollTop ?? 0;
+    if (active) notebookScroll.current = notebookViewport.current?.scrollTop ?? 0;
     setAuditReportOpen(true);
   }
   function showAudits() {
@@ -725,7 +729,7 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
   const succeeded = executions.find(item => item.id === executionId);
   const visibleNotebooks = sortNotebooks(filterNotebooks(notebooks, search), sort);
   const saveStatus = savingNotebook ? 'Saving…' : dirty ? 'Unsaved changes' : 'Saved';
-  return <><div ref={notebookViewport} hidden={auditReportOpen} className={`notebook-workspace ${notebook ? 'notebook-editor' : 'notebook-home'}`} onKeyDown={onKeyDown}>
+  return <><div ref={notebookViewport} onScroll={event => { if (active && !auditReportOpen) notebookScroll.current = event.currentTarget.scrollTop; }} hidden={auditReportOpen} className={`notebook-workspace ${notebook ? 'notebook-editor' : 'notebook-home'}`} onKeyDown={onKeyDown}>
     {error && notebook && <div className="inline-error" role="alert">{error}</div>}
     {!notebook ? <>
       <div className="notebook-heading"><span className="eyebrow">{projectName ?? 'Current project'}</span><div className="notebook-heading-title"><h1>Notebooks</h1><Button variant="primary" size="small" disabled={busy || listStatus !== 'ready'} onClick={() => void action(async () => { await saveHomeRename(); const next = await invoke<Notebook>('create_notebook', { title: 'Untitled Notebook' }); setNotebook(next); setTitle(next.title); setSelectedId(null); setEditingId(null); setAuditDraft(null); setAuditMarkedIds([]); setAuditContext([]); setAuditObjective(''); setTargetResultId(null); setAnalysisSourceId(''); setAnalysisResult(null); setConfiguration(defaultConfiguration()); await refresh(); })}><Plus size={16}/> New Notebook</Button></div><p>Keep notes, code, and saved analytical results together.</p></div>
@@ -826,7 +830,25 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
           const sqlPanel = <SqlCodePanel sqlText={draft} sources={sources} result={sqlResults[block.id]} execution={codeExecutionForBlock(sqlExecutions, block.id)} error={sqlErrors[block.id]} running={sqlRunningBlock === block.id} disabled={busy || !!analysisRunId} canCancel={sqlCanCancel} resultName={sqlResultNames[block.id]} onResultNameChange={name => setSqlResultNames(current => ({ ...current, [block.id]: name }))} onRun={() => void executeCells([block])} onCancel={() => void cancelSql()}/>;
           const pythonPanel = <PythonCodePanel selected={readyPythonPath} result={pythonResults[block.id]} error={pythonErrors[block.id]} running={pythonRunningBlock === block.id} code={draft}/>;
         return <Fragment key={block.id}><InsertionSlot disabled={busy} location={`before cell ${index + 1}`} insert={kind => void action(() => insert(kind, block.id, 'before'))}/><section ref={element => { cellRefs.current[block.id] = element; }} tabIndex={selected ? 0 : -1} aria-label={`${label} cell ${index + 1}`} className={`notebook-block${block.kind === 'code' ? ' notebook-block--code' : ''}${selected ? ' selected' : ''}${editing ? ' editing' : ''}`} onClick={event => onCellClick(event, block.id)}>
-          <div className={`notebook-block-toolbar${changed || deleteArmed === block.id ? ' has-state' : ''}`}>{(changed || deleteArmed === block.id) && <span className="notebook-cell-state">{changed && <em>Unsaved</em>}{deleteArmed === block.id && <em>Press D again to delete</em>}</span>}{block.kind === 'code' && <Select aria-label={`Language for code cell ${index + 1}`} value={language ?? 'python'} disabled={busy} onChange={event => { const value = event.target.value as 'python' | 'sql'; setLanguages(current => { const next = { ...current }; if (value === block.language) delete next[block.id]; else next[block.id] = value; return next; }); }}><option value="python">Python</option><option value="sql">SQL</option></Select>}
+          <div className={`notebook-block-toolbar${changed || deleteArmed === block.id ? ' has-state' : ''}`}>{(changed || deleteArmed === block.id) && <span className="notebook-cell-state">{changed && <em>Unsaved</em>}{deleteArmed === block.id && <em>Press D again to delete</em>}</span>}{block.kind === 'code' && <Combobox items={codeLanguages} value={language ?? 'python'} disabled={busy} itemToStringLabel={value => value === 'sql' ? 'SQL' : 'Python'}
+              onValueChange={value => {
+                if (!value) return;
+                setLanguages(current => {
+                  const next = { ...current };
+                  if (value === block.language) delete next[block.id];
+                  else next[block.id] = value;
+                  return next;
+                });
+              }}>
+              <ComboboxTrigger aria-label={`Language for code cell ${index + 1}: ${language === 'sql' ? 'SQL' : 'Python'}`}>
+                {language === 'sql' ? 'SQL' : 'Python'}
+              </ComboboxTrigger>
+              <ComboboxContent>
+                <ComboboxInput aria-label="Filter code languages" placeholder="Find language"/>
+                <ComboboxEmpty>No matching language</ComboboxEmpty>
+                <ComboboxList>{(item: 'python' | 'sql') => <ComboboxItem key={item} value={item}>{item === 'sql' ? 'SQL' : 'Python'}</ComboboxItem>}</ComboboxList>
+              </ComboboxContent>
+            </Combobox>}
             {selected && !editing && block.kind !== 'result' && <Button variant="ghost" size="small" aria-label={`Edit ${label} cell ${index + 1}`} disabled={busy} onClick={event => { event.stopPropagation(); setEditingId(block.id); }}>Edit {label}</Button>}
             {block.kind === 'result' && block.execution_id && executions.find(item => item.id === block.execution_id) && <Button variant="ghost" size="small" disabled={busy || !!analysisRunId} onClick={event => { event.stopPropagation(); editResult(block, executions.find(item => item.id === block.execution_id)!); }}>Edit analysis</Button>}
             <DropdownMenu><DropdownMenuTrigger render={<Button variant="icon" aria-label={`Actions for cell ${index + 1}`} title="Cell actions" disabled={busy} />} onClick={() => select(block.id)}><Ellipsis aria-hidden="true"/></DropdownMenuTrigger><DropdownMenuContent>
@@ -858,11 +880,12 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
     <ConfirmationDialog open={pendingOutputAction !== null} title={pendingOutputAction === 'cleanup' ? 'Permanently clean up saved outputs?' : 'Clear all Code outputs?'} description={pendingOutputAction === 'cleanup' ? `Permanently remove ${outputUsage?.reclaimable_blobs ?? 0} unused blobs (${((outputUsage?.reclaimable_bytes ?? 0) / 1024).toFixed(1)} KiB) from this project? Execution records remain.` : 'Hide all saved Code outputs in this notebook? Execution records remain. Unused storage can be reclaimed separately.'} confirmLabel={pendingOutputAction === 'cleanup' ? 'Clean up' : 'Clear outputs'} destructive onCancel={() => setPendingOutputAction(null)} onConfirm={() => { const selected=pendingOutputAction; setPendingOutputAction(null); if (selected) void action(() => selected === 'cleanup' ? cleanupOutputs() : clearOutputs()); }}/>
     <ConfirmationDialog open={pendingDelete !== null} title={pendingDelete?.kind === 'notebook' ? 'Delete notebook?' : 'Delete cell?'} description={pendingDelete?.kind === 'notebook' ? `Delete “${pendingDelete.title}” and all its cells? This cannot be undone.` : 'Delete this cell? This cannot be undone.'} confirmLabel="Delete" destructive onCancel={() => setPendingDelete(null)} onConfirm={confirmDelete}/>
   </div>
-  {!notebook && active && auditInspectorTarget && createPortal(<p className="audit-sidebar-content">Open a notebook to see its audit history.</p>, auditInspectorTarget)}
+  {!notebook && auditInspectorTarget && createPortal(<p className="audit-sidebar-content">Open a notebook to see its audit history.</p>, auditInspectorTarget)}
   {notebook && <NotebookAuditResults key={notebook.id} notebookId={notebook.id} blocks={notebook.blocks}
     active={active} inspectorTarget={auditInspectorTarget} reportOpen={auditReportOpen}
     onExpand={openAuditReport} onBack={closeAuditReport} confirmed={confirmedAudit}
     onCell={id => {
+      onShowNotebook?.();
       if (editingId && editorRef.current) cursor.current[editingId] = [editorRef.current.selectionStart, editorRef.current.selectionEnd];
       select(id);
       closeAuditReport(id);

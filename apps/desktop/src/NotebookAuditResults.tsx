@@ -3,7 +3,8 @@ import { createPortal } from 'react-dom';
 import { invoke } from '@tauri-apps/api/core';
 import { ArrowLeft, ArrowUpRight, CircleAlert, Maximize2, RefreshCw } from 'lucide-react';
 import { Button, IconButton } from './components/ui/button';
-import { Select } from './components/ui/select';
+import { Badge } from './components/ui/badge';
+import { SelectRoot, SelectContent, SelectItem, SelectTrigger, SelectValue } from './components/ui/select';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from './components/ui/tabs';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from './components/ui/table';
 import { groupAuditFindings } from './notebookAudit';
@@ -96,7 +97,7 @@ export function NotebookAuditResults({ notebookId, blocks, active, inspectorTarg
   const [reportState, setReportState] = useState<{ id: string; value?: AuditReport | null; error?: string }>();
   const [scopeState, setScopeState] = useState<{ id: string; value?: AuditPackage; error?: string }>();
   const heading = useRef<HTMLHeadingElement>(null);
-  const visible = active && !!(inspectorTarget || reportOpen);
+  const visible = !!inspectorTarget || (active && reportOpen);
   const current = history.find(run => run.id === selectedId) ?? history[0];
   const currentId = current?.id;
   const status = current?.status;
@@ -189,22 +190,29 @@ export function NotebookAuditResults({ notebookId, blocks, active, inspectorTarg
       : <span>{cellName(id)}</span>;
   }
 
+  const historyItems = history.map(run => ({
+    value: run.id,
+    label: `${run.objective} · ${new Date(run.confirmed_at ?? run.created_at).toLocaleString()}${run.freshness === 'outdated' ? ' · Outdated' : ''}`,
+  }));
   const historyControls = <div className="audit-history">
-    <label>Audit history<Select value={currentId ?? ''} disabled={!history.length} onChange={event => {
-      setSelectedId(event.target.value); setActionError('');
-    }}>
-      {!history.length && <option value="">No saved audits</option>}
-      {history.map(run => <option key={run.id} value={run.id}>{run.objective} · {new Date(run.confirmed_at ?? run.created_at).toLocaleString()}{run.freshness === 'outdated' ? ' · Outdated' : ''}</option>)}
-    </Select></label>
+    <div className="audit-history-field">
+      <span>Audit history</span>
+      <SelectRoot items={historyItems} value={currentId ?? null} disabled={!history.length} onValueChange={id => {
+        if (id) { setSelectedId(id); setActionError(''); }
+      }}>
+        <SelectTrigger aria-label="Audit history"><SelectValue placeholder="No saved audits"/></SelectTrigger>
+        <SelectContent>{historyItems.map(item => <SelectItem key={item.value} value={item.value}>{item.label}</SelectItem>)}</SelectContent>
+      </SelectRoot>
+    </div>
     <IconButton label="Refresh audit history" onClick={() => setRefresh(value => value + 1)}><RefreshCw aria-hidden="true"/></IconButton>
   </div>;
 
   function runInfo(run: AuditRun) {
     return <>
       <div className="audit-actions" role="status">
-        <strong>{statusLabel[run.status]}</strong>
+        <Badge variant={run.status === 'failed' ? 'missing' : run.status === 'completed' ? 'ready' : 'outline'}>{statusLabel[run.status]}</Badge>
         {pending === run.id && run.status === 'ready' && <span>Starting…</span>}
-        {run.freshness === 'outdated' && <strong className="audit-outdated">Outdated</strong>}
+        {run.freshness === 'outdated' && <Badge variant="changed">Outdated</Badge>}
       </div>
       <div className="audit-actions">
         {run.status === 'ready' && <Button size="small" variant="primary" disabled={!!pending || live} onClick={() => void act(false, run)}>Run checks</Button>}
@@ -251,9 +259,9 @@ export function NotebookAuditResults({ notebookId, blocks, active, inspectorTarg
   const empty = !current && !historyError && <p role="status">{loaded ? 'Confirm an audit scope to begin.' : 'Loading audits…'}</p>;
   const errors = <>{historyError && <p className="inline-error" role="alert">{historyError}</p>}{actionError && <p className="inline-error" role="alert">{actionError}</p>}</>;
   return <>
-    {inspectorTarget && active && createPortal(<div className="audit-sidebar-content">
+    {inspectorTarget && createPortal(<div className="audit-sidebar-content">
       <header className="audit-sidebar-heading"><h2>Audit results</h2>
-        {current && !reportOpen && <IconButton label="Expand audit report" onClick={onExpand}><Maximize2 aria-hidden="true"/></IconButton>}
+        {current && (!reportOpen || !active) && <IconButton label="Expand audit report" onClick={onExpand}><Maximize2 aria-hidden="true"/></IconButton>}
       </header>
       {historyControls}{errors}{empty}
       {current && <>
@@ -268,7 +276,7 @@ export function NotebookAuditResults({ notebookId, blocks, active, inspectorTarg
           </div>
         </div>)}
         {report?.value && !highlights.length && <p>{groups.passed.length ? 'All recorded checks passed.' : 'No checks were recorded.'}</p>}
-        {!reportOpen && <Button className="audit-open-report" size="small" variant="secondary" onClick={onExpand}>Open full report</Button>}
+        {(!reportOpen || !active) && <Button className="audit-open-report" size="small" variant="secondary" onClick={onExpand}>Open full report</Button>}
       </>}
     </div>, inspectorTarget)}
     {reportOpen && <section className="audit-report" aria-labelledby="audit-report-heading">

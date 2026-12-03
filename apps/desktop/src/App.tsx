@@ -18,16 +18,16 @@ import NotebookSessionResults from './NotebookSessionResults';
 import {
   Activity, Archive, ArrowRight, Download,
   ChevronDown, CircleAlert, ClipboardCheck, Database, Ellipsis, FilePlus2, FileSpreadsheet, FolderOpen,
-  LayoutDashboard, MessageSquare, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen,
+  LayoutDashboard, MessageSquare, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Maximize2, Minimize2,
   Plus, RefreshCw, Search, Table2, X, Minus, Square, Copy, Trash2,
 } from 'lucide-react';
 
 type Mode = 'Chat' | 'Notebook' | 'Dashboard';
-const notebookTools = [
+const inspectorTools = [
   { id: 'data', label: 'Data Explorer', icon: Database },
   { id: 'audit', label: 'Audit', icon: ClipboardCheck },
 ] as const;
-type NotebookTool = (typeof notebookTools)[number]['id'];
+type InspectorTool = (typeof inspectorTools)[number]['id'];
 type Status = 'ready' | 'missing' | 'changed';
 type Project = { id: string; name: string; path: string; created_at: string };
 type Dataset = { id: string; name: string; path: string; size_bytes: number; registered_at: string; fingerprint: string; status: Status };
@@ -141,9 +141,9 @@ export default function App() {
     return () => window.removeEventListener('beforeunload', warn);
   }, [notebookDirty]);
   const [inspectorOpen, setInspectorOpen] = useState(true);
-  const [notebookInspectorOpen, setNotebookInspectorOpen] = useState(false);
-  const [notebookToolsState, setNotebookToolsState] = useState<{ open: NotebookTool[]; selected: NotebookTool | null }>({ open: [], selected: null });
-  const notebookInspector = notebookToolsState.selected;
+  const [inspectorExpanded, setInspectorExpanded] = useState(false);
+  const [inspectorToolsState, setInspectorToolsState] = useState<{ open: InspectorTool[]; selected: InspectorTool | null }>({ open: [], selected: null });
+  const inspectorTool = inspectorToolsState.selected;
   const [auditInspectorTarget, setAuditInspectorTarget] = useState<HTMLDivElement | null>(null);
   const inspectorCanShow = useSyncExternalStore(subscribeInspectorWidth, inspectorFits);
   const [sidebarOpen, setSidebarOpen] = useState(true);
@@ -297,9 +297,9 @@ export default function App() {
     finally { setBusy(null); }
   }
 
-  async function selectDataset(id: string, keepNotebook = false) {
+  async function selectDataset(id: string, keepMode = false) {
     const serial = ++requestSerial.current;
-    if (mode === 'Notebook' && !keepNotebook) setMode('Chat');
+    if (mode === 'Notebook' && !keepMode) setMode('Chat');
     setSelectedId(id); setInspection(null); setInspectedExecution(null); setError(null);
     setBusy('Reading CSV');
     try {
@@ -321,13 +321,13 @@ export default function App() {
     setSelectedId(null); setInspection(null); setMode(next); setError(null); setBusy(null);
   }
 
-  function openNotebookTool(id: NotebookTool) {
-    setNotebookToolsState(previous => ({ open: previous.open.includes(id) ? previous.open : [...previous.open, id], selected: id }));
-    setNotebookInspectorOpen(true);
+  function openInspectorTool(id: InspectorTool) {
+    setInspectorToolsState(previous => ({ open: previous.open.includes(id) ? previous.open : [...previous.open, id], selected: id }));
+    setInspectorOpen(true);
   }
 
-  function closeNotebookTool() {
-    setNotebookToolsState(previous => {
+  function closeInspectorTool() {
+    setInspectorToolsState(previous => {
       const index = previous.open.findIndex(id => id === previous.selected);
       const open = previous.open.filter(id => id !== previous.selected);
       return { open, selected: open[Math.min(index, open.length - 1)] ?? null };
@@ -335,7 +335,7 @@ export default function App() {
   }
 
   const notebookMode = !!project && mode === 'Notebook';
-  const inspectorVisible = inspectorCanShow && (mode === 'Notebook' ? notebookMode && notebookInspectorOpen : inspectorOpen);
+  const inspectorVisible = inspectorCanShow && inspectorOpen;
   const visibleDatasets = sidebarSearch ? datasets.filter(item => item.name.toLowerCase().includes(sidebarSearch.trim().toLowerCase())) : datasets;
   const welcome = <div className="welcome-state"><div className="welcome-icon"><Table2 size={28}/></div><h1>Start with a project.</h1><p>Create a local workspace for your data sources and analysis history. You can add a CSV after the project opens.</p><div className="welcome-actions"><Button variant="primary" size="small" onClick={() => requestProject('new')}><Plus size={16}/> Create project</Button><Button variant="secondary" size="small" onClick={() => requestProject('open')}><FolderOpen size={16}/> Open project</Button></div></div>;
 
@@ -348,7 +348,7 @@ export default function App() {
       <div className="top-actions">
         <IconButton label="New project" onClick={() => requestProject('new')}><Plus size={16}/></IconButton>
         <IconButton label="Open project" onClick={() => requestProject('open')}><FolderOpen size={16}/></IconButton>
-        {(mode !== 'Notebook' || notebookMode) && <IconButton label={!inspectorCanShow ? 'Inspector unavailable at this window width' : inspectorVisible ? 'Hide inspector' : 'Show inspector'} aria-pressed={inspectorVisible} disabled={!inspectorCanShow} onClick={() => mode === 'Notebook' ? setNotebookInspectorOpen(open => !open) : setInspectorOpen(open => !open)}>{inspectorVisible ? <PanelRightClose size={16}/> : <PanelRightOpen size={16}/>}</IconButton>}
+        <IconButton label={!inspectorCanShow ? 'Inspector unavailable at this window width' : inspectorVisible ? 'Hide inspector' : 'Show inspector'} aria-pressed={inspectorVisible} disabled={!inspectorCanShow} onClick={() => setInspectorOpen(open => !open)}>{inspectorVisible ? <PanelRightClose size={16}/> : <PanelRightOpen size={16}/>}</IconButton>
         <div className="window-controls" role="group" aria-label="Window controls">
           <button type="button" aria-label="Minimize window" onClick={() => windowAction(getCurrentWindow().minimize())}><Minus size={16}/></button>
           <button type="button" aria-label={maximized ? 'Restore window' : 'Maximize window'} onClick={() => windowAction(getCurrentWindow().toggleMaximize())}>{maximized ? <Copy size={14}/> : <Square size={14}/>}</button>
@@ -356,7 +356,7 @@ export default function App() {
         </div>
       </div>
     </header>
-    <div className={`body-grid ${inspectorVisible ? '' : 'inspector-hidden'}${!sidebarOpen ? ' sidebar-hidden' : ''}`}>
+    <div className={`body-grid${inspectorExpanded ? ' inspector-expanded' : ''} ${inspectorVisible ? '' : 'inspector-hidden'}${!sidebarOpen ? ' sidebar-hidden' : ''}`}>
       {sidebarOpen && <Sidebar aria-label="Workspace navigation">
         <SidebarHeader>
           <div className="sidebar-brand"><div className="brand-mark" aria-hidden="true"><span/><span/><span/><span/></div><span className="sidebar-brand-name" data-tauri-drag-region>DataForge</span><IconButton label="Hide project sidebar" aria-pressed={true} onClick={() => setSidebarOpen(false)}><PanelLeftClose size={16}/></IconButton></div>
@@ -391,7 +391,7 @@ export default function App() {
                 </div>
                 <SidebarMenuSub id="sidebar-sources" hidden={!sourcesOpen}>
                   {project ? datasets.length ? visibleDatasets.map(item => <SidebarMenuSubItem key={item.id}><ContextMenu><ContextMenuTrigger className="source-context-trigger"><button className={`source-item ${selectedId === item.id ? 'selected' : ''}`} onClick={() => selectDataset(item.id)}>
-                    <FileSpreadsheet size={16}/><span className="source-copy"><span className="source-name" title={item.name}>{item.name}</span><span className="source-meta">CSV · {byteSize(item.size_bytes)}</span></span><span className={`status-dot ${item.status}`} aria-hidden="true"/>{item.status !== 'ready' && <span className="source-status">{item.status}</span>}</button></ContextMenuTrigger><ContextMenuContent>
+                    <FileSpreadsheet size={16}/><span className="source-copy"><span className="source-name" title={item.name}>{item.name}</span><span className="source-meta">CSV · {byteSize(item.size_bytes)}</span></span><span className={`status-dot ${item.status}`} aria-hidden="true"/>{item.status !== 'ready' && <Badge variant={item.status} className="source-status">{item.status === 'changed' ? 'Changed' : 'Missing'}</Badge>}</button></ContextMenuTrigger><ContextMenuContent>
                       <ContextMenuItem onClick={() => selectDataset(item.id)}><FileSpreadsheet aria-hidden="true"/> Inspect source</ContextMenuItem>
                       <ContextMenuItem destructive disabled={!!busy} onClick={() => setPendingSource(item)}><Trash2 aria-hidden="true"/> Remove from project</ContextMenuItem>
                     </ContextMenuContent></ContextMenu></SidebarMenuSubItem>)
@@ -411,49 +411,50 @@ export default function App() {
         {error && <div className="error-banner" role="alert"><CircleAlert size={16}/><span>{error}</span><IconButton label="Dismiss error" onClick={() => setError(null)}><X size={16}/></IconButton></div>}
         <div className="workspace-content">
           <TabsContent value="Chat" keepMounted className="workspace-panel">{!project ? welcome : selected ? <><DatasetWorkspace dataset={selected} inspection={inspection} busy={busy} onRefresh={() => selectDataset(selected.id)} />{inspection && <AnalyticsPanel key={selected.id} dataset={selected} columns={inspection.columns} onSelectExecution={setInspectedExecution} />}</> : <ModeEmpty mode="Chat" onAddSource={registerCsv} hasSources={datasets.length > 0} />}</TabsContent>
-          <TabsContent value="Notebook" keepMounted className="workspace-panel">{!project ? welcome : <div className="notebook-surface"><NotebookWorkspace key={projectSession} active={mode === 'Notebook'} projectId={project.id} projectName={project.name} auditInspectorTarget={notebookMode && inspectorVisible && notebookInspector === 'audit' ? auditInspectorTarget : null} onShowAudit={() => { if (!inspectorCanShow) return false; openNotebookTool('audit'); return true; }} sources={datasets} onDirtyChange={setNotebookDirty} onResultsChange={() => setResultRevision(value => value + 1)} /></div>}</TabsContent>
+          <TabsContent value="Notebook" keepMounted className="workspace-panel">{!project ? welcome : <div className="notebook-surface"><NotebookWorkspace key={projectSession} active={mode === 'Notebook'} projectId={project.id} projectName={project.name} auditInspectorTarget={inspectorVisible && inspectorTool === 'audit' ? auditInspectorTarget : null} onShowNotebook={() => setMode('Notebook')} onShowAudit={() => { if (!inspectorCanShow) return false; openInspectorTool('audit'); return true; }} sources={datasets} onDirtyChange={setNotebookDirty} onResultsChange={() => setResultRevision(value => value + 1)} /></div>}</TabsContent>
           <TabsContent value="Dashboard" keepMounted className="workspace-panel">{!project ? welcome : <ModeEmpty mode="Dashboard" onAddSource={registerCsv} hasSources={datasets.length > 0} />}</TabsContent>
         </div>
         {!notebookMode && <div className="composer"><div className="composer-box"><div className="composer-heading"><MessageSquare size={14}/> Agent workspace unavailable</div><div className="composer-row"><span>Connect an agent in a later release to investigate with chat.</span><button disabled aria-label="Send unavailable"><ArrowRight size={16}/></button></div></div><div className="composer-note">No data is sent to an AI provider in this version.</div></div>}
       </main>
 
       {inspectorVisible && <aside className="inspector" aria-label="Context inspector">
-        {notebookMode ? <Tabs value={notebookInspector} onValueChange={value => {
-          if (value === 'data' || value === 'audit') setNotebookToolsState(previous => ({ ...previous, selected: value }));
+        <Tabs value={inspectorTool} onValueChange={value => {
+          if (value === 'data' || value === 'audit') setInspectorToolsState(previous => ({ ...previous, selected: value }));
         }} className="audit-inspector-tabs">
           <div className="notebook-tool-bar">
-            {!!notebookToolsState.open.length && <TabsList className="notebook-tool-tabs" aria-label="Open Notebook tools">
-              {notebookToolsState.open.map(id => {
-                const tool = notebookTools.find(item => item.id === id)!;
+            {!!inspectorToolsState.open.length && <TabsList className="notebook-tool-tabs" aria-label="Open inspector tools">
+              {inspectorToolsState.open.map(id => {
+                const tool = inspectorTools.find(item => item.id === id)!;
                 return <TabsTrigger key={id} value={id}><tool.icon aria-hidden="true"/><span>{tool.label}</span></TabsTrigger>;
               })}
             </TabsList>}
             <DropdownMenu>
               <DropdownMenuTrigger render={<Button variant="icon" aria-label="Open sidebar tool" title="Open sidebar tool"/>}><Plus aria-hidden="true"/></DropdownMenuTrigger>
-              <DropdownMenuContent align="start">{notebookTools.map(tool => <DropdownMenuItem key={tool.id} onClick={() => openNotebookTool(tool.id)}>
+              <DropdownMenuContent align="start">{inspectorTools.map(tool => <DropdownMenuItem key={tool.id} onClick={() => openInspectorTool(tool.id)}>
                 <tool.icon aria-hidden="true"/>{tool.label}
               </DropdownMenuItem>)}</DropdownMenuContent>
             </DropdownMenu>
-            {notebookInspector && <IconButton label="Close active sidebar tab" onClick={closeNotebookTool}><X aria-hidden="true"/></IconButton>}
+            {inspectorTool && <IconButton label="Close active sidebar tab" onClick={closeInspectorTool}><X aria-hidden="true"/></IconButton>}
+            <IconButton className="inspector-expand" label={inspectorExpanded ? 'Restore inspector width' : 'Expand inspector'}
+              aria-pressed={inspectorExpanded} onClick={() => setInspectorExpanded(expanded => !expanded)}>
+              {inspectorExpanded ? <Minimize2 aria-hidden="true"/> : <Maximize2 aria-hidden="true"/>}
+            </IconButton>
           </div>
-          {!notebookToolsState.open.length && <div className="notebook-tool-picker">
+          {!inspectorToolsState.open.length && <div className="notebook-tool-picker">
             <h2>Open a tool</h2>
-            {notebookTools.map(tool => <Button key={tool.id} size="small" variant="ghost" onClick={() => openNotebookTool(tool.id)}>
+            {inspectorTools.map(tool => <Button key={tool.id} size="small" variant="ghost" onClick={() => openInspectorTool(tool.id)}>
               <tool.icon aria-hidden="true"/>{tool.label}
             </Button>)}
           </div>}
-          {notebookToolsState.open.includes('data') && <TabsContent value="data" keepMounted className="audit-inspector-panel">
-            <div className="audit-source-picker"><Select aria-label="Explorer source" value={selectedId ?? ''} onChange={event => {
+          {inspectorToolsState.open.includes('data') && <TabsContent value="data" keepMounted className="audit-inspector-panel">
+            <div className="audit-source-picker"><Select aria-label="Explorer source" value={selectedId ?? ''} disabled={!project} onChange={event => {
               if (event.target.value) void selectDataset(event.target.value, true);
               else { requestSerial.current++; setSelectedId(null); setInspection(null); setBusy(null); }
             }}><option value="">Select a source</option>{datasets.map(dataset => <option key={dataset.id} value={dataset.id}>{dataset.name}</option>)}</Select></div>
-            {selected ? <DatasetInspector dataset={selected} inspection={inspection} execution={null}/> : <p className="audit-source-picker">Choose a registered source to view its details.</p>}
+            {selected ? <DatasetInspector dataset={selected} inspection={inspection} execution={inspectedExecution?.dataset_id === selected.id ? inspectedExecution : null}/> : <p className="audit-source-picker">Choose a registered source to view its details.</p>}
           </TabsContent>}
-          {notebookToolsState.open.includes('audit') && <TabsContent value="audit" className="audit-inspector-panel"><div ref={setAuditInspectorTarget}/></TabsContent>}
-        </Tabs> : <>
-          <div className="inspector-header"><span>INSPECTOR</span></div>
-          {selected ? <DatasetInspector dataset={selected} inspection={inspection} execution={inspectedExecution?.dataset_id === selected.id ? inspectedExecution : null}/> : <div className="inspector-empty"><div className="inspector-empty-icon"><Search size={20}/></div><strong>Nothing selected</strong><p>Select a source to see its details and column profile.</p></div>}
-        </>}
+          {inspectorToolsState.open.includes('audit') && <TabsContent value="audit" className="audit-inspector-panel"><div ref={setAuditInspectorTarget}>{!project && <p className="audit-source-picker">Open a project to see its audit history.</p>}</div></TabsContent>}
+        </Tabs>
       </aside>}
     </div>
     {showCreate && <ProjectDialog onClose={() => setShowCreate(false)} onCreate={createProject} busy={!!busy}/>}
@@ -472,7 +473,7 @@ function ModeEmpty({ mode, onAddSource, hasSources }: { mode: Mode; onAddSource:
 }
 
 function DatasetWorkspace({ dataset, inspection, busy, onRefresh }: { dataset: Dataset; inspection: Inspection | null; busy: string | null; onRefresh: () => void }) {
-  return <div className="dataset-workspace"><div className="dataset-title-row"><div><span className="eyebrow">REGISTERED SOURCE / CSV</span><h1>{dataset.name}</h1><div className="dataset-subtitle"><Badge status={dataset.status}>{dataset.status === 'ready' ? 'Ready' : dataset.status === 'changed' ? 'Changed' : 'Missing'}</Badge><span>{byteSize(dataset.size_bytes)}</span><span>Read-only source</span></div></div><Button variant="secondary" size="small" onClick={onRefresh} disabled={!!busy}><RefreshCw size={14}/> Check source</Button></div>
+  return <div className="dataset-workspace"><div className="dataset-title-row"><div><span className="eyebrow">REGISTERED SOURCE / CSV</span><h1>{dataset.name}</h1><div className="dataset-subtitle"><Badge variant={dataset.status}>{dataset.status === 'ready' ? 'Ready' : dataset.status === 'changed' ? 'Changed' : 'Missing'}</Badge><span>{byteSize(dataset.size_bytes)}</span><span>Read-only source</span></div></div><Button variant="secondary" size="small" onClick={onRefresh} disabled={!!busy}><RefreshCw size={14}/> Check source</Button></div>
     {dataset.status !== 'ready' ? <div className="source-warning"><CircleAlert size={20}/><div><strong>{dataset.status === 'missing' ? 'Source file is missing' : 'Source file has changed'}</strong><p>{dataset.status === 'missing' ? 'DataForge cannot find the original CSV at its registered location.' : 'The file no longer matches the registered fingerprint. Its preview is paused; DataForge will not silently refresh it.'}</p></div></div>
     : busy === 'Reading CSV' && !inspection ? <div className="loading-state"><Activity size={20}/> Reading a bounded preview and profiling columns…</div>
     : inspection ? <><section className="data-section"><div className="content-section-heading"><div><h2>Data preview</h2><p>First {inspection.rows.length} rows{inspection.row_count_exact && inspection.row_count !== null ? ` of ${inspection.row_count.toLocaleString()}` : ` · at least ${inspection.scanned_rows.toLocaleString()} scanned`}</p></div><span className="section-tag">{inspection.preview_truncated ? 'TRUNCATED PREVIEW' : 'COMPLETE PREVIEW'}</span></div>{inspection.columns.length ? <div className="table-scroll"><Table><TableHeader><TableRow><TableHead className="row-number">#</TableHead>{inspection.columns.map((column, index) => <TableHead key={`${column.name}-${index}`}><span>{column.name || '(unnamed)'}</span><small>{column.data_type}</small></TableHead>)}</TableRow></TableHeader><TableBody>{inspection.rows.map((row, rowIndex) => <TableRow key={rowIndex}><TableCell className="row-number">{rowIndex + 1}</TableCell>{row.map((value, colIndex) => <TableCell key={colIndex} title={value ?? 'null'}>{value === null || value === '' ? <span className="null-value">{value === null ? 'null' : 'empty'}</span> : value}</TableCell>)}</TableRow>)}</TableBody></Table>{inspection.rows.length === 0 && <TableEmpty>This CSV has column headers but no data rows.</TableEmpty>}</div> : <TableEmpty>This CSV is empty.</TableEmpty>}</section><section className="data-section profile-section"><div className="content-section-heading"><div><h2>Column profile</h2><p>{inspection.row_count_exact ? 'Counts cover the entire file.' : `Statistics cover ${inspection.scanned_rows.toLocaleString()} scanned rows.`}</p></div><span className="section-tag">{inspection.row_count_exact ? 'EXACT' : 'PARTIAL'}</span></div><div className="profile-grid">{inspection.columns.map((column, index) => <div className="profile-row" key={`${column.name}-${index}`}><div className="profile-name"><span className="profile-field-icon"><Table2 size={14}/></span><strong>{column.name || '(unnamed)'}</strong><small>{column.data_type}</small></div><div className="profile-metric"><span>Nulls</span><strong>{column.null_count.toLocaleString()}</strong></div><div className="profile-metric"><span>Distinct{column.distinct_exact ? '' : ' ≥'}</span><strong>{column.distinct_count.toLocaleString()}</strong></div><div className="profile-metric"><span>Min</span><strong>{shortNumber(column.min)}</strong></div><div className="profile-metric"><span>Max</span><strong>{shortNumber(column.max)}</strong></div><div className="profile-metric"><span>Mean</span><strong>{shortNumber(column.mean)}</strong></div><div className="profile-metric"><span>Median</span><strong>{shortNumber(column.median)}</strong></div></div>)}</div></section></>
@@ -481,7 +482,7 @@ function DatasetWorkspace({ dataset, inspection, busy, onRefresh }: { dataset: D
 }
 
 function DatasetInspector({ dataset, inspection, execution }: { dataset: Dataset; inspection: Inspection | null; execution: Execution | null }) {
-  return <div className="inspector-body"><div className="inspector-source-icon"><FileSpreadsheet size={20}/></div><h2>{dataset.name}</h2><Badge status={dataset.status}>{dataset.status === 'ready' ? 'Ready' : dataset.status === 'changed' ? 'Changed' : 'Missing'}</Badge><div className="inspector-divider"/><div className="inspector-group"><span className="group-label">SOURCE DETAILS</span><dl><div><dt>Format</dt><dd>CSV</dd></div><div><dt>Size</dt><dd>{byteSize(dataset.size_bytes)}</dd></div><div><dt>Registered</dt><dd>{new Date(dataset.registered_at).toLocaleString()}</dd></div><div><dt>Fingerprint</dt><dd className="mono" title={dataset.fingerprint}>{dataset.fingerprint.slice(0, 14)}…</dd></div></dl><div className="path-block" title={dataset.path}>{dataset.path}</div></div><div className="inspector-divider"/><div className="inspector-group"><span className="group-label">COLUMNS {inspection ? `· ${inspection.columns.length}` : ''}</span>{inspection ? <div className="inspector-columns">{inspection.columns.map((column, index) => <div key={`${column.name}-${index}`}><span>{column.name || '(unnamed)'}</span><small>{column.data_type}</small></div>)}</div> : <p className="inspector-hint">{dataset.status === 'ready' ? 'Column details will appear after inspection.' : 'Source must be available and unchanged for inspection.'}</p>}</div>{execution && <><div className="inspector-divider"/><div className="inspector-group"><span className="group-label">SELECTED EXECUTION</span><dl><div><dt>Status</dt><dd>{execution.status}</dd></div><div><dt>Rows returned</dt><dd>{execution.result_row_count ?? '—'}</dd></div><div><dt>Engine</dt><dd>{execution.duckdb_version ? `DuckDB ${execution.duckdb_version}` : '—'}</dd></div><div><dt>Started</dt><dd>{new Date(execution.started_at).toLocaleString()}</dd></div></dl></div></>}</div>;
+  return <div className="inspector-body"><div className="inspector-source-icon"><FileSpreadsheet size={20}/></div><h2>{dataset.name}</h2><Badge variant={dataset.status}>{dataset.status === 'ready' ? 'Ready' : dataset.status === 'changed' ? 'Changed' : 'Missing'}</Badge><div className="inspector-divider"/><div className="inspector-group"><span className="group-label">SOURCE DETAILS</span><dl><div><dt>Format</dt><dd>CSV</dd></div><div><dt>Size</dt><dd>{byteSize(dataset.size_bytes)}</dd></div><div><dt>Registered</dt><dd>{new Date(dataset.registered_at).toLocaleString()}</dd></div><div><dt>Fingerprint</dt><dd className="mono" title={dataset.fingerprint}>{dataset.fingerprint.slice(0, 14)}…</dd></div></dl><div className="path-block" title={dataset.path}>{dataset.path}</div></div><div className="inspector-divider"/><div className="inspector-group"><span className="group-label">COLUMNS {inspection ? `· ${inspection.columns.length}` : ''}</span>{inspection ? <div className="inspector-columns">{inspection.columns.map((column, index) => <div key={`${column.name}-${index}`}><span>{column.name || '(unnamed)'}</span><small>{column.data_type}</small></div>)}</div> : <p className="inspector-hint">{dataset.status === 'ready' ? 'Column details will appear after inspection.' : 'Source must be available and unchanged for inspection.'}</p>}</div>{execution && <><div className="inspector-divider"/><div className="inspector-group"><span className="group-label">SELECTED EXECUTION</span><dl><div><dt>Status</dt><dd>{execution.status}</dd></div><div><dt>Rows returned</dt><dd>{execution.result_row_count ?? '—'}</dd></div><div><dt>Engine</dt><dd>{execution.duckdb_version ? `DuckDB ${execution.duckdb_version}` : '—'}</dd></div><div><dt>Started</dt><dd>{new Date(execution.started_at).toLocaleString()}</dd></div></dl></div></>}</div>;
 }
 
 type FilterGroup = { op: 'and' | 'or'; conditions: FilterExpr[] };

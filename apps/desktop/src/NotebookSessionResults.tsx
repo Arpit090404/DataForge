@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { Braces, ChevronDown, Database, Table2 } from 'lucide-react';
 import { Button } from './components/ui/button';
+import { Badge } from './components/ui/badge';
 import { ConfirmationDialog } from './components/ui/dialog';
 import { SidebarMenuButton, SidebarMenuItem, SidebarMenuSub, SidebarMenuSubItem } from './components/ui/sidebar';
 import { pythonReference, resultAccessName, sqlReference } from './notebookDataRefs';
@@ -49,7 +50,7 @@ export function SessionResultItem({ item, source, selected, onSelect, onCopy, on
       <span className="session-result-meta">{source}</span>
     </button>
     {selected && <div className="session-result-details">
-      <p>{!item.available ? 'Unavailable: released or damaged result.' : item.stale ? 'Stale: an input has changed.' : 'Complete saved table, available after reopening the project.'} {item.row_count === null ? 'Rows unavailable.' : `${item.row_count.toLocaleString()} complete rows.`}</p>
+      <p><Badge variant={!item.available ? 'missing' : item.stale ? 'changed' : 'ready'}>{!item.available ? 'Unavailable' : item.stale ? 'Stale' : 'Complete'}</Badge> {!item.available ? 'Released or damaged result.' : item.stale ? 'An input has changed.' : 'Saved table, available after reopening the project.'} {item.row_count === null ? 'Rows unavailable.' : `${item.row_count.toLocaleString()} complete rows.`}</p>
       {!!item.columns.length && <div className="session-result-schema">{item.columns.map(column => <div key={column.name}><span>{column.name}</span><small>{column.data_type}</small></div>)}</div>}
       <div className="session-result-actions"><Button variant="ghost" size="small" disabled={!item.available} onClick={() => onCopy('SQL')}>Copy SQL</Button><Button variant="ghost" size="small" disabled={!item.available} onClick={() => onCopy('Python')}>Copy Python</Button>{item.available && <Button variant="ghost" size="small" onClick={onRelease}>Release</Button>}</div>
       <details><summary>Provenance</summary><dl><div><dt>Result ID</dt><dd>{item.id}</dd></div><div><dt>Execution ID</dt><dd>{item.execution_id}</dd></div><div><dt>Produced by</dt><dd>{item.operation_type.toUpperCase()}</dd></div><div><dt>Created</dt><dd>{item.created_at}</dd></div></dl><pre>{JSON.stringify({ inputs: item.provenance?.inputs ?? [], result_inputs: item.provenance?.result_inputs ?? [] }, null, 2)}</pre></details>
