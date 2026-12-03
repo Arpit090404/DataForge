@@ -1,4 +1,10 @@
 # DataForge progress
+## Audit tool tabs and report refinement
+
+The optional Notebook inspector starts with a picker for Data Explorer and Audit. Opened tools appear in a compact tab strip with an Add menu and a close action. The audit sidebar now shows outcome counts and highlights failed or inconclusive checks. The full report separates findings, scope, evidence, and limitations, with observations shown in a table and technical details available in disclosures.
+
+**Verification.** The Notebook audit tests, TypeScript check, and git diff --check passed. npm.cmd run tauri:build passed frontend checks and linked the Windows release. Windows initially blocked replacement of the running executable. After the window closed, the newly linked artifact was copied to the standard release path and verified against its SHA-256 and the embedded frontend asset. Interactive testing was left to the user as requested.
+
 ## Analytical Audit results interface
 
 The Notebook's optional right inspector switches between Data Explorer and Audit. Audit history selects persisted runs, shows their lifecycle and freshness, and previews failed, inconclusive, and passed checks. Confirmation opens the Audit view, with a separate Run checks action. The central full report includes the pinned scope, evidence and rule details, and links back to cells in the open Notebook. The editor stays mounted while the report is open. A narrow window opens the report directly from Audit history.
