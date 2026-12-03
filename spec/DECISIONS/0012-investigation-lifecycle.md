@@ -1,6 +1,6 @@
 # ADR 0012: Host-owned investigation lifecycle and Analytical Audit
 
-- Status: Phases 1–3 implemented. Analyst-controlled audit direction accepted by product revision on 2026-12-01; audit implementation below is proposed. ACP Phase 4 is paused with its partial no-go proof retained. Autonomous execution is outside the active product scope.
+- Status: Phases 1–3 implemented. Analyst-controlled audit direction accepted by product revision on 2026-12-01; audit Phase 1 scope records and freshness are implemented; package assembly, checks, and provider workflow below remain proposed. ACP Phase 4 is paused with its partial no-go proof retained. Autonomous execution is outside the active product scope.
 - Date: 2026-11-30
 
 ## Current decision: analyst-controlled Analytical Audit (2026-12-01)
@@ -25,7 +25,7 @@ Run bounded application-owned deterministic checks on the assembled records: sou
 
 Findings contain a statement, rationale, stable citations, uncertainties, and optional suggested correction. Validate returned citations against the run's allowed references and reject invented or out-of-scope references. Unsupported suggestions remain labeled hypotheses or uncertainties, not evidence-backed conclusions. Suggested code is inert text; the analyst decides whether to manually edit and run it through normal Notebook controls. Neither accepting advice nor completing a review grants edit or execution authority.
 
-Reuse existing project SQLite, investigation ownership, authorization patterns, execution IDs, named-result storage, and evidence/citation validation. The current evidence model requires a successful execution and the current finding model stores authored statements; neither already supports code-revision review or AI authorship. Extend those contracts minimally for audit-material references (saved revisions, failed/unexecuted work, deterministic observations) and finding origin, while preserving successful-execution evidence semantics. Retain references to existing result payloads through existing retention rules, or explicitly expose released/unavailable material; do not build a second output store. New immutable revision snapshots, audit-run scope/confirmation records, and provider metadata require a future migration and tests, not a claim that current Notebook saves retain all revisions.
+Reuse existing project SQLite, investigation ownership, authorization patterns, execution IDs, named-result storage, and evidence/citation validation. The current evidence model requires a successful execution and the current finding model stores authored statements; neither already supports code-revision review or AI authorship. Extend those contracts minimally for audit-material references (saved revisions, failed/unexecuted work, deterministic observations) and finding origin, while preserving successful-execution evidence semantics. Retain references to existing result payloads through existing retention rules, or explicitly expose released/unavailable material; do not build a second output store. Schema 11 stores immutable audit snapshots of selected saved cells, scope confirmation, execution IDs, and existing evidence IDs. Notebook saves still do not retain every revision; provider metadata and audit-material citations remain future migrations.
 
 ### Lifecycle and freshness
 

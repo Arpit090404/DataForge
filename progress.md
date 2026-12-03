@@ -1,5 +1,13 @@
 # DataForge progress
 
+## Analytical Audit Phase 1 records (2026-12-03)
+
+Project SQLite schema 11 now stores project-owned audit drafts with an objective, one or more marked target cells, separately named supporting context with analyst-supplied reasons, and references to existing investigation evidence. A confirmation pins saved cell content/language hashes and the observed execution IDs, including failed runs; it rejects a cell edit, rerun, or change in pinned source/evidence availability between draft creation and confirmation. Typed `_v1` Tauri commands create, confirm, read, list, and cancel audits. Reads derive current/outdated status and reasons for selected cell edits/deletions, reruns, changed execution inputs, and unavailable existing evidence without rewriting the recorded scope. Project reopening retains confirmed audits and marks any unfinished running/cancel-requested audit interrupted. This is backend work; no audit UI or review runner is present.
+
+**Verification:** `cargo test --offline --manifest-path apps/desktop/src-tauri/Cargo.toml --lib` passed 65 tests, including four focused audit tests and a version-10 migration test. `git diff --check` passed with line-ending warnings. `cargo fmt --check --manifest-path apps/desktop/src-tauri/Cargo.toml` could not run because `rustfmt` is not installed. Tauri command calls were compiled but not exercised from a native window.
+
+**Remaining:** Package assembly, deterministic validation, audit findings/citations for reviewed revisions or failed/unexecuted work, a local review runner, and audit UI remain unimplemented. Running/completed audit states are reserved for a real runner; a confirmed audit stops at `ready`. Audit snapshots are created when the draft is saved, not for every Notebook edit. Provider integration, disclosure, ACP, and dependency suggestions are outside this phase.
+
 ## Catppuccin Mocha theme (2026-12-03, release build verified)
 
 Replaced the four-swatch black/red theme with official Catppuccin Mocha values in the shared semantic tokens. The shell and native startup use Mocha Base; panels, controls, selection, text, focus, links, and status use matching Mocha roles. Important primary buttons remain white as previously requested. The compact Notebook insertion buttons and smaller welcome actions from the preceding change remain. Design and UX specs now describe the Mocha mapping.

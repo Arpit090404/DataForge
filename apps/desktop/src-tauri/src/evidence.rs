@@ -36,7 +36,7 @@ pub(super) struct Evidence {
     id: String, investigation_id: String, execution_id: String, result_id: Option<String>, created_at: String,
     operation_type: String, parameters: serde_json::Value, dataset_id: String, source_fingerprint: String,
     representation_id: Option<String>, duckdb_version: Option<String>,
-    source_status: String, output_status: String, result_alias_retired: bool,
+    pub(super) source_status: String, pub(super) output_status: String, result_alias_retired: bool,
     notebooks: Vec<NotebookAttachment>,
 }
 
@@ -139,7 +139,7 @@ pub(super) fn record(project: &Path, investigation_id: &str, execution_id: &str,
     get(project, &id)
 }
 
-fn source_status(parameters: &serde_json::Value, dataset_id: &str, fingerprint: &str,
+pub(super) fn source_status(parameters: &serde_json::Value, dataset_id: &str, fingerprint: &str,
     datasets: &[crate::Dataset]) -> String {
     let mut pins = Vec::new();
     if !dataset_id.is_empty() && !fingerprint.is_empty() { pins.push((dataset_id.to_string(),fingerprint.to_string())); }
@@ -176,7 +176,7 @@ fn attachments(conn: &Connection, evidence_id: &str) -> Result<Vec<NotebookAttac
     Ok(rows)
 }
 
-fn read(conn: &Connection, id: &str, datasets: &[crate::Dataset], project: &Path) -> Result<Evidence> {
+pub(super) fn read(conn: &Connection, id: &str, datasets: &[crate::Dataset], project: &Path) -> Result<Evidence> {
     let row: Option<(String,String,String,Option<String>,String,String,String,String,String,Option<String>,Option<String>,i64)> =
         conn.query_row("SELECT v.id,v.investigation_id,v.execution_id,v.result_id,v.created_at,
             e.operation_type,e.parameters,e.dataset_id,e.source_fingerprint,e.representation_id,e.duckdb_version,e.schema_version
@@ -501,7 +501,7 @@ mod tests {
             DROP TABLE evidence_notebooks; DROP TABLE investigation_evidence; PRAGMA user_version=9;").unwrap();
         drop(conn);
         crate::open_project_inner(project.to_str().unwrap()).unwrap();
-        assert_eq!(db(&project).unwrap().pragma_query_value::<i64,_>(None,"user_version",|r|r.get(0)).unwrap(),10);
+        assert_eq!(db(&project).unwrap().pragma_query_value::<i64,_>(None,"user_version",|r|r.get(0)).unwrap(),11);
         assert!(list(&project,&investigation).unwrap().is_empty());
         fs::remove_dir_all(root).unwrap();
     }
