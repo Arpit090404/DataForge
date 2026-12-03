@@ -315,7 +315,7 @@ export default function App() {
   const notebookMode = !!project && mode === 'Notebook' && !selected;
   const inspectorVisible = inspectorOpen && inspectorCanShow && mode !== 'Notebook';
   const visibleDatasets = sidebarSearch ? datasets.filter(item => item.name.toLowerCase().includes(sidebarSearch.trim().toLowerCase())) : datasets;
-  const welcome = <div className="welcome-state"><div className="welcome-icon"><Table2 size={28}/></div><h1>Start with a project.</h1><p>Create a local workspace for your data sources and analysis history. You can add a CSV after the project opens.</p><div className="welcome-actions"><Button variant="primary" onClick={() => requestProject('new')}><Plus size={16}/> Create project</Button><Button variant="secondary" onClick={() => requestProject('open')}><FolderOpen size={16}/> Open project</Button></div></div>;
+  const welcome = <div className="welcome-state"><div className="welcome-icon"><Table2 size={28}/></div><h1>Start with a project.</h1><p>Create a local workspace for your data sources and analysis history. You can add a CSV after the project opens.</p><div className="welcome-actions"><Button variant="primary" size="small" onClick={() => requestProject('new')}><Plus size={16}/> Create project</Button><Button variant="secondary" size="small" onClick={() => requestProject('open')}><FolderOpen size={16}/> Open project</Button></div></div>;
 
   return <Tabs value={mode} onValueChange={next => { if (next === 'Chat' || next === 'Notebook' || next === 'Dashboard') selectMode(next); }} className={`app-shell${notebookMode ? ' notebook-mode' : ''}${!sidebarOpen ? ' sidebar-closed' : ''}${resizingSidebar ? ' resizing-sidebar' : ''}`} style={{ '--sidebar-width': `${sidebarWidth}px` } as CSSProperties}>
     <header className="topbar">
@@ -405,7 +405,7 @@ export default function App() {
 }
 
 function ModeEmpty({ mode, onAddSource, hasSources }: { mode: Mode; onAddSource: () => void; hasSources: boolean }) {
-  if (!hasSources) return <div className="mode-empty"><div className="mode-empty-icon"><Database size={28}/></div><h1>Add your first data source.</h1><p>Choose a CSV file to see its preview and column profile. Then you can run an analysis.</p><Button variant="primary" onClick={onAddSource}><FilePlus2 size={16}/> Add CSV source</Button></div>;
+  if (!hasSources) return <div className="mode-empty"><div className="mode-empty-icon"><Database size={28}/></div><h1>Add your first data source.</h1><p>Choose a CSV file to see its preview and column profile. Then you can run an analysis.</p><Button variant="primary" size="small" onClick={onAddSource}><FilePlus2 size={16}/> Add CSV source</Button></div>;
   const icon = mode === 'Chat' ? <MessageSquare size={28}/> : mode === 'Notebook' ? <Archive size={28}/> : <LayoutDashboard size={28}/>;
   const heading = mode === 'Chat' ? 'Select a source to continue.' : mode === 'Notebook' ? 'No notebook entries yet.' : 'No dashboard yet.';
   const copy = mode === 'Chat' ? 'Agent conversations are not available in this version.' : mode === 'Notebook' ? 'Analysis executions will appear here when analytical operations are available.' : 'Charts and findings will appear here when dashboard tools are available.';

@@ -5,7 +5,7 @@ import { forwardRef } from 'react';
 import { Tooltip, TooltipContent, TooltipTrigger } from './tooltip';
 
 const buttonVariants = cva(
-  'ui-button inline-flex shrink-0 items-center justify-center gap-[var(--space-2)] whitespace-nowrap rounded-[var(--radius-default)] border border-transparent px-[var(--space-control-x)] text-[length:var(--font-size-body)] font-[var(--font-weight-semibold)] leading-none cursor-pointer motion-safe:transition-colors focus-visible:outline-2 focus-visible:outline-[var(--color-focus-ring)] focus-visible:outline-offset-2 enabled:active:brightness-90 disabled:cursor-not-allowed disabled:opacity-50 aria-busy:cursor-progress aria-busy:opacity-70 [&_svg]:size-[var(--icon-size-default)] [&_svg]:shrink-0 [&_svg]:stroke-[length:var(--icon-stroke)]',
+  'ui-button inline-flex shrink-0 items-center justify-center gap-[var(--space-2)] whitespace-nowrap rounded-[var(--radius-default)] border border-transparent px-[var(--space-control-x)] text-[length:var(--font-size-secondary)] font-[var(--font-weight-semibold)] leading-none cursor-pointer motion-safe:transition-colors focus-visible:outline-2 focus-visible:outline-[var(--color-focus-ring)] focus-visible:outline-offset-2 enabled:active:brightness-90 disabled:cursor-not-allowed disabled:opacity-50 aria-busy:cursor-progress aria-busy:opacity-70 [&_svg]:size-[var(--icon-size-default)] [&_svg]:shrink-0 [&_svg]:stroke-[length:var(--icon-stroke)]',
   {
     variants: {
       variant: {

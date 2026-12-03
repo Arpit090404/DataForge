@@ -4,7 +4,7 @@
 
 ## Principles and foundation
 
-Use a quiet, compact dark desktop language: neutral surfaces, clear hierarchy, thin separators, predictable focus, and subtle hover changes. Avoid gradients, glow, oversized cards, and controls that imply unavailable functionality. Chat and Notebook keep their distinct layouts in `UX_SPEC.md` while sharing control rules.
+Use the Catppuccin Mocha palette for a quiet, compact dark desktop language: Base for the shell, Mantle and Surface 0 for content, Surface 1 for selection, and Blue or Lavender for accents and focus. Keep primary actions white. Use clear hierarchy, thin separators, predictable focus, and subtle hover changes. Avoid gradients, glow, oversized cards, and controls that imply unavailable functionality. Chat and Notebook keep their distinct layouts in `UX_SPEC.md` while sharing control rules.
 
 The implemented stack is React, TypeScript, Tailwind CSS v4, custom CSS, shadcn/ui project configuration with Base UI, and Lucide. Existing CSS variables are the source of truth; Tailwind maps semantic roles to them without copying color values. The shared Button and IconButton use the Base UI Button primitive. Input uses the Base UI Input primitive. Textarea and Select retain native elements with shared token-driven Tailwind styling; all existing Select callers use simple option lists and native change events. Notebook action menus use the shared Base UI dropdown primitive. Project creation uses the shared Base UI dialog, and destructive or unsaved-change prompts use the shared Base UI alert dialog. Data tables use shared token-styled native elements and retain their bounded rendering and scroll containers. Source status pills use a shared Badge. Informational disclosures and application layouts retain their existing CSS and behavior. Tailwind Preflight is omitted to protect those screens. Add a new primitive only for repeated current behavior, and do not create parallel control systems.
 
@@ -16,35 +16,35 @@ Use these `:root` variables by role. Do not introduce a nearly matching local he
 
 | Role | Token | Dark value |
 | --- | --- | --- |
-| Application background | `--color-app-bg` | `#242424` |
-| Sidebar background | `--color-sidebar` | `#292929` |
-| Primary surface | `--color-surface` | `#303030` |
-| Secondary surface | `--color-surface-secondary` | `#343a3d` |
-| Elevated surface | `--color-surface-elevated` | `#393f42` |
-| Hover surface | `--color-hover` | `#40494d` |
-| Selected surface | `--color-selected` | `#3b474d` |
-| Code surface | `--color-code-surface` | `#22292d` |
-| Primary text | `--color-text` | `#e5e5e5` |
-| Secondary text | `--color-text-secondary` | `#d0d0d0` |
-| Muted metadata | `--color-text-muted` | `#c0c8cc` |
-| Subtle/inactive text | `--color-text-subtle` | `#b6b6b6` |
-| Divider/border | `--color-border` | `#484f52` |
-| Input border | `--color-input-border` | `#5a656b` |
-| Focus ring | `--color-focus-ring` | `#c7d7e6` |
-| Primary action surface | `--color-action` | `#dedede` |
-| Primary action hover | `--color-action-hover` | `#ffffff` |
-| Primary action text | `--color-action-text` | `#242424` |
-| Destructive action | `--color-destructive` | `#cf9a96` |
-| Success | `--color-success` | `#a8c9b0` |
-| Warning | `--color-warning` | `#dfc091` |
-| Error | `--color-error` | `#e5bab4` |
-| Error surface | `--color-error-surface` | `#4b3433` |
-| Warning surface and border | `--color-warning-surface`, `--color-warning-border` | `#423a2d`, `#806b4e` |
-| Success border | `--color-success-border` | `#5b6f62` |
-| Error border | `--color-error-border` | `#7f5353` |
-| Link/accent | `--color-accent` | `#a9cce5` |
+| Application background | `--color-app-bg` | `#1e1e2e` |
+| Sidebar background | `--color-sidebar` | `#1e1e2e` |
+| Primary surface | `--color-surface` | `#313244` |
+| Secondary surface | `--color-surface-secondary` | `#181825` |
+| Elevated surface | `--color-surface-elevated` | `#313244` |
+| Hover surface | `--color-hover` | `#313244` |
+| Selected surface | `--color-selected` | `#45475a` |
+| Code surface | `--color-code-surface` | `#181825` |
+| Primary text | `--color-text` | `#cdd6f4` |
+| Secondary text | `--color-text-secondary` | `#bac2de` |
+| Muted metadata | `--color-text-muted` | `#bac2de` |
+| Subtle/inactive text | `--color-text-subtle` | `#a6adc8` |
+| Divider/border | `--color-border` | `#45475a` |
+| Input border | `--color-input-border` | `#585b70` |
+| Focus ring | `--color-focus-ring` | `#b4befe` |
+| Primary action surface | `--color-action` | `#ffffff` |
+| Primary action hover | `--color-action-hover` | `#cdd6f4` |
+| Primary action text | `--color-action-text` | `#1e1e2e` |
+| Destructive action | `--color-destructive` | `#f38ba8` |
+| Success | `--color-success` | `#a6e3a1` |
+| Warning | `--color-warning` | `#f9e2af` |
+| Error | `--color-error` | `#f38ba8` |
+| Error surface | `--color-error-surface` | `#313244` |
+| Warning surface and border | `--color-warning-surface`, `--color-warning-border` | `#313244`, `#f9e2af` |
+| Success border | `--color-success-border` | `#a6e3a1` |
+| Error border | `--color-error-border` | `#f38ba8` |
+| Link/accent | `--color-accent` | `#89b4fa` |
 
-Status includes text or an icon as well as color. Small text tokens maintain at least 4.5:1 contrast on the lightest shared hover surface. Use the same roles in Notebook, Chat, Sources, Inspector, dialogs, and analytical tables.
+These values follow the [official Catppuccin Mocha palette](https://catppuccin.com/palette/) and its [usage guide](https://github.com/catppuccin/catppuccin/blob/main/docs/style-guide.md). White remains the primary action fill as requested; light Mocha text keeps content legible. Status includes text or an icon as well as color. Small text tokens maintain at least 4.5:1 contrast on the lightest shared hover surface. Use the same roles in Notebook, Chat, Sources, Inspector, dialogs, and analytical tables.
 
 ## Typography, spacing, and shape
 
@@ -74,7 +74,7 @@ The Windows desktop window uses a 44 px custom title bar with the existing app b
 
 | Control | Contract |
 | --- | --- |
-| Button | Small 28 px, default 36 px, large 44 px tall; content width and 12 px horizontal padding by default. Variants: primary, secondary, ghost/text, destructive, icon-only. Loading keeps size and announces progress. |
+| Button | Small 28 px, default 36 px, large 44 px tall; content width and 12 px horizontal padding by default. Use the 11 px secondary type role for regular button labels; explicit large buttons keep the component role. Variants: primary, secondary, ghost/text, destructive, icon-only. Primary actions use a white fill with black text. Loading keeps size and announces progress. |
 | Button group | Group related Notebook editing actions with the shared ButtonGroup. It retains each Button's handler and disabled state, joins adjacent borders, and exposes a group label. |
 | Toggle group | The Notebook run controls use a connected Base UI Toggle Group with 28 px icon items. Run actions are momentary: controlled empty selection prevents a persistent pressed state. A matching dropdown trigger attaches to Run All for selected-and-above/below ranges. |
 | Icon button | Square `--control-height-icon` 28 px, with visible focus and an accessible name. |
@@ -90,6 +90,8 @@ The Windows desktop window uses a 44 px custom title bar with the existing app b
 Use `--control-height-small/default/large/icon` for those heights. Lucide is the only icon set. Use `--icon-size-small` 14 px for dense metadata, `--icon-size-default` 16 px for controls, `--icon-size-large` 20 px for prominent icons, and `--icon-size-hero` 28 px for empty-state illustrations. Use `--icon-stroke` 1.75 where supported. Center icons and label icon-only controls with `aria-label`.
 
 The custom title bar occupies the top row beside the sidebar, which spans the full app height. The sidebar, central workspace, and title bar share the darker `--color-app-bg` surface; inner cards and controls retain their own surface tokens. The sidebar header keeps DataForge and its toggle in the top row, with the active project name and a 28 px shared Base UI Input Group search field below. When the sidebar is closed, DataForge and the reopen control appear at the title bar's left edge. Chat, Notebook, and Dashboard each have a stable panel; Notebook stays mounted while inactive to preserve editing state. Project identity is shown in the sidebar only. Chat and Dashboard show the inspector IconButton beside the project actions in the title bar. The search Input Group changes surface on focus without adding a focus border.
+
+Notebook boundary Code and Text insertion buttons are 28 px squares with glyphs only; their accessible names identify the insertion position. Create/Open project and first-source welcome actions use the 28 px small Button size, matching New Notebook. Other Button sizes retain their documented roles.
 
 ### Notebook Data Explorer
 
