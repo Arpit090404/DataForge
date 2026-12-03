@@ -1,5 +1,6 @@
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell, TableEmpty } from './components/ui/table';
 import { Fragment, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import type { KeyboardEvent, MouseEvent } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-dialog';
@@ -15,6 +16,7 @@ import { Select } from './components/ui/select';
 import { Textarea } from './components/ui/textarea';
 import { Tooltip, TooltipContent, TooltipTrigger } from './components/ui/tooltip';
 import { Markdown } from './Markdown';
+import { NotebookAuditResults } from './NotebookAuditResults';
 import { NotebookAuditDialog } from './NotebookAuditDialog';
 import { orderedAuditTargets, toggleAuditMark } from './notebookAudit';
 import type { AuditContext, AuditRun } from './notebookAudit';
@@ -168,7 +170,7 @@ function ResultBlock({ executionId, execution: historyExecution, sources, initia
   </div>;
 }
 
-export default function NotebookWorkspace({ active, onDirtyChange, onResultsChange, projectId, projectName, sources }: { active: boolean; onDirtyChange: (dirty: boolean) => void; onResultsChange: () => void; projectId: string; projectName?: string; sources: Source[] }) {
+export default function NotebookWorkspace({ active, onDirtyChange, onResultsChange, projectId, projectName, sources, auditInspectorTarget, onShowAudit }: { active: boolean; onDirtyChange: (dirty: boolean) => void; onResultsChange: () => void; projectId: string; projectName?: string; sources: Source[]; auditInspectorTarget?: HTMLElement | null; onShowAudit?: () => boolean }) {
   const pythonPreferenceKey = `dataforge.notebook.python:${projectId}`;
   const [notebooks, setNotebooks] = useState<Summary[]>([]);
   const [listStatus, setListStatus] = useState<'loading' | 'retrying' | 'ready' | 'error'>('loading');
@@ -189,6 +191,11 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
   const [auditBusy, setAuditBusy] = useState(false);
   const [auditError, setAuditError] = useState('');
   const [auditNotice, setAuditNotice] = useState('');
+  const [confirmedAudit, setConfirmedAudit] = useState<AuditRun | null>(null);
+  const [auditReportOpen, setAuditReportOpen] = useState(false);
+  const notebookViewport = useRef<HTMLDivElement>(null);
+  const auditHistoryButton = useRef<HTMLButtonElement>(null);
+  const notebookScroll = useRef(0);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [executions, setExecutions] = useState<Execution[]>([]);
   const [executionId, setExecutionId] = useState('');
@@ -634,9 +641,10 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
       }
       setAuditDraft(run);
       if (confirmScope) {
-        await invoke<AuditRun>('confirm_audit_scope_v1', { id: run.id, excluded });
+        setConfirmedAudit(await invoke<AuditRun>('confirm_audit_scope_v1', { id: run.id, excluded }));
+        showAudits();
         setAuditDraft(null); setAuditMarkedIds([]); setAuditContext([]); setAuditObjective('');
-        setAuditNotice('Audit scope confirmed. No review has started.');
+        setAuditNotice('Audit scope confirmed.');
       } else setAuditNotice('Audit draft saved.');
       setAuditDialogOpen(false);
     } catch (failure) { setAuditError(message(failure)); }
@@ -655,6 +663,27 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
     if (target.kind === 'cell') void action(() => remove(target.id));
     else void action(async () => { await saveHomeRename(); await invoke('delete_notebook', { id: target.id }); await refresh(); });
   }
+  function openAuditReport() {
+    if (auditReportOpen) return;
+    notebookScroll.current = notebookViewport.current?.scrollTop ?? 0;
+    setAuditReportOpen(true);
+  }
+  function showAudits() {
+    if (!onShowAudit?.()) openAuditReport();
+  }
+  function closeAuditReport(cellId?: string) {
+    setAuditReportOpen(false);
+    requestAnimationFrame(() => {
+      if (cellId) {
+        cellRefs.current[cellId]?.scrollIntoView({ block: 'center' });
+        cellRefs.current[cellId]?.focus({ preventScroll: true });
+      } else {
+        if (notebookViewport.current) notebookViewport.current.scrollTop = notebookScroll.current;
+        auditHistoryButton.current?.focus({ preventScroll: true });
+      }
+    });
+  }
+
   function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
     if (!active || !notebook || busy || executionLock.current) return;
     const target = event.target as HTMLElement;
@@ -696,7 +725,7 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
   const succeeded = executions.find(item => item.id === executionId);
   const visibleNotebooks = sortNotebooks(filterNotebooks(notebooks, search), sort);
   const saveStatus = savingNotebook ? 'Saving…' : dirty ? 'Unsaved changes' : 'Saved';
-  return <div className={`notebook-workspace ${notebook ? 'notebook-editor' : 'notebook-home'}`} onKeyDown={onKeyDown}>
+  return <><div ref={notebookViewport} hidden={auditReportOpen} className={`notebook-workspace ${notebook ? 'notebook-editor' : 'notebook-home'}`} onKeyDown={onKeyDown}>
     {error && notebook && <div className="inline-error" role="alert">{error}</div>}
     {!notebook ? <>
       <div className="notebook-heading"><span className="eyebrow">{projectName ?? 'Current project'}</span><div className="notebook-heading-title"><h1>Notebooks</h1><Button variant="primary" size="small" disabled={busy || listStatus !== 'ready'} onClick={() => void action(async () => { await saveHomeRename(); const next = await invoke<Notebook>('create_notebook', { title: 'Untitled Notebook' }); setNotebook(next); setTitle(next.title); setSelectedId(null); setEditingId(null); setAuditDraft(null); setAuditMarkedIds([]); setAuditContext([]); setAuditObjective(''); setTargetResultId(null); setAnalysisSourceId(''); setAnalysisResult(null); setConfiguration(defaultConfiguration()); await refresh(); })}><Plus size={16}/> New Notebook</Button></div><p>Keep notes, code, and saved analytical results together.</p></div>
@@ -750,6 +779,7 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
             {runAllProgress && <Button variant="secondary" size="small" aria-label="Stop running cells" onClick={() => void stopExecution()}><Square aria-hidden="true"/> Stop</Button>}
             {runAllProgress && <span className="notebook-save-status" role="status">Running {runAllProgress.current} of {runAllProgress.total}</span>}
             <Button variant="secondary" size="small" aria-label={`Configure audit, ${auditMarkedIds.length} marked cells`} disabled={busy || auditBusy || (!auditMarkedIds.length && !auditDraft)} onClick={() => { setAuditError(''); setAuditDialogOpen(true); }}><BookmarkCheck aria-hidden="true"/> Audit {auditMarkedIds.length}</Button>
+            <Button ref={auditHistoryButton} variant="ghost" size="small" onClick={showAudits}>Audit history</Button>
             {auditNotice && <span className="notebook-save-status" role="status">{auditNotice}</span>}
             <span className="notebook-save-status" role="status">{saveStatus}</span>
             <ButtonGroup aria-label="Edit notebook">
@@ -827,5 +857,15 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
     <NotebookAuditDialog notebookId={notebook?.id} open={auditDialogOpen} blocks={notebook?.blocks ?? []} markedIds={auditMarkedIds} objective={auditObjective} context={auditContext} busy={auditBusy} error={auditError} onObjectiveChange={setAuditObjective} onContextChange={setAuditContext} onUnmark={toggleAuditCell} onClose={() => setAuditDialogOpen(false)} onSave={() => void saveAudit(false)} onConfirm={excluded => void saveAudit(true, excluded)}/>
     <ConfirmationDialog open={pendingOutputAction !== null} title={pendingOutputAction === 'cleanup' ? 'Permanently clean up saved outputs?' : 'Clear all Code outputs?'} description={pendingOutputAction === 'cleanup' ? `Permanently remove ${outputUsage?.reclaimable_blobs ?? 0} unused blobs (${((outputUsage?.reclaimable_bytes ?? 0) / 1024).toFixed(1)} KiB) from this project? Execution records remain.` : 'Hide all saved Code outputs in this notebook? Execution records remain. Unused storage can be reclaimed separately.'} confirmLabel={pendingOutputAction === 'cleanup' ? 'Clean up' : 'Clear outputs'} destructive onCancel={() => setPendingOutputAction(null)} onConfirm={() => { const selected=pendingOutputAction; setPendingOutputAction(null); if (selected) void action(() => selected === 'cleanup' ? cleanupOutputs() : clearOutputs()); }}/>
     <ConfirmationDialog open={pendingDelete !== null} title={pendingDelete?.kind === 'notebook' ? 'Delete notebook?' : 'Delete cell?'} description={pendingDelete?.kind === 'notebook' ? `Delete “${pendingDelete.title}” and all its cells? This cannot be undone.` : 'Delete this cell? This cannot be undone.'} confirmLabel="Delete" destructive onCancel={() => setPendingDelete(null)} onConfirm={confirmDelete}/>
-  </div>;
+  </div>
+  {!notebook && active && auditInspectorTarget && createPortal(<p className="audit-sidebar-content">Open a notebook to see its audit history.</p>, auditInspectorTarget)}
+  {notebook && <NotebookAuditResults key={notebook.id} notebookId={notebook.id} blocks={notebook.blocks}
+    active={active} inspectorTarget={auditInspectorTarget} reportOpen={auditReportOpen}
+    onExpand={openAuditReport} onBack={closeAuditReport} confirmed={confirmedAudit}
+    onCell={id => {
+      if (editingId && editorRef.current) cursor.current[editingId] = [editorRef.current.selectionStart, editorRef.current.selectionEnd];
+      select(id);
+      closeAuditReport(id);
+    }}/>}
+  </>;
 }

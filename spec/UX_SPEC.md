@@ -14,7 +14,7 @@
 
 ## Notebook Data Explorer amendment (2026-11-27)
 
-**Revised 2026-11-28:** Notebook keeps the resizable left Sources rail and central canvas without a right inspector. Sources retains its refresh and register glyphs, while the duplicate Add CSV footer is removed. A compact search glyph opens an inline search field that filters source names and named results. One Session Results row above the rail footer expands an inline list upward, shrinking the scrollable Sources area rather than opening a floating popup. It contains all project-backed named results, including persisted historical and unavailable records, without a second section. Distinct table and spreadsheet glyphs identify Python DataFrames and SQL tables; names and metadata use muted colors. Result entries show known complete row counts, typed columns, status, copyable SQL/Python references, and provenance; release uses the shared destructive confirmation. The section refreshes on publication, release, source changes, and project switches, and is hidden in Chat and Dashboard. Display previews remain within Code cells and are never reusable results. This revision supersedes the earlier right-inspector and popup layouts in this section and older Notebook inspector wording below.
+**Revised 2026-11-28:** Notebook keeps the resizable left Sources rail and central canvas. The later Analytical Audit results update restores an optional right inspector with Data Explorer and Audit tabs. Sources retains its refresh and register glyphs, while the duplicate Add CSV footer is removed. A compact search glyph opens an inline search field that filters source names and named results. One Session Results row above the rail footer expands an inline list upward, shrinking the scrollable Sources area rather than opening a floating popup. It contains all project-backed named results, including persisted historical and unavailable records, without a second section. Distinct table and spreadsheet glyphs identify Python DataFrames and SQL tables; names and metadata use muted colors. Result entries show known complete row counts, typed columns, status, copyable SQL/Python references, and provenance; release uses the shared destructive confirmation. The section refreshes on publication, release, source changes, and project switches, and is hidden in Chat and Dashboard. Display previews remain within Code cells and are never reusable results. This revision supersedes the older Notebook source and result popup layouts.
 
 ## Trusted Notebook dataset access amendment (2026-11-27)
 
@@ -92,3 +92,9 @@ Catppuccin Mocha Base and Mantle backgrounds, Surface 0 panels and hover states,
 
 ## First visual milestone acceptance
 Navigate modes, select thread/source, collapse inspector, resize panels, and use composer mockup without presenting fake backend behavior as real.
+
+### Analytical Audit results
+
+The existing audit dialog prepares and confirms scope. Confirmation opens the Audit view, where the analyst explicitly runs checks. The sidebar shows lifecycle status, cancellation while running, historical audit selection, and an outdated indicator where pinned material has changed. The selected audit is shared with the full report and survives switches to Data Explorer.
+
+Open full report replaces the central Notebook view with the detailed report. Back to Notebook restores the mounted editor and its scroll position. Cell links reveal and focus the current cell with the cited identity. Deleted cells and cells outside the open notebook remain identified in the report. At narrow widths Audit history opens the central report directly. Findings are grouped by outcome and keep the recorded reviewed scope, even when it is outdated.
