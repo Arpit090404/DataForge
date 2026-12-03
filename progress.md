@@ -1,4 +1,12 @@
 # DataForge progress
+## Analytical Audit results interface
+
+The Notebook's optional right inspector switches between Data Explorer and Audit. Audit history selects persisted runs, shows their lifecycle and freshness, and previews failed, inconclusive, and passed checks. Confirmation opens the Audit view, with a separate Run checks action. The central full report includes the pinned scope, evidence and rule details, and links back to cells in the open Notebook. The editor stays mounted while the report is open. A narrow window opens the report directly from Audit history.
+
+**Verification.** A disposable project opened in the compiled Windows app exercised the real Tauri commands. WebView2 marked a SQL cell, confirmed scope, ran checks, and showed three failed, two inconclusive, and five passed checks from the pinned snapshot. The full report disclosed observations and evidence and linked back to the cited cell. Switching between Data Explorer and Audit preserved selection. An older audit showed Outdated, and returning from its report preserved the active Notebook editor. A second WebView2 pass reopened the persisted report after rebuilding and verified restoration of a nonzero Notebook scroll position. The focused Rust audit suite passed 12 tests with cargo test --offline --manifest-path apps/desktop/src-tauri/Cargo.toml --lib audit --quiet. The marking and outcome grouping tests passed with node apps/desktop/tests/notebook-audit.cjs. The final npm.cmd run tauri:build in apps/desktop passed and refreshed dataforge.exe. git diff --check passed with line-ending warnings.
+
+**Limits.** The fixture's run completed before a native cancellation could be exercised. Cancellation and late-publication behavior were covered in Rust. Links focus cells in the open Notebook. Other or deleted cells retain their references in the report. The repository's Impeccable design data and current token contract informed the UI. The Impeccable CLI was unavailable.
+
 ## Phase 4 deterministic analytical validation (2026-12-03)
 
 The host now runs deterministic checks on confirmed audit context packages. Findings record rule versions, outcomes, parameters, counts or other observations, references to pinned material, and limitations. Checks cover nulls, exact duplicates, explicit and inferred candidate keys, schema and supported data types, row counts, truncation, execution status, stale or missing sources, and provenance and evidence gaps. Project schema 13 persists the versioned report and package digest. A completed runner may contain failed checks.
