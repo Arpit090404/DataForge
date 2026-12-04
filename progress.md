@@ -1,5 +1,11 @@
 # DataForge progress
 
+## Existing Codex reviewer evaluation (2026-12-04)
+
+ADR 0003 and ADR 0012 now prefer standalone `codex exec` with the analyst's existing sign-in, subject to enforced included-only usage and verified project read isolation. App Server remains a candidate for separate conversational investigation. The proposed direct OAuth path is superseded. No API-key fallback, ACP runtime, custom OAuth, or production integration was added.
+
+**Verification.** On the installed Windows Codex CLI 0.172.0, `codex login status` reported ChatGPT login and `codex exec --help` listed JSONL, output schema, and ephemeral sessions. Read-only App Server `account/read`, `config/read`, and `account/rateLimits/read` confirmed ChatGPT auth, default routing to the native HTTPS ChatGPT origin, and limit/credit metadata. They did not verify an included-usage-only guarantee. `codex sandbox -P :read-only` read a withheld synthetic file outside scratch and denied modification of a synthetic Notebook file. An offline JSON fixture check rejected an out-of-scope citation, an edit-action field, and incomplete JSON. The ACP experiment was reused as historical evidence. No new harness was built and no model inference was started, so live CLI schema output, streaming, and cancellation remain unverified.
+
 ## Analytical Audit executive summary
 
 The expanded audit is now an analyst-facing document. It leads with a conclusion from recorded outcomes, compact counts, grouped findings with supported next steps, and a separate coverage section. The sidebar shares the report's grouping and keeps direct cell links. Historical metadata and navigation remain intact. A collapsed Technical report contains every original outcome, scope record, observation, parameter, and evidence reference. Validation and persistence use the existing engine and storage.
