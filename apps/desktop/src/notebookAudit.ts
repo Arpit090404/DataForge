@@ -26,6 +26,30 @@ export type AuditPackage = {
   excluded_cell_ids: string[]; evidence: Record<string, unknown>[];
 };
 
+export type AdvisoryFinding = {
+  statement: string; explanation: string; evidence_ids: string[];
+  limitations: string[]; suggested_correction: string | null;
+};
+export type AdvisoryEvidence =
+  | { kind: 'cell'; cell_id: string }
+  | { kind: 'record'; evidence_id: string }
+  | { kind: 'check'; index: number; report_hash: string };
+export type AdvisoryAttempt = {
+  id: string;
+  status: 'running' | 'cancel_requested' | 'failed' | 'cancelled' | 'interrupted' | 'completed' | 'outdated';
+  updated_at: string;
+  failure_code: string | null;
+  outdated: boolean;
+  publication: {
+    advisory: { version: number; findings: AdvisoryFinding[] };
+    evidence: Record<string, AdvisoryEvidence>;
+    technical?: { provider: 'codex'; model: string; duration_ms: number; token_usage: {
+      input_tokens: number; output_tokens: number; cached_input_tokens: number;
+      cache_write_input_tokens?: number; reasoning_output_tokens: number;
+    } };
+  } | null;
+};
+
 export function groupAuditFindings(findings: AuditFinding[]): Record<AuditOutcome, AuditFinding[]> {
   const groups: Record<AuditOutcome, AuditFinding[]> = { failed: [], inconclusive: [], passed: [] };
   for (const finding of findings) groups[finding.outcome].push(finding);

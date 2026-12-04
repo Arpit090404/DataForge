@@ -3,6 +3,8 @@ use std::process::Command;
 use super::*;
 use crate::audit;
 
+const SYNTHETIC_MODEL: &str = "fixture-model";
+
 struct Fixture {
     _root: Scratch,
     project: PathBuf,
@@ -31,7 +33,7 @@ impl Fixture {
             .arg(&approved.digest).arg(evidence_id("CELL", &self.target));
         let timeout = Duration::from_secs(if mode == "timeout" { 2 } else { 10 });
         run_with(&self.project, &self.audit, &approved.digest, progress, |input, cancelled, progress, diagnostics| {
-            stream::review(&mut command, input, timeout, cancelled, progress, diagnostics)
+            stream::review(&mut command, input, SYNTHETIC_MODEL, timeout, cancelled, progress, diagnostics)
         }).unwrap()
     }
 }
@@ -60,13 +62,38 @@ fn streams_pinned_markdown_and_atomically_publishes_a_valid_advisory() {
     let cell_ref = evidence_id("CELL", &f.target);
     assert_eq!(publication.advisory.findings[0].evidence_ids, [cell_ref.clone()]);
     assert!(matches!(&publication.evidence[&cell_ref], EvidenceReference::Cell { cell_id } if cell_id == &f.target));
-    assert_eq!(get(&f.project, &f.audit).unwrap().unwrap().id, completed.id);
+    let reopened = get(&f.project, &f.audit).unwrap().unwrap();
+    assert_eq!(reopened.id, completed.id);
+    let technical = serde_json::to_value(reopened.publication.unwrap().technical.unwrap()).unwrap();
+    assert_eq!(technical["provider"], "codex");
+    assert_eq!(technical["model"], SYNTHETIC_MODEL);
+    assert!(technical["duration_ms"].as_u64().is_some_and(|duration| duration > 0));
+    assert_eq!(technical["token_usage"], serde_json::json!({
+        "input_tokens": 20, "cached_input_tokens": 0, "cache_write_input_tokens": 0,
+        "output_tokens": 10, "reasoning_output_tokens": 2
+    }));
     assert!(validation::get(&f.project, &f.audit).unwrap().is_some());
     assert_eq!(run_with(&f.project, &f.audit, &preview.digest, |_| {}, |_, _, _, _| unreachable!()).unwrap_err().code,
         "audit_advisory_claimed");
     crate::notebook::update_block_inner(&f.project, &f.target, "SELECT 2", None).unwrap();
     let historical = get(&f.project, &f.audit).unwrap().unwrap();
     assert!(historical.outdated && historical.publication.is_some());
+}
+
+#[test]
+fn older_publications_read_without_technical_metadata() {
+    let f = Fixture::new();
+    assert_eq!(f.review("success", |_| {}).status, "completed");
+    db(&f.project).unwrap().execute(
+        "UPDATE audit_advisory_attempts SET payload=json_remove(payload,'$.technical') WHERE audit_id=?1",
+        [&f.audit],
+    ).unwrap();
+    let persisted = get(&f.project, &f.audit).unwrap().unwrap();
+    assert_eq!(persisted.status, "completed");
+    let publication = persisted.publication.unwrap();
+    assert!(publication.technical.is_none());
+    assert_eq!(publication.advisory.findings.len(), 1);
+    assert!(!publication.evidence.is_empty());
 }
 
 #[test]

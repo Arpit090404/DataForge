@@ -194,6 +194,10 @@ Small 3 px corners belong to badges and menu items; 4 px corners belong to contr
 
 The title bar opens a compact AI Providers dialog. A narrow selected Codex row echoes the reference provider navigation, while divided detail rows show live diagnostic state, model catalog choices, usage windows, admission reasons, and the subscription confirmation. It uses existing shared controls and design tokens rather than additional cards. The disclosure states that cloud inference uses the trusted local Codex harness, whose filesystem reads may extend beyond the audit package. The dialog does not enable inference.
 
+### Analytical Audit report
+
+The executive report keeps its existing title, history, and reading column. When a saved AI review contains findings, its count leads the summary and a bordered panel groups the deterministic observations. Advisory interpretations follow in flat rows separated by thin rules. Each row presents an explanation, a recommendation when available, and quiet actions for cell navigation and supporting evidence. The Audit sidebar uses one short review status and finding count. Older findings remain visible with an outdated label. Technical details start collapsed and show only recorded provider, model, duration, and usage data.
+
 ### Buttons
 
 The shared Button and IconButton are compact and tactile but quiet. Primary, secondary, ghost, destructive, and icon variants use semantic colors. Heights are 28, 36, and 44 px; icon buttons are 28 px square. Hover changes color, active darkens, focus shows the shared outline, and disabled/loading states remain distinct. Icon-only controls have accessible names and a tooltip.

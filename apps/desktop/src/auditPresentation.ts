@@ -1,5 +1,49 @@
 import { groupAuditFindings } from './notebookAudit';
-import type { AuditFinding } from './notebookAudit';
+import type { AdvisoryAttempt, AdvisoryFinding, AuditFinding, AuditPackage, AuditReport } from './notebookAudit';
+
+export function presentAdvisory(attempt: AdvisoryAttempt | null) {
+  const unique = new Map<string, AdvisoryFinding>();
+  const normalize = (text: string) => text.trim().replace(/\s+/g, ' ').toLowerCase().replace(/[.!?]+$/, '');
+  for (const finding of attempt?.publication?.advisory.findings ?? []) {
+    const key = JSON.stringify([finding.statement, finding.explanation, finding.suggested_correction ?? ''].map(normalize));
+    const previous = unique.get(key) ?? finding;
+    unique.set(key, { ...previous, evidence_ids: [...new Set([...previous.evidence_ids, ...finding.evidence_ids])],
+      limitations: [...new Set([...previous.limitations, ...finding.limitations])] });
+  }
+  const findings = [...unique.values()];
+  const headline = `${findings.length} advisory ${findings.length === 1 ? 'finding' : 'findings'}`;
+  const stale = attempt?.status === 'outdated' || (attempt?.status === 'completed' && attempt.outdated);
+  const status = stale ? 'outdated' : attempt?.status ?? 'pending';
+  const messages: Record<typeof status, [string, string]> = {
+    pending: ['Pending', 'No AI review has been saved for this audit.'],
+    running: ['Running', 'The AI review is in progress. Findings appear after it completes.'],
+    cancel_requested: ['Cancelling', 'Cancellation has been requested.'],
+    failed: ['Failed', 'The AI review failed before it could publish findings. The local checks remain available.'],
+    cancelled: ['Cancelled', 'The AI review was cancelled before publication.'],
+    interrupted: ['Interrupted', 'The AI review was interrupted before publication.'],
+    completed: ['Completed', findings.length ? headline : 'The AI review recorded no advisory findings.'],
+    outdated: ['Outdated', attempt?.publication ? 'These findings refer to an earlier saved scope.' :
+      'The audit scope changed before the AI review could publish.'],
+  };
+  const [label, message] = messages[status];
+  return { findings, headline, status, label, message };
+}
+
+export function resolveAdvisoryEvidence(
+  publication: NonNullable<AdvisoryAttempt['publication']>, ids: string[], scope?: AuditPackage, report?: AuditReport | null,
+) {
+  return [...new Set(ids)].flatMap(id => {
+    const reference = publication.evidence[id];
+    if (!reference) return [];
+    const check = reference.kind === 'check' ? report?.findings[reference.index] : undefined;
+    const record = reference.kind === 'record' ? scope?.evidence.find(row => row.id === reference.evidence_id) : undefined;
+    const executionId = typeof record?.execution_id === 'string' ? record.execution_id : undefined;
+    const cellIds = reference.kind === 'cell' ? [reference.cell_id]
+      : check?.evidence.cell_id ? [check.evidence.cell_id]
+      : executionId ? scope?.cells.filter(cell => cell.execution_id === executionId).map(cell => cell.cell_id) ?? [] : [];
+    return [{ id, reference, check, record, cellIds }];
+  });
+}
 
 const analyticalRules = {
   missing_values: ['Missing values', 'Missing values may affect aggregations and statistical calculations. Check how the analysis handles nulls.'],

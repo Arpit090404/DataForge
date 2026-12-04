@@ -39,7 +39,7 @@ const presentationSource = fs.readFileSync(path.resolve(__dirname, '../src/audit
 const presentation = { exports: {} };
 const compiledPresentation = esbuild.transformSync(presentationSource, { loader: 'ts', format: 'cjs' }).code;
 new Function('module', 'exports', 'require', compiledPresentation)(presentation, presentation.exports, () => mod.exports);
-const { presentAudit } = presentation.exports;
+const { presentAdvisory, presentAudit, resolveAdvisoryEvidence } = presentation.exports;
 const check = (rule, outcome, observation = {}, limitations = [], cell_id = 'first') =>
   ({ rule, outcome, observation, limitations, parameters: {}, evidence: { cell_id } });
 const missing = check('missing_values', 'failed', { null_values: 93 });
@@ -63,3 +63,37 @@ assert.equal(presentAudit([passing]).headline, 'No analytical concerns detected'
 assert.equal(presentAudit([lineage]).headline, 'The review was inconclusive');
 assert.equal(presentAudit([]).headline, 'No checks were recorded');
 console.log('Executive audit summary, coverage, and original evidence checks passed.');
+
+const advisoryResult = {
+  advisory: { version: 1, findings: [
+    { statement: 'Incorrect denominator.', explanation: 'The query counts order rows.', suggested_correction: 'Average customer totals.',
+      limitations: ['Saved SQL only'], evidence_ids: ['target'] },
+    { statement: ' incorrect denominator ', explanation: 'The query counts order rows.', suggested_correction: 'Average customer totals.',
+      limitations: ['No execution output'], evidence_ids: ['target', 'check', 'record'] },
+    { statement: 'Incorrect denominator.', explanation: 'A separate filter changes the population.', suggested_correction: null,
+      limitations: [], evidence_ids: ['target'] },
+  ] },
+  evidence: { target: { kind: 'cell', cell_id: 'first' }, check: { kind: 'check', index: 0, report_hash: 'synthetic' },
+    record: { kind: 'record', evidence_id: 'saved-record' } },
+};
+const completed = { status: 'completed', outdated: false, publication: advisoryResult };
+const merged = presentAdvisory(completed);
+assert.equal(merged.headline, '2 advisory findings');
+assert.deepEqual(merged.findings[0].evidence_ids, ['target', 'check', 'record']);
+assert.deepEqual(merged.findings[0].limitations, ['Saved SQL only', 'No execution output']);
+assert.equal(presentAdvisory(null).status, 'pending');
+for (const [status, label] of Object.entries({ running: 'Running', cancel_requested: 'Cancelling', failed: 'Failed',
+  cancelled: 'Cancelled', interrupted: 'Interrupted', outdated: 'Outdated' })) {
+  const review = presentAdvisory({ status, outdated: false, publication: null });
+  assert.equal(review.label, label);
+  assert.deepEqual(review.findings, []);
+}
+assert.equal(presentAdvisory({ ...completed, outdated: true }).label, 'Outdated');
+assert.equal(presentAdvisory({ ...completed, outdated: true }).findings.length, 2);
+const refs = resolveAdvisoryEvidence(advisoryResult, ['target', 'check', 'record', 'record', 'unknown'], {
+  cells: [{ cell_id: 'last', execution_id: 'run-1' }],
+  evidence: [{ id: 'saved-record', execution_id: 'run-1' }],
+}, { findings: [check('row_count', 'failed', {}, [], 'first')] });
+assert.deepEqual(refs.map(item => [item.id, item.cellIds]), [['target', ['first']], ['check', ['first']], ['record', ['last']]]);
+assert.deepEqual(resolveAdvisoryEvidence(advisoryResult, ['check', 'record']).map(item => item.cellIds), [[], []]);
+console.log('Persisted advisory states, deduplication, and pinned citation navigation passed.');

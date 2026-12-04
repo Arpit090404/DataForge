@@ -1,13 +1,13 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { invoke } from '@tauri-apps/api/core';
-import { ArrowLeft, ArrowUpRight, ChevronDown, History, RefreshCw } from 'lucide-react';
+import { ArrowLeft, ArrowUpRight, ChevronDown, History, RefreshCw, Sparkles } from 'lucide-react';
 import { Button, IconButton } from './components/ui/button';
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from './components/ui/accordion';
 import { Combobox, ComboboxContent, ComboboxEmpty, ComboboxInput, ComboboxItem, ComboboxList, ComboboxTrigger } from './components/ui/combobox';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from './components/ui/table';
-import { presentAudit } from './auditPresentation';
-import type { AuditBlock, AuditFinding, AuditOutcome, AuditPackage, AuditReport, AuditRun, AuditStatus } from './notebookAudit';
+import { presentAdvisory, presentAudit, resolveAdvisoryEvidence } from './auditPresentation';
+import type { AdvisoryAttempt, AuditBlock, AuditFinding, AuditOutcome, AuditPackage, AuditReport, AuditRun, AuditStatus } from './notebookAudit';
 
 const statusLabel: Record<AuditStatus, string> = {
   draft: 'Draft', ready: 'Ready', running: 'Running', cancel_requested: 'Cancelling',
@@ -67,7 +67,7 @@ function AuditSection({ title, children }: { title: string; children: React.Reac
 
 export function NotebookAuditResults({ notebookId, blocks, active, inspectorTarget, reportOpen, confirmed, onExpand, onBack, onCell }: {
   notebookId: string; blocks: AuditBlock[]; active: boolean; inspectorTarget?: HTMLElement | null;
-  reportOpen: boolean; confirmed: AuditRun | null; onExpand: () => void; onBack: () => void; onCell: (id: string) => void;
+  reportOpen: boolean; confirmed: AuditRun | null; onExpand: () => void; onBack: () => void; onCell: (id: string, notebookId?: string) => void | Promise<void>;
 }) {
   const [history, setHistory] = useState<AuditRun[]>([]);
   const [selectedId, setSelectedId] = useState('');
@@ -77,8 +77,10 @@ export function NotebookAuditResults({ notebookId, blocks, active, inspectorTarg
   const [cancelling, setCancelling] = useState('');
   const [historyError, setHistoryError] = useState('');
   const [actionError, setActionError] = useState('');
+  const [openingCell, setOpeningCell] = useState('');
   const [reportState, setReportState] = useState<{ id: string; value?: AuditReport | null; error?: string }>();
   const [scopeState, setScopeState] = useState<{ id: string; value?: AuditPackage; error?: string }>();
+  const [advisoryState, setAdvisoryState] = useState<{ id: string; value?: AdvisoryAttempt | null; error?: true }>();
   const heading = useRef<HTMLHeadingElement>(null);
   const visible = !!inspectorTarget || (active && reportOpen);
   const current = history.find(run => run.id === selectedId) ?? history[0];
@@ -127,6 +129,25 @@ export function NotebookAuditResults({ notebookId, blocks, active, inspectorTarg
   }, [visible, currentId, status, refresh]);
 
   useEffect(() => {
+    if (!visible || !currentId || status !== 'completed') return;
+    const id = currentId;
+    let currentRequest = true;
+    let timer: number;
+    async function read() {
+      try {
+        const value = await invoke<AdvisoryAttempt | null>('get_audit_advisory_v1', { id });
+        if (!currentRequest) return;
+        setAdvisoryState({ id, value });
+        if (value?.status === 'running' || value?.status === 'cancel_requested') timer = window.setTimeout(read, 800);
+      } catch {
+        if (currentRequest) setAdvisoryState({ id, error: true });
+      }
+    }
+    void read();
+    return () => { currentRequest = false; window.clearTimeout(timer); };
+  }, [visible, currentId, status, current?.freshness, refresh]);
+
+  useEffect(() => {
     if (!reportOpen || !active || !currentId || !current?.confirmed_at) return;
     let currentRequest = true;
     invoke<AuditPackage>('get_audit_context_v1', { id: currentId })
@@ -160,16 +181,33 @@ export function NotebookAuditResults({ notebookId, blocks, active, inspectorTarg
 
   const report = currentId === reportState?.id ? reportState : undefined;
   const scope = currentId === scopeState?.id ? scopeState : undefined;
+  const advisoryRead = currentId === advisoryState?.id ? advisoryState : undefined;
+  const attempt = advisoryRead?.value ?? null;
+  const advisory = presentAdvisory(attempt);
+  const publication = attempt?.publication;
+  const technical = publication?.technical;
+  const advisoryLoading = status === 'completed' && !advisoryRead;
 
   function cellName(id: string) {
     const index = blocks.findIndex(block => block.id === id);
-    if (index < 0) return 'Cell unavailable in this notebook';
+    if (index < 0) return current?.cells.some(cell => cell.cell_id === id && cell.notebook_id !== notebookId)
+      ? 'Cell in another notebook' : 'Cell unavailable';
     const kind = blocks[index].kind;
     return `${kind === 'markdown' ? 'Text' : kind === 'code' ? 'Code' : 'Result'} cell ${index + 1}`;
   }
-  function cellLink(id: string, label?: string) {
+  function cellLink(id: string, label?: string, quiet = false) {
     const name = cellName(id);
-    return blocks.some(block => block.id === id) ? <Button size="xs" variant={label ? 'secondary' : 'ghost'} title={name} aria-label={`Inspect ${name}`} onClick={() => onCell(id)}>{label ?? name}<ArrowUpRight aria-hidden="true"/></Button>
+    const targetNotebook = current?.cells.find(cell => cell.cell_id === id)?.notebook_id;
+    return (blocks.some(block => block.id === id) || (targetNotebook && targetNotebook !== notebookId))
+      ? <Button size="xs" variant={label && !quiet ? 'secondary' : 'ghost'} title={name} aria-label={`Inspect ${name}`}
+        disabled={!!openingCell} loading={openingCell === id} onClick={() => {
+          setActionError('');
+          if (!targetNotebook || targetNotebook === notebookId) { void onCell(id, targetNotebook); return; }
+          setOpeningCell(id);
+          void Promise.resolve(onCell(id, targetNotebook))
+            .catch(failure => setActionError(errorText(failure)))
+            .finally(() => setOpeningCell(''));
+        }}>{label ?? name}<ArrowUpRight aria-hidden="true"/></Button>
       : <span>{name}</span>;
   }
 
@@ -219,6 +257,7 @@ export function NotebookAuditResults({ notebookId, blocks, active, inspectorTarg
   const inconclusiveCount = outcomes.inconclusive.length;
   const reportMessage = status !== 'completed' ? 'Findings appear when validation completes.'
     : !report ? 'Loading findings…' : !report.value ? 'No validation report was saved for this audit.' : null;
+  const advisoryLabel = advisoryLoading ? 'Loading…' : advisoryRead?.error ? 'Unavailable' : advisory.label;
 
   function evidenceLinks(ids: string[]) {
     return ids.length > 0 && <div className="audit-actions">{ids.map(id => <span key={id}>
@@ -245,6 +284,25 @@ export function NotebookAuditResults({ notebookId, blocks, active, inspectorTarg
       </AuditSection>)}</Accordion>;
   }
 
+  const coverageDetails = <>
+    {current?.freshness === 'outdated' && <p>This audit is outdated. Findings refer to the scope and evidence recorded at confirmation.</p>}
+    {scope?.error && <p role="alert">{scope.error}</p>}
+    {coverage.length > 0 ? <ul className="audit-coverage-notes">{coverage.map(note => <li key={note.topic}>{note.text}</li>)}</ul> :
+      current?.freshness !== 'outdated' && <p>{inconclusiveCount > 0 ? 'Some checks lacked enough evidence to reach a conclusion.' :
+        report?.value && scope?.value ? 'No coverage limitations were recorded.' : 'Coverage is shown when the recorded scope and checks are available.'}</p>}
+    {(limits.length > 0 || coverageChecks.length > 0 || current?.freshness === 'outdated') && <Accordion className="audit-coverage-details"><AuditSection title="View limitations">
+      {current?.freshness === 'outdated' && <>
+        <h4>Changes since confirmation</h4>
+        <ul>{current.freshness_reasons.map(reason => {
+          const [label, id] = reason.split(':');
+          return <li key={reason}>{words(label)} {id && (blocks.some(block => block.id === id) ? cellLink(id) : id)}</li>;
+        })}</ul>
+      </>}
+      {limits.length > 0 && <ul>{limits.map(limit => <li key={limit}>{words(limit)}</li>)}</ul>}
+      {coverageChecks.length > 0 && <p>See the recorded outcomes and evidence of checks with limited coverage.</p>}
+    </AuditSection></Accordion>}
+  </>;
+
   const empty = !current && !historyError && <p role="status">{loaded ? 'Confirm an audit scope to begin.' : 'Loading audits…'}</p>;
   const errors = <>{historyError && <p className="inline-error" role="alert">{historyError}</p>}{actionError && <p className="inline-error" role="alert">{actionError}</p>}</>;
   return <>
@@ -256,7 +314,8 @@ export function NotebookAuditResults({ notebookId, blocks, active, inspectorTarg
           <h3>{current.objective}</h3>
           <p>{statusLabel[current.status]}{current.freshness === 'outdated' && ' · Outdated'}</p>
           {runActions(current)}
-          {report?.value && <><strong>{headline}</strong><p>{inconclusiveCount} inconclusive · {outcomes.passed.length} passed</p></>}
+          {report?.value && <><strong>{headline === 'The review was inconclusive' ? 'Local checks were inconclusive' : headline}</strong>
+            <p>{inconclusiveCount} inconclusive · {outcomes.passed.length} passed</p></>}
         </div>
         {report?.error && <p role="alert">{report.error}</p>}
         {!report?.error && reportMessage && status === 'completed' && <p role="status">{reportMessage}</p>}
@@ -269,6 +328,11 @@ export function NotebookAuditResults({ notebookId, blocks, active, inspectorTarg
           <strong>Limited audit coverage</strong>
           <p>{coverage.slice(0, 2).map(note => note.text).join(' ') || 'Some checks lacked enough evidence to reach a conclusion.'}</p>
         </div>}
+        <div className="audit-finding-summary" role="status">
+          <strong>AI review · {advisoryLabel}</strong>
+          {!advisoryLoading && <p>{advisoryRead?.error ? 'Refresh audit history to try again.' :
+            advisory.status === 'outdated' && publication ? `${advisory.headline} from an earlier scope.` : advisory.message}</p>}
+        </div>
         <Button className="audit-open-report" size="small" variant="secondary" onClick={onExpand}>Open full report</Button>
       </>}
     </div>, inspectorTarget)}
@@ -280,7 +344,7 @@ export function NotebookAuditResults({ notebookId, blocks, active, inspectorTarg
         </div>
         <h1 id="audit-report-heading" tabIndex={-1} ref={heading}>{current?.objective ?? 'Audit report'}</h1>
         {current && <p className="audit-report-meta">
-          {current.cells.length} {current.cells.length === 1 ? 'cell' : 'cells'} in scope · Local deterministic audit
+          {current.cells.length} {current.cells.length === 1 ? 'cell' : 'cells'} in scope · {advisory.status === 'completed' ? 'Local audit and AI review' : 'Local deterministic audit'}
           {' · '}{new Date(report?.value?.finished_at ?? current.confirmed_at ?? current.created_at).toLocaleString()}
           {' · '}{statusLabel[current.status]}{current.freshness === 'outdated' && ' · Outdated'}
         </p>}
@@ -289,19 +353,24 @@ export function NotebookAuditResults({ notebookId, blocks, active, inspectorTarg
       </header>
       {current && <div className="audit-report-body" key={current.id}>
         <section className="audit-report-section audit-executive">
-          <h2>{report?.value ? headline : 'Executive summary'}</h2>
+          <h2>{advisory.findings.length ? advisory.headline : report?.value ? headline : 'Executive summary'}</h2>
+          {advisory.findings.length > 0 && <p>The AI review identified potential issues in the saved audit scope.</p>}
           {report?.error ? <p role="alert">{report.error}</p> : reportMessage ? <p role="status">{reportMessage}</p> :
-            <>
-              <p>{summaryText}{inconclusiveCount > 0 && ` ${inconclusiveCount} ${inconclusiveCount === 1 ? 'check' : 'checks'} could not reach a conclusion.`}
-                {coverage.length > 0 && ` Coverage was limited by ${list.format(coverage.slice(0, 3).map(note => note.topic))}.`}</p>
+            <div className={publication ? 'audit-observation-summary' : 'audit-local-summary'}>
+              {publication && <h3>Deterministic observations</h3>}
+              {(!publication || concerns.length > 0 || coverage.length > 0) && <p>
+                {(!publication || concerns.length > 0) && summaryText}
+                {!publication && inconclusiveCount > 0 && ` ${inconclusiveCount} ${inconclusiveCount === 1 ? 'check' : 'checks'} could not reach a conclusion.`}
+                {coverage.length > 0 && ` Coverage was limited by ${list.format(coverage.slice(0, 3).map(note => note.topic))}.`}
+              </p>}
               <dl className="audit-executive-counts" aria-label="Review summary">
                 <div><dt>Analytical {concerns.length === 1 ? 'concern' : 'concerns'}</dt><dd>{concerns.length}</dd></div>
                 <div><dt>Inconclusive checks</dt><dd>{inconclusiveCount}</dd></div>
                 <div><dt>Passed checks</dt><dd>{outcomes.passed.length}</dd></div>
               </dl>
-            </>}
+            </div>}
         </section>
-        {report?.value && <section className="audit-report-section">
+        {report?.value && (!publication || concerns.length > 0) && <section className="audit-report-section">
           <h2>Requires attention</h2>
           {concerns.length ? concerns.map(concern => <article className="audit-concern" key={concern.rule}>
             <div className="audit-concern-heading">
@@ -323,27 +392,63 @@ export function NotebookAuditResults({ notebookId, blocks, active, inspectorTarg
             </div>
           </article>) : <p>{inconclusiveCount ? 'Review the evidence gaps below before drawing conclusions.' : 'There are no analytical findings to inspect.'}</p>}
         </section>}
-        <section className="audit-report-section">
-          <h2>Audit coverage and limitations</h2>
-          {current.freshness === 'outdated' && <p>This audit is outdated. Findings refer to the scope and evidence recorded at confirmation.</p>}
-          {scope?.error && <p role="alert">{scope.error}</p>}
-          {coverage.length > 0 ? <ul className="audit-coverage-notes">{coverage.map(note => <li key={note.topic}>{note.text}</li>)}</ul> :
-            current.freshness !== 'outdated' && <p>{inconclusiveCount > 0 ? 'Some checks lacked enough evidence to reach a conclusion.' :
-              report?.value && scope?.value ? 'No coverage limitations were recorded.' : 'Coverage is shown when the recorded scope and checks are available.'}</p>}
-          {(limits.length > 0 || coverageChecks.length > 0 || current.freshness === 'outdated') && <Accordion className="audit-coverage-details"><AuditSection title="View limitations">
-            {current.freshness === 'outdated' && <>
-              <h4>Changes since confirmation</h4>
-              <ul>{current.freshness_reasons.map(reason => {
-                const [label, id] = reason.split(':');
-                return <li key={reason}>{words(label)} {id && (blocks.some(block => block.id === id) ? cellLink(id) : id)}</li>;
-              })}</ul>
-            </>}
-            {limits.length > 0 && <ul>{limits.map(limit => <li key={limit}>{words(limit)}</li>)}</ul>}
-            {coverageChecks.length > 0 && <p>See the technical report for the recorded outcomes and evidence of checks with limited coverage.</p>}
-          </AuditSection></Accordion>}
+        <section className="audit-report-section audit-advisory-section" aria-label="AI advisory review">
+          <h2>{advisory.findings.length ? 'AI advisory findings' : 'AI review'}</h2>
+          {advisoryLoading ? <p role="status">Loading AI review…</p> :
+            advisoryRead?.error ? <p role="status">The saved AI review could not be loaded. Refresh audit history to try again.</p> :
+            (advisory.status !== 'completed' || !advisory.findings.length) &&
+              <p role="status">{advisory.label} · {advisory.message}</p>}
+          {publication && advisory.findings.map((finding, i) => {
+            const references = resolveAdvisoryEvidence(publication, finding.evidence_ids, scope?.value, report?.value);
+            const destinations = [...new Set(references.flatMap(reference => reference.cellIds))];
+            const primary = destinations.find(id => blocks.some(block => block.id === id)) ?? destinations[0];
+            return <article key={i} className="audit-advisory-finding">
+              <h3><Sparkles aria-hidden="true"/>{finding.statement}</h3>
+              <p>{finding.explanation}</p>
+              {finding.suggested_correction && <p className="audit-advisory-recommendation"><strong>Recommendation</strong> {finding.suggested_correction}</p>}
+              <div className="audit-concern-controls">
+                {primary && cellLink(primary, 'Inspect cell', true)}
+                <Accordion className="audit-concern-evidence"><AuditSection title="View supporting evidence">
+                  {references.map(({ id, reference, check, record, cellIds }) => {
+                    const pinned = reference.kind === 'cell' ? scope?.value?.cells.find(cell => cell.cell_id === reference.cell_id) : undefined;
+                    return <div className="audit-advisory-citation" key={id}>
+                      <h4>{reference.kind === 'cell' ? cellName(reference.cell_id) :
+                        reference.kind === 'check' ? (check ? findingTitle(check) : 'Recorded check') : 'Pinned evidence record'}</h4>
+                      {cellIds.map(cell => <span key={cell}>{cellLink(cell)}</span>)}
+                      {pinned?.saved_revision != null && <pre>{pinned.saved_revision}</pre>}
+                      {check && <Observations values={check.observation}/>}
+                      {record && <Fields values={{ operation: record.operation_type, result: record.result_id,
+                        source_status: record.source_status, output_status: record.output_status }}/>}
+                      {reference.kind === 'record' && !record && <p>{scope ? 'Record details unavailable.' : 'Waiting for pinned scope.'}</p>}
+                      {reference.kind === 'check' && !check && <p>{report ? 'Check details unavailable.' : 'Waiting for recorded checks.'}</p>}
+                      <small className="audit-citation-id">{id}</small>
+                    </div>;
+                  })}
+                  {finding.limitations.length > 0 && <><h4>Advisory limitations</h4>
+                    <ul>{finding.limitations.map((limit, j) => <li key={j}>{limit}</li>)}</ul></>}
+                </AuditSection></Accordion>
+              </div>
+            </article>;
+          })}
         </section>
+        {!publication && <section className="audit-report-section">
+          <h2>Audit coverage and limitations</h2>
+          {coverageDetails}
+        </section>}
         <Accordion className="audit-technical"><AuditSection title={report?.value ? `Technical report · ${reportFindings.length} ${reportFindings.length === 1 ? 'check' : 'checks'}` : 'Technical report'}>
+          {publication && <>
+            <h3>AI review details</h3>
+            {technical ? <Fields values={{ provider: 'Codex', model: technical.model,
+              execution_duration: `${(technical.duration_ms / 1000).toLocaleString(undefined, { maximumFractionDigits: 2 })} s`,
+              input_tokens: technical.token_usage.input_tokens.toLocaleString(),
+              output_tokens: technical.token_usage.output_tokens.toLocaleString(),
+              cached_input_tokens: technical.token_usage.cached_input_tokens.toLocaleString(),
+              cache_write_input_tokens: technical.token_usage.cache_write_input_tokens?.toLocaleString(),
+              reasoning_output_tokens: technical.token_usage.reasoning_output_tokens.toLocaleString() }}/>
+              : <p>Provider, model, duration, and token usage were not recorded for this saved review.</p>}
+          </>}
           <Accordion multiple>
+            {publication && <AuditSection title="Audit coverage and limitations">{coverageDetails}</AuditSection>}
             {(Object.keys(outcomeLabel) as AuditOutcome[]).map(outcome => outcomes[outcome].length > 0 &&
               <AuditSection key={outcome} title={`${outcomeLabel[outcome]} checks · ${outcomes[outcome].length}`}>{checkGroup(outcomes[outcome])}</AuditSection>)}
             <AuditSection title="Reviewed scope">
@@ -380,6 +485,7 @@ export function NotebookAuditResults({ notebookId, blocks, active, inspectorTarg
             </AuditSection>
           </Accordion>
         </AuditSection></Accordion>
+        {publication && <p className="audit-advisory-note">AI findings are advisory interpretations. Verify them against the evidence.</p>}
       </div>}
     </section>}
   </>;
