@@ -3,11 +3,10 @@ import { createPortal } from 'react-dom';
 import { invoke } from '@tauri-apps/api/core';
 import { ArrowLeft, ArrowUpRight, ChevronDown, History, RefreshCw } from 'lucide-react';
 import { Button, IconButton } from './components/ui/button';
-import { Badge } from './components/ui/badge';
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from './components/ui/accordion';
 import { Combobox, ComboboxContent, ComboboxEmpty, ComboboxInput, ComboboxItem, ComboboxList, ComboboxTrigger } from './components/ui/combobox';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from './components/ui/table';
-import { groupAuditFindings } from './notebookAudit';
+import { presentAudit } from './auditPresentation';
 import type { AuditBlock, AuditFinding, AuditOutcome, AuditPackage, AuditReport, AuditRun, AuditStatus } from './notebookAudit';
 
 const statusLabel: Record<AuditStatus, string> = {
@@ -28,62 +27,12 @@ function errorText(failure: unknown) {
 }
 
 function words(value: string) { return value.replaceAll('_', ' '); }
-function count(value: unknown, singular: string, plural = `${singular}s`) {
-  return typeof value === 'number' && value > 0 ? `${value.toLocaleString()} ${value === 1 ? singular : plural}` : '';
-}
-const limitationRules = new Set(['output_truncation', 'provenance', 'evidence_availability']);
-function limitationText(value: string) {
-  switch (value) {
-    case 'python_lineage_incomplete': return 'The recorded inputs cannot establish which upstream data Python used.';
-    case 'output_truncated_by_package_limit':
-    case 'saved_output_partial': return 'Only part of the output was retained.';
-    case 'source_missing': return 'A recorded source is missing.';
-    case 'source_stale': return 'A source had changed by the time the scope was confirmed.';
-    default: return value.includes(' ') ? value : `${words(value).replace(/^./, char => char.toUpperCase())}.`;
-  }
-}
 function findingTitle(finding: AuditFinding) {
   if (finding.rule === 'candidate_key' && Array.isArray(finding.parameters.columns) && finding.parameters.columns.length) {
     return `Candidate key · ${finding.parameters.columns.join(', ')}`;
   }
   if (finding.rule === 'provenance' && finding.limitations.includes('python_lineage_incomplete')) return 'Incomplete Python lineage';
   return ruleLabel[finding.rule] ?? words(finding.rule);
-}
-
-function summary(finding: AuditFinding) {
-  const item = finding.observation;
-  if (finding.outcome === 'inconclusive') {
-    if (finding.rule === 'provenance' && finding.limitations.includes('python_lineage_incomplete')) return limitationText('python_lineage_incomplete');
-    if (item.reason === 'no_candidate_columns') return 'No candidate key columns were identified.';
-    if (item.columns_found === false) return 'The saved output does not contain the candidate key columns.';
-    if (finding.rule === 'execution_status') return 'No conclusive execution status was recorded.';
-    if (finding.rule === 'source_freshness') return 'Source freshness could not be verified at confirmation.';
-    if (finding.rule === 'evidence_availability') return 'The recorded evidence does not establish availability.';
-    if (finding.rule === 'provenance') return 'The recorded inputs do not establish full provenance.';
-    if (finding.rule === 'output_truncation') return 'The audit could not verify that the retained output was complete.';
-    return '';
-  }
-  if (finding.outcome === 'passed') return '';
-  switch (finding.rule) {
-    case 'missing_values': return `Saved output contains ${count(item.null_values, 'null value')}.`;
-    case 'duplicate_records': return `Saved output contains ${count(item.duplicate_rows, 'duplicate row')}.`;
-    case 'candidate_key': return `Saved output contains ${[count(item.duplicate_keys, 'duplicate key'), count(item.null_keys, 'null key')].filter(Boolean).join(' and ')}.`;
-    case 'data_types': return `${count(item.mismatches, 'saved value does', 'saved values do')} not match the declared column types.`;
-    case 'row_count': {
-      const actual = item.output_total_rows ?? item.execution_rows;
-      const expected = finding.parameters.expected_rows;
-      return typeof expected === 'number' && typeof actual === 'number' && expected !== actual
-        ? `Recorded ${actual.toLocaleString()} rows, expected ${expected.toLocaleString()}.`
-        : 'Row totals disagree across the saved output and execution record.';
-    }
-    case 'output_schema': return `Saved output contains ${[count(item.invalid_columns, 'invalid column'), count(item.malformed_rows, 'malformed row')].filter(Boolean).join(' and ')}.`;
-    case 'pinned_source_schema': return item.conflicting_schema ? 'The same pinned source has conflicting schemas.' : 'The pinned source contains an invalid schema.';
-    case 'execution_status': return `The recorded execution ${words(String(item.status))}.`;
-    case 'source_freshness': return 'A source was missing or had changed at scope confirmation.';
-    case 'output_truncation': return 'Only part of the output was retained.';
-    case 'evidence_availability': return 'Recorded evidence or its source was unavailable at confirmation.';
-    default: return '';
-  }
 }
 
 function Observations({ values }: { values: Record<string, unknown> }) {
@@ -94,7 +43,6 @@ function Observations({ values }: { values: Record<string, unknown> }) {
     <TableBody>{rows.map(([key, value]) => <TableRow key={key}>
       <TableCell>{words(key)}</TableCell>
       <TableCell>{value == null ? 'Unavailable' : typeof value === 'boolean' ? (value ? 'Yes' : 'No') :
-        Array.isArray(value) ? (value.length ? value.map(item => typeof item === 'string' ? words(item) : String(item)).join(', ') : 'None') :
         typeof value === 'object' ? JSON.stringify(value) : String(value)}</TableCell>
     </TableRow>)}</TableBody>
   </Table>;
@@ -212,7 +160,6 @@ export function NotebookAuditResults({ notebookId, blocks, active, inspectorTarg
 
   const report = currentId === reportState?.id ? reportState : undefined;
   const scope = currentId === scopeState?.id ? scopeState : undefined;
-  const groups = groupAuditFindings(report?.value?.findings ?? []);
 
   function cellName(id: string) {
     const index = blocks.findIndex(block => block.id === id);
@@ -220,9 +167,9 @@ export function NotebookAuditResults({ notebookId, blocks, active, inspectorTarg
     const kind = blocks[index].kind;
     return `${kind === 'markdown' ? 'Text' : kind === 'code' ? 'Code' : 'Result'} cell ${index + 1}`;
   }
-  function cellLink(id: string, compact = false) {
+  function cellLink(id: string, label?: string) {
     const name = cellName(id);
-    return blocks.some(block => block.id === id) ? <Button size="xs" variant="ghost" title={name} aria-label={`Go to ${name}`} onClick={() => onCell(id)}>{compact ? 'Go to cell' : name}<ArrowUpRight aria-hidden="true"/></Button>
+    return blocks.some(block => block.id === id) ? <Button size="xs" variant={label ? 'secondary' : 'ghost'} title={name} aria-label={`Inspect ${name}`} onClick={() => onCell(id)}>{label ?? name}<ArrowUpRight aria-hidden="true"/></Button>
       : <span>{name}</span>;
   }
 
@@ -254,42 +201,36 @@ export function NotebookAuditResults({ notebookId, blocks, active, inspectorTarg
     </Combobox>;
   }
 
-  function runInfo(run: AuditRun) {
+  function runActions(run: AuditRun) {
     return <>
-      <div className="audit-actions" role="status">
-        <Badge variant={run.status === 'failed' ? 'missing' : run.status === 'completed' ? 'ready' : 'outline'}>{statusLabel[run.status]}</Badge>
-        {pending === run.id && run.status === 'ready' && <span>Starting…</span>}
-        {run.freshness === 'outdated' && <Badge variant="changed">Outdated</Badge>}
-      </div>
-      {run.status === 'ready' && <Button size="xs" variant="primary" disabled={!!pending || live} onClick={() => void act(false, run)}>Run checks</Button>}
+      {run.status === 'ready' && <Button size="xs" variant="primary" loading={pending === run.id} disabled={live} onClick={() => void act(false, run)}>{pending === run.id ? 'Starting…' : 'Run checks'}</Button>}
       {(run.status === 'running' || run.status === 'cancel_requested') && <Button size="xs" variant="secondary"
         disabled={run.status === 'cancel_requested' || cancelling === run.id} onClick={() => void act(true, run)}>Cancel audit</Button>}
     </>;
   }
 
   const reportFindings = report?.value?.findings ?? [];
-  const concerns = groups.failed.filter(finding => !limitationRules.has(finding.rule));
-  const limitationChecks = [...groups.failed, ...groups.inconclusive].filter(finding => limitationRules.has(finding.rule));
-  const inconclusive = groups.inconclusive.filter(finding => !limitationRules.has(finding.rule));
-  const limitations = [...new Set([
-    ...reportFindings.flatMap(finding => finding.limitations),
-    ...(scope?.value?.cells.flatMap(cell => cell.limitations) ?? []),
-  ].map(limitationText))];
-  const limitationNotes = limitations.filter(limit => !limitationChecks.some(check => summary(check) === limit));
+  const { concerns, outcomes, coverage, coverageChecks, limits, headline } = presentAudit(reportFindings, scope?.value?.cells.flatMap(cell => cell.limitations));
+  const list = new Intl.ListFormat('en');
+  const summaryTopics = concerns.slice(0, 3).map(concern => concern.title.toLowerCase());
+  const summaryText = concerns.length
+    ? `The recorded checks flagged ${list.format(concerns.length > summaryTopics.length ? [...summaryTopics, 'other issues'] : summaryTopics)}.`
+    : 'This review covers the recorded checks and the evidence available to them.';
+  const inconclusiveCount = outcomes.inconclusive.length;
   const reportMessage = status !== 'completed' ? 'Findings appear when validation completes.'
     : !report ? 'Loading findings…' : !report.value ? 'No validation report was saved for this audit.' : null;
 
-  function outcomeCounts() {
-    if (!report?.value) return null;
-    return <p className="audit-counts" aria-label="Check outcomes">
-      {(Object.keys(outcomeLabel) as AuditOutcome[]).map(outcome =>
-        <span key={outcome} className={`audit-outcome-${outcome}`}>{groups[outcome].length} {outcomeLabel[outcome].toLowerCase()}</span>)}
-    </p>;
+  function evidenceLinks(ids: string[]) {
+    return ids.length > 0 && <div className="audit-actions">{ids.map(id => <span key={id}>
+      {cellLink(id, ids.length === 1 ? 'Inspect cell' : `Inspect ${cellName(id).toLowerCase()}`)}
+    </span>)}</div>;
   }
 
   function checkDetails(finding: AuditFinding) {
     return <>
       <p>{outcomeLabel[finding.outcome]} · Rule version {finding.rule_version}</p>
+      <Fields values={{ rule: finding.rule }}/>
+      {finding.evidence.cell_id && cellLink(finding.evidence.cell_id)}
       <Observations values={finding.observation}/>
       <h4>Parameters</h4><Fields values={finding.parameters}/>
       <h4>Evidence references</h4><Fields values={finding.evidence}/>
@@ -298,31 +239,10 @@ export function NotebookAuditResults({ notebookId, blocks, active, inspectorTarg
   }
 
   function checkGroup(findings: AuditFinding[]) {
-    const byRule = new Map<string, AuditFinding[]>();
-    for (const finding of findings) {
-      const label = finding.rule === 'candidate_key' ? ruleLabel.candidate_key : findingTitle(finding);
-      const key = `${finding.outcome}: ${label}`;
-      const entries = byRule.get(key) ?? [];
-      entries.push(finding);
-      byRule.set(key, entries);
-    }
-    return [...byRule].map(([key, entries]) => {
-      const first = entries[0];
-      const label = first.rule === 'candidate_key' && entries.length > 1 ? ruleLabel.candidate_key : findingTitle(first);
-      const descriptions = [...new Set(entries.map(summary).filter(Boolean))];
-      const cells = [...new Set(entries.flatMap(finding => finding.evidence.cell_id ? [finding.evidence.cell_id] : []))];
-      return <div className="audit-check-group" key={key}>
-        <strong>{label}{entries.length > 1 && ` · ${entries.length} checks`}</strong>
-        {limitationRules.has(first.rule) && <span className={`audit-outcome-${first.outcome}`}>{outcomeLabel[first.outcome]}</span>}
-        {descriptions.map(description => <p key={description}>{description}</p>)}
-        {!!cells.length && <div className="audit-actions">{cells.map(id => <span key={id}>{cellLink(id)}</span>)}</div>}
-        <Accordion className="audit-check-details">
-          <AuditSection title="Check details">{entries.length === 1 ? checkDetails(entries[0]) :
-            <Accordion multiple>{entries.map((finding, i) => <AuditSection key={i} title={`${findingTitle(finding)} · ${finding.evidence.cell_id ? cellName(finding.evidence.cell_id) : `Check ${i + 1}`}`}>{checkDetails(finding)}</AuditSection>)}</Accordion>}
-          </AuditSection>
-        </Accordion>
-      </div>;
-    });
+    return <Accordion multiple>{findings.map((finding, i) =>
+      <AuditSection key={i} title={`${findingTitle(finding)} · ${finding.evidence.cell_id ? cellName(finding.evidence.cell_id) : `Check ${i + 1}`}`}>
+        {checkDetails(finding)}
+      </AuditSection>)}</Accordion>;
   }
 
   const empty = !current && !historyError && <p role="status">{loaded ? 'Confirm an audit scope to begin.' : 'Loading audits…'}</p>;
@@ -332,19 +252,22 @@ export function NotebookAuditResults({ notebookId, blocks, active, inspectorTarg
       <header className="audit-sidebar-heading"><h2>Audit results</h2>{historyControl()}</header>
       {errors}{empty}
       {current && <>
-        <div className="audit-sidebar-overview"><h3>{current.objective}</h3>{runInfo(current)}{outcomeCounts()}</div>
+        <div className="audit-sidebar-overview">
+          <h3>{current.objective}</h3>
+          <p>{statusLabel[current.status]}{current.freshness === 'outdated' && ' · Outdated'}</p>
+          {runActions(current)}
+          {report?.value && <><strong>{headline}</strong><p>{inconclusiveCount} inconclusive · {outcomes.passed.length} passed</p></>}
+        </div>
         {report?.error && <p role="alert">{report.error}</p>}
         {!report?.error && reportMessage && status === 'completed' && <p role="status">{reportMessage}</p>}
-        {concerns.slice(0, 3).map((finding, index) => <div className="audit-finding-summary" key={index}>
-          <strong>{findingTitle(finding)}</strong>
-          {summary(finding) && <p>{summary(finding)}</p>}
-          {finding.evidence.cell_id && cellLink(finding.evidence.cell_id, true)}
+        {concerns.slice(0, 3).map(concern => <div className="audit-finding-summary" key={concern.rule}>
+          <strong>{concern.title}</strong>
+          <p>{concern.entries.length > 1 ? `${concern.entries.length} related checks · ${concern.measurements[0]}` : concern.measurements[0]}</p>
+          {evidenceLinks(concern.cellIds.slice(0, 2))}
         </div>)}
-        {report?.value && !concerns.length && <p>{reportFindings.length ? 'No analytical concerns were detected by the recorded checks.' : 'No checks were recorded.'}</p>}
-        {!!(limitationChecks.length || limitations.length || inconclusive.length) && <div className="audit-finding-summary">
-          <strong>Audit limitations</strong>
-          <p>{limitationChecks.some(check => check.rule === 'output_truncation' && check.outcome === 'failed') ? 'Only part of the output was retained.' :
-            limitations.includes(limitationText('python_lineage_incomplete')) ? 'Python lineage is incomplete.' : 'Some checks have limits. See the full report.'}</p>
+        {(coverage.length > 0 || inconclusiveCount > 0) && <div className="audit-finding-summary">
+          <strong>Limited audit coverage</strong>
+          <p>{coverage.slice(0, 2).map(note => note.text).join(' ') || 'Some checks lacked enough evidence to reach a conclusion.'}</p>
         </div>}
         <Button className="audit-open-report" size="small" variant="secondary" onClick={onExpand}>Open full report</Button>
       </>}
@@ -356,70 +279,107 @@ export function NotebookAuditResults({ notebookId, blocks, active, inspectorTarg
           {historyControl()}
         </div>
         <h1 id="audit-report-heading" tabIndex={-1} ref={heading}>{current?.objective ?? 'Audit report'}</h1>
-        {current && <p>{current.cells.filter(cell => cell.role === 'target').length} target · {current.cells.filter(cell => cell.role === 'context').length} supporting · Local deterministic audit</p>}
+        {current && <p className="audit-report-meta">
+          {current.cells.length} {current.cells.length === 1 ? 'cell' : 'cells'} in scope · Local deterministic audit
+          {' · '}{new Date(report?.value?.finished_at ?? current.confirmed_at ?? current.created_at).toLocaleString()}
+          {' · '}{statusLabel[current.status]}{current.freshness === 'outdated' && ' · Outdated'}
+        </p>}
         {errors}{empty}
-        {current && runInfo(current)}
-        {outcomeCounts()}
+        {current && runActions(current)}
       </header>
       {current && <div className="audit-report-body" key={current.id}>
-        <section className="audit-report-section">
-          <h2>Analytical concerns</h2>
+        <section className="audit-report-section audit-executive">
+          <h2>{report?.value ? headline : 'Executive summary'}</h2>
           {report?.error ? <p role="alert">{report.error}</p> : reportMessage ? <p role="status">{reportMessage}</p> :
-            concerns.length ? checkGroup(concerns) : <p>{reportFindings.length ? 'No analytical concerns were detected by the recorded checks.' : 'No checks were recorded.'}</p>}
+            <>
+              <p>{summaryText}{inconclusiveCount > 0 && ` ${inconclusiveCount} ${inconclusiveCount === 1 ? 'check' : 'checks'} could not reach a conclusion.`}
+                {coverage.length > 0 && ` Coverage was limited by ${list.format(coverage.slice(0, 3).map(note => note.topic))}.`}</p>
+              <dl className="audit-executive-counts" aria-label="Review summary">
+                <div><dt>Analytical {concerns.length === 1 ? 'concern' : 'concerns'}</dt><dd>{concerns.length}</dd></div>
+                <div><dt>Inconclusive checks</dt><dd>{inconclusiveCount}</dd></div>
+                <div><dt>Passed checks</dt><dd>{outcomes.passed.length}</dd></div>
+              </dl>
+            </>}
         </section>
+        {report?.value && <section className="audit-report-section">
+          <h2>Requires attention</h2>
+          {concerns.length ? concerns.map(concern => <article className="audit-concern" key={concern.rule}>
+            <div className="audit-concern-heading">
+              <h3>{concern.title}</h3>
+              <span>{concern.cellIds.length === 1 ? cellName(concern.cellIds[0]) :
+                concern.cellIds.length > 1 ? `${concern.cellIds.length} cited cells` : 'Recorded evidence'}</span>
+            </div>
+            <p className="audit-concern-measure">{concern.measurements[0]}{concern.entries.length > 1 && <span> · {concern.entries.length} related checks</span>}</p>
+            <p>{concern.guidance}</p>
+            <div className="audit-concern-controls">
+              {evidenceLinks(concern.cellIds)}
+              <Accordion className="audit-concern-evidence"><AuditSection title="View evidence">
+                {concern.entries.map((finding, i) => <div key={i} className="audit-finding-evidence">
+                  <h4>{finding.evidence.cell_id ? cellName(finding.evidence.cell_id) : `Evidence ${i + 1}`}</h4>
+                  <Observations values={finding.observation}/>
+                  <Fields values={finding.evidence}/>
+                </div>)}
+              </AuditSection></Accordion>
+            </div>
+          </article>) : <p>{inconclusiveCount ? 'Review the evidence gaps below before drawing conclusions.' : 'There are no analytical findings to inspect.'}</p>}
+        </section>}
         <section className="audit-report-section">
-          <h2>Audit limitations</h2>
-          {current.freshness === 'outdated' && <>
-            <h3>Changes since confirmation</h3>
-            <ul>{current.freshness_reasons.map(reason => {
-              const [label, id] = reason.split(':');
-              return <li key={reason}>{words(label)} {id && (blocks.some(block => block.id === id) ? cellLink(id) : id)}</li>;
-            })}</ul>
-          </>}
+          <h2>Audit coverage and limitations</h2>
+          {current.freshness === 'outdated' && <p>This audit is outdated. Findings refer to the scope and evidence recorded at confirmation.</p>}
           {scope?.error && <p role="alert">{scope.error}</p>}
-          {!!limitationNotes.length && <ul>{limitationNotes.map(limit => <li key={limit}>{limit}</li>)}</ul>}
-          {!limitations.length && !limitationChecks.length && <p>{report?.value && scope?.value ? 'No limitations were recorded.' : 'Limitations appear as scope and findings become available.'}</p>}
-          {checkGroup(limitationChecks)}
+          {coverage.length > 0 ? <ul className="audit-coverage-notes">{coverage.map(note => <li key={note.topic}>{note.text}</li>)}</ul> :
+            current.freshness !== 'outdated' && <p>{inconclusiveCount > 0 ? 'Some checks lacked enough evidence to reach a conclusion.' :
+              report?.value && scope?.value ? 'No coverage limitations were recorded.' : 'Coverage is shown when the recorded scope and checks are available.'}</p>}
+          {(limits.length > 0 || coverageChecks.length > 0 || current.freshness === 'outdated') && <Accordion className="audit-coverage-details"><AuditSection title="View limitations">
+            {current.freshness === 'outdated' && <>
+              <h4>Changes since confirmation</h4>
+              <ul>{current.freshness_reasons.map(reason => {
+                const [label, id] = reason.split(':');
+                return <li key={reason}>{words(label)} {id && (blocks.some(block => block.id === id) ? cellLink(id) : id)}</li>;
+              })}</ul>
+            </>}
+            {limits.length > 0 && <ul>{limits.map(limit => <li key={limit}>{words(limit)}</li>)}</ul>}
+            {coverageChecks.length > 0 && <p>See the technical report for the recorded outcomes and evidence of checks with limited coverage.</p>}
+          </AuditSection></Accordion>}
         </section>
-        <Accordion multiple>
-          {!!inconclusive.length && <AuditSection title={`Inconclusive checks · ${inconclusive.length}`}>
-            <p>These checks could not be decided from the retained material.</p>
-            {checkGroup(inconclusive)}
-          </AuditSection>}
-          {!!groups.passed.length && <AuditSection title={`Passed checks · ${groups.passed.length}`}>{checkGroup(groups.passed)}</AuditSection>}
-          <AuditSection title="Reviewed scope">
-            {scope?.error && <p>{scope.error}</p>}
-            {current.confirmed_at && !scope && <p role="status">Loading pinned scope…</p>}
-            <Accordion multiple>
-              {current.cells.map(cell => {
-                const pinned = scope?.value?.cells.find(item => item.cell_id === cell.cell_id);
-                return <AuditSection key={cell.cell_id} title={`${cell.role === 'target' ? 'Target' : 'Supporting context'} · ${cellName(cell.cell_id)}`}>
-                  {cellLink(cell.cell_id)}{cell.reason && <p>{cell.reason}</p>}
-                  {pinned && <><Fields values={{ cell_id: pinned.cell_id, notebook_id: pinned.notebook_id, execution_id: pinned.execution_id,
-                    revision_hash: pinned.content_hash, language: pinned.language, limitations: pinned.limitations }}/>
-                    {pinned.saved_revision != null && <><h4>Saved revision</h4><pre>{pinned.saved_revision}</pre></>}
-                    {(pinned.execution || pinned.sources.length > 0) && <Accordion multiple>
-                      {pinned.execution && <AuditSection title="Pinned execution"><Fields values={pinned.execution}/></AuditSection>}
-                      {pinned.sources.map((source, i) => <AuditSection key={i} title={`Pinned source ${i + 1}`}><Fields values={source}/></AuditSection>)}
-                    </Accordion>}
-                  </>}
-                </AuditSection>;
-              })}
-              {!!scope?.value?.excluded_cell_ids.length && <AuditSection title="Excluded supporting cells"><ul>{scope.value.excluded_cell_ids.map(id => <li key={id}>{cellName(id)} · {id}</li>)}</ul></AuditSection>}
-            </Accordion>
-          </AuditSection>
-          <AuditSection title="Evidence">
-            {scope?.error && <p role="alert">{scope.error}</p>}
-            {!!scope?.value?.evidence.length && scope.value.evidence.map((item, i) => <Fields key={i} values={item}/>)}
-            {!scope?.value?.evidence.length && <p>No pinned evidence entries are available.</p>}
-            {!!reportFindings.length && <p>Each check lists its own evidence references in its details.</p>}
-          </AuditSection>
-          <AuditSection title="Validation details">
-            {report?.value && <Fields values={{ completed_at: new Date(report.value.finished_at).toLocaleString(),
-              report_version: report.value.version, package_version: report.value.package_version, package_hash: report.value.package_hash }}/>}
-            {!report?.value && <p>Validation details are unavailable.</p>}
-          </AuditSection>
-        </Accordion>
+        <Accordion className="audit-technical"><AuditSection title={report?.value ? `Technical report · ${reportFindings.length} ${reportFindings.length === 1 ? 'check' : 'checks'}` : 'Technical report'}>
+          <Accordion multiple>
+            {(Object.keys(outcomeLabel) as AuditOutcome[]).map(outcome => outcomes[outcome].length > 0 &&
+              <AuditSection key={outcome} title={`${outcomeLabel[outcome]} checks · ${outcomes[outcome].length}`}>{checkGroup(outcomes[outcome])}</AuditSection>)}
+            <AuditSection title="Reviewed scope">
+              {scope?.error && <p>{scope.error}</p>}
+              {current.confirmed_at && !scope && <p role="status">Loading pinned scope…</p>}
+              <Accordion multiple>
+                {current.cells.map(cell => {
+                  const pinned = scope?.value?.cells.find(item => item.cell_id === cell.cell_id);
+                  return <AuditSection key={cell.cell_id} title={`${cell.role === 'target' ? 'Target' : 'Supporting context'} · ${cellName(cell.cell_id)}`}>
+                    {cellLink(cell.cell_id)}{cell.reason && <p>{cell.reason}</p>}
+                    {pinned && <><Fields values={{ cell_id: pinned.cell_id, notebook_id: pinned.notebook_id, execution_id: pinned.execution_id,
+                      revision_hash: pinned.content_hash, language: pinned.language, limitations: pinned.limitations }}/>
+                      {pinned.saved_revision != null && <><h4>Saved revision</h4><pre>{pinned.saved_revision}</pre></>}
+                      {(pinned.execution || pinned.sources.length > 0) && <Accordion multiple>
+                        {pinned.execution && <AuditSection title="Pinned execution"><Fields values={pinned.execution}/></AuditSection>}
+                        {pinned.sources.map((source, i) => <AuditSection key={i} title={`Pinned source ${i + 1}`}><Fields values={source}/></AuditSection>)}
+                      </Accordion>}
+                    </>}
+                  </AuditSection>;
+                })}
+                {!!scope?.value?.excluded_cell_ids.length && <AuditSection title="Excluded supporting cells"><ul>{scope.value.excluded_cell_ids.map(id => <li key={id}>{cellName(id)} · {id}</li>)}</ul></AuditSection>}
+              </Accordion>
+            </AuditSection>
+            <AuditSection title="Evidence">
+              {scope?.error && <p role="alert">{scope.error}</p>}
+              {!!scope?.value?.evidence.length && scope.value.evidence.map((item, i) => <Fields key={i} values={item}/>)}
+              {!scope?.value?.evidence.length && <p>No pinned evidence entries are available.</p>}
+              {!!reportFindings.length && <p>Each check lists its own evidence references in its details.</p>}
+            </AuditSection>
+            <AuditSection title="Validation details">
+              {report?.value && <Fields values={{ completed_at: new Date(report.value.finished_at).toLocaleString(),
+                report_version: report.value.version, package_version: report.value.package_version, package_hash: report.value.package_hash }}/>}
+              {!report?.value && <p>Validation details are unavailable.</p>}
+            </AuditSection>
+          </Accordion>
+        </AuditSection></Accordion>
       </div>}
     </section>}
   </>;

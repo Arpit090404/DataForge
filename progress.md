@@ -1,5 +1,13 @@
 # DataForge progress
 
+## Analytical Audit executive summary
+
+The expanded audit is now an analyst-facing document. It leads with a conclusion from recorded outcomes, compact counts, grouped findings with supported next steps, and a separate coverage section. The sidebar shares the report's grouping and keeps direct cell links. Historical metadata and navigation remain intact. A collapsed Technical report contains every original outcome, scope record, observation, parameter, and evidence reference. Validation and persistence use the existing engine and storage.
+
+**Rendered review.** Impeccable's critique guidance informed a review of the rendered wide and narrow report. The first render exposed a dense limitations paragraph and a conflicting message on outdated audits. The layout now separates distinct evidence limits into short items, states the historical scope plainly, and leaves the raw checks in disclosures. Checks use synthetic Tauri responses in headless Chrome. They do not exercise native WebView2 or storage.
+
+**Verification.** The production frontend rendered at 1440 × 900 and 900 × 700 for one concern with multiple limitations, several concerns with repeated findings, no detected concerns, inconclusive checks, and an outdated audit. The checks also covered the sidebar, evidence and scope disclosures, default collapsed passed checks, selection restoration, and cell navigation. `node apps/desktop/tests/notebook-audit.cjs` passed the classification and evidence-preservation tests. `npm.cmd run tauri:build` passed and refreshed the main executable. `git diff --check` passed with line-ending warnings.
+
 ## Audit accordion and compact history picker
 
 The report uses the shared shadcn Base Accordion for expandable sections and nested check details. Sections begin closed and can stay open together. Both Audit views use the shared shadcn Base Combobox for History. The popup is 240 px wide when space allows, filters saved runs, retains timestamps and outdated status, and marks the selected audit.
