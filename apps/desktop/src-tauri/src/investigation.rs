@@ -653,7 +653,7 @@ mod tests {
         crate::open_project_inner(project.to_str().unwrap()).unwrap();
         let conn = db(&project).unwrap();
         let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
-        assert_eq!(version, 13);
+        assert_eq!(version, crate::SCHEMA_VERSION);
         assert!(conn.prepare("SELECT id FROM executions").is_ok());
         drop(conn);
         assert!(create(&project, "After migration", "Can the record be saved?").is_ok());
@@ -681,7 +681,7 @@ mod tests {
         let reopened = get(&project,&id).unwrap();
         assert_eq!(reopened.summary.objective,"What happened?");
         assert_eq!(reopened.plan_steps[0].status,"proposed");
-        assert_eq!(db(&project).unwrap().pragma_query_value::<i64,_>(None,"user_version",|r|r.get(0)).unwrap(), 13);
+        assert_eq!(db(&project).unwrap().pragma_query_value::<i64,_>(None,"user_version",|r|r.get(0)).unwrap(), crate::SCHEMA_VERSION);
         fs::remove_dir_all(root).unwrap();
     }
 

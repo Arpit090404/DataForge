@@ -364,6 +364,10 @@ pub(crate) fn run(project: &Path, id: &str, input: ValidationInput) -> Result<Ru
 pub(crate) fn get(project: &Path, id: &str) -> Result<Option<ValidationReport>> {
     let conn = db(project)?;
     state(&conn, id)?;
+    read(&conn, id)
+}
+
+pub(in crate::audit) fn read(conn: &Connection, id: &str) -> Result<Option<ValidationReport>> {
     let payload: Option<String> = conn.query_row("SELECT payload FROM audit_validation_reports WHERE audit_id=?1", [id], |r| r.get(0))
         .optional().map_err(|_| storage_error())?;
     payload.map(|payload| serde_json::from_str(&payload).map_err(|_| storage_error())).transpose()

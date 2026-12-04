@@ -1,0 +1,23 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "findings"],
+  "properties": {
+    "version": {"type": "integer", "enum": [1]},
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["statement", "explanation", "evidence_ids", "limitations", "suggested_correction"],
+        "properties": {
+          "statement": {"type": "string"},
+          "explanation": {"type": "string"},
+          "evidence_ids": {"type": "array", "items": {"type": "string"}},
+          "limitations": {"type": "array", "items": {"type": "string"}},
+          "suggested_correction": {"type": ["string", "null"]}
+        }
+      }
+    }
+  }
+}
