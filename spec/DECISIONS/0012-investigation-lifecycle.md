@@ -1,6 +1,6 @@
 # ADR 0012: Host-owned investigation lifecycle and Analytical Audit
 
-- Status: Audit scope, freshness, context packages, and the local deterministic runner are implemented. Trusted Bring Your Own Harness with `codex exec` is selected. Live inference remains blocked on the spending policy. Provider integration remains unimplemented and production disclosure is unapproved. The historical ACP feasibility result and its unresolved gates are retained.
+- Status: Audit scope, freshness, context packages, the local deterministic runner, and the disabled Rust Codex advisory adapter are implemented. Trusted Bring Your Own Harness with `codex exec` is selected. Live inference remains blocked on the spending policy and production disclosure is unapproved. The historical ACP feasibility result and its unresolved gates are retained.
 - Date: 2026-11-30
 
 ## Current decision: analyst-controlled Analytical Audit (2026-12-01)
@@ -55,6 +55,8 @@ Use **Bring Your Own Harness** for standalone advisory audits. DataForge uses th
 #### Subscription and spending gate
 
 Require existing ChatGPT authentication and the effective native subscription route on the intended invocation. Reject API keys, custom routes, and separately billed fallbacks. Do not purchase credits, enable automatic reload, or redeem paid resets. The observed account and rate-limit metadata cannot guarantee included-allowance-only inference or prove automatic reload is disabled. The app-specific controls found during the direct OAuth assessment do not attest to the installed Codex route. Keep live calls disabled until the spending policy is resolved and any synthetic provider run is explicitly authorized. [Paid credits and automatic reload](https://help.openai.com/en/articles/12642688) ? [Third-party app credit controls](https://help.openai.com/en/articles/20001542-using-your-chatgpt-plan-in-other-apps-and-sites)
+
+The implemented preflight rereads `account/read`, effective configuration, and `account/rateLimits/read` for each intended request. It blocks when ordinary included usage is denied or unknown, any reported applicable window has less than 15% remaining, the reset time has passed, required usage fields are missing, or purchased credits are reported available. A changed authentication mode or route fails the same preflight. A per-request analyst confirmation states that automatic credit reload is disabled; the host cannot verify that setting. The host allows one active review, caps the Markdown at 48 KiB, requests low reasoning effort and the standard service tier, and does not retry automatically. Diagnostic block reasons are typed for future UI use. This is a local risk-reduction check, not an atomic provider admission or spending guarantee. The live gate remains hard-disabled. [Codex 0.172 account protocol](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/app-server-protocol/src/protocol/v2/account.rs)
 
 #### Synthetic feasibility
 

@@ -1,5 +1,11 @@
 # DataForge progress
 
+## Codex subscription usage safeguards (2026-12-04)
+
+The disabled Rust advisory adapter now performs a fresh read-only `account/rateLimits/read` with its authentication and route diagnostic before an intended request. It rejects missing or expired usage information, less than 15% remaining in any reported usage window, and reported purchased-credit availability. The intended start requires explicit confirmation that automatic credit reload is disabled. The host also limits advisory work to one active review, requests low reasoning effort and the standard service tier, retains the 48 KiB Markdown cap, and does not retry. Typed block reasons are available to a future settings UI. No settings UI was built.
+
+**Verification.** Rust unit tests cover depleted and missing windows, stale reset times, credit balances, account mismatch, unavailable account RPC, read-only usage RPC, and concurrent process-slot admission. `cargo test --locked --offline --manifest-path apps/desktop/src-tauri/Cargo.toml --lib` passed 90 tests on Windows. Live inference remains disabled; the read-only account interface does not guarantee that a later Codex request will use only included allowance or that automatic reload remains off.
+
 ## Trusted Codex advisory adapter (2026-12-04)
 
 The Rust desktop host now discovers the native Codex CLI, checks ChatGPT authentication and effective routing through read-only diagnostics, and prepares a deterministic Markdown disclosure from the confirmed package and matching validation report. The preview caps input at 48 KiB and uses stable references to pinned cells, evidence records, and check outcomes. It omits raw output rows, execution arguments, and error text. The intended launch uses scratch, an allowlisted environment, a native ChatGPT route, read-only ephemeral `codex exec`, no approval escalation, and disabled tooling. Unexpected effective settings and global Codex instructions block launch.

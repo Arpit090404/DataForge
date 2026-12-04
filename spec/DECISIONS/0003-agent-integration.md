@@ -20,6 +20,12 @@ Leave credential storage and refresh with Codex. Before any live run, verify off
 
 The previous no-go applied to a package-only execution boundary. The trusted-harness decision revises that requirement and retains the prior read-isolation finding. The direct OAuth assessment remains historical and supplies no spending guarantee for `codex exec`.
 
+## Subscription usage safeguards (2026-12-04)
+
+Before each intended audit request, the Rust host starts a fresh read-only Codex App Server diagnostic for the selected binary. It checks ChatGPT authentication, native subscription routing, restrictive effective configuration, and `account/rateLimits/read`. Admission requires `ordinaryUsageAllowed`, current usage windows with at least 15% remaining in every reported applicable bucket, and explicit metadata showing no purchased-credit balance or availability. Missing, malformed, expired, or unavailable account/usage information blocks. The analyst must separately confirm that automatic credit reload is disabled. One active advisory review is permitted; submissions use the existing 48 KiB context limit, low reasoning effort, standard service tier, and no automatic retry. Typed block reasons are returned for a later settings UI.
+
+These checks reduce risk but are not a provider-enforced included-allowance-only spending limit. Account status and credit settings can change after the read; Codex does not provide DataForge with a request-level refusal of purchased credits. Live inference remains disabled pending a separately reviewed spending decision. [Codex 0.172 account protocol](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/app-server-protocol/src/protocol/v2/account.rs)
+
 ## Historical ACP decision
 
 The original choice used Codex through ACP and proposed MCP for application-owned analytics. The pinned spike demonstrated streaming, turn cancellation, and same-process reload against a mock. Live subscription authentication, shell denial, project-file isolation, and process-tree cancellation remain unproved. ACP adds an adapter without removing Codex's local capabilities. The [feasibility record](0012-investigation-lifecycle.md#phase-4-feasibility-record-2026-12-01-paused-not-the-active-roadmap) remains historical. [Spike report](../../spikes/acp-feasibility/README.md)

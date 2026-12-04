@@ -7,7 +7,7 @@ use std::{
     process::{ChildStdin, ChildStdout, Command, Stdio},
     sync::mpsc,
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use serde::Serialize;
@@ -21,6 +21,7 @@ const CHATGPT_BASE: &str = "https://chatgpt.com/backend-api/";
 const PROBE_TIMEOUT: Duration = Duration::from_secs(8);
 const MAX_RPC_BYTES: u64 = 512 * 1024;
 const MAX_BINARY_BYTES: u64 = 512 * 1024 * 1024;
+const MIN_REMAINING_PERCENT: f64 = 15.0;
 const DISABLED_FEATURES: &[&str] = &[
     "apps", "browser_use", "in_app_browser", "hooks", "plugins", "memories", "multi_agent",
     "multi_agent_v2", "shell_tool", "shell_snapshot", "unified_exec", "code_mode", "goals",
@@ -29,6 +30,8 @@ const DISABLED_FEATURES: &[&str] = &[
 const BASE_CONFIG: &[&str] = &[
     r#"approval_policy="never""#,
     r#"sandbox_mode="read-only""#,
+    r#"model_reasoning_effort="low""#,
+    r#"service_tier="default""#,
     r#"web_search="disabled""#,
     r#"shell_environment_policy.inherit="none""#,
     r#"history.persistence="none""#,
@@ -70,7 +73,8 @@ pub(crate) struct Diagnostic {
     route: Route,
     restrictive_options_verified: bool,
     global_instructions_present: bool,
-    spending_policy_verified: bool,
+    usage_safeguards_passed: bool,
+    blocking_reasons: Vec<BlockReason>,
     harness_id: Option<String>,
     #[serde(skip)]
     executable: Option<PathBuf>,
@@ -80,9 +84,40 @@ pub(crate) struct Diagnostic {
     environment: Vec<(OsString, OsString)>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum BlockReason {
+    CliUnavailable, AuthenticationRequired, SubscriptionRouteRequired, ConfigurationUnsupported,
+    AccountUnavailable, UsageMissing, UsageStale, AllowanceLow, PurchasedCreditsAvailable,
+    AutomaticReloadConfirmationRequired, ReviewInProgress, LiveInferenceDisabled,
+}
+
+impl BlockReason {
+    pub(super) fn code(self) -> &'static str {
+        match self {
+            Self::CliUnavailable => "audit_provider_cli_unavailable",
+            Self::AuthenticationRequired => "audit_provider_authentication_required",
+            Self::SubscriptionRouteRequired => "audit_provider_subscription_route_required",
+            Self::ConfigurationUnsupported => "audit_provider_configuration_unsupported",
+            Self::AccountUnavailable => "audit_provider_account_unavailable",
+            Self::UsageMissing => "audit_provider_usage_missing",
+            Self::UsageStale => "audit_provider_usage_stale",
+            Self::AllowanceLow => "audit_provider_allowance_low",
+            Self::PurchasedCreditsAvailable => "audit_provider_purchased_credits_available",
+            Self::AutomaticReloadConfirmationRequired => "audit_provider_reload_confirmation_required",
+            Self::ReviewInProgress => "audit_provider_review_in_progress",
+            Self::LiveInferenceDisabled => "audit_advisory_spending_disabled",
+        }
+    }
+}
+
 impl Diagnostic {
     pub(super) fn harness_id(&self) -> Option<&str> {
         self.harness_id.as_deref()
+    }
+
+    pub(super) fn admission_block(&self) -> Option<BlockReason> {
+        self.blocking_reasons.iter().copied().find(|reason| *reason != BlockReason::LiveInferenceDisabled)
     }
 }
 
@@ -262,7 +297,7 @@ fn rpc_response(output: &mut impl BufRead, id: u64) -> io::Result<Value> {
     }
 }
 
-fn app_server_status(mut command: Command) -> Option<(Value, Value, Value)> {
+fn app_server_status(mut command: Command) -> Option<(Value, Value, Value, Value)> {
     command.args(["app-server", "--stdio"]);
     restrictive_config(&mut command);
     probe_io(command, |mut stdin, stdout| {
@@ -278,8 +313,74 @@ fn app_server_status(mut command: Command) -> Option<(Value, Value, Value)> {
         let config = rpc_response(&mut output, 3)?;
         rpc_write(&mut stdin, json!({"method":"configRequirements/read","id":4,"params":{}}))?;
         let requirements = rpc_response(&mut output, 4)?;
-        Ok((account, config, requirements))
+        rpc_write(&mut stdin, json!({"method":"account/rateLimits/read","id":5,"params":{}}))?;
+        let usage = rpc_response(&mut output, 5)?;
+        Ok((account, config, requirements, usage))
     }, false)
+}
+
+fn usage_block(usage: &Value, account: &Value, now: i64) -> Option<BlockReason> {
+    if !usage.is_object() || !usage["ordinaryUsageAllowed"].is_boolean() {
+        return Some(BlockReason::UsageMissing);
+    }
+    if usage["ordinaryUsageAllowed"] == false { return Some(BlockReason::AllowanceLow); }
+    if usage["accountId"].as_str().zip(account["account"]["id"].as_str())
+        .is_some_and(|(usage_id, account_id)| usage_id != account_id) {
+        return Some(BlockReason::AccountUnavailable);
+    }
+    let root = &usage["rateLimits"];
+    if !root.is_object() { return Some(BlockReason::UsageMissing); }
+    let credits = &root["credits"];
+    if !credits["hasCredits"].is_boolean() || !credits["unlimited"].is_boolean()
+        || !credits["balance"].is_string() {
+        return Some(BlockReason::UsageMissing);
+    }
+    let Some(balance) = credits["balance"].as_str().and_then(|value| value.parse::<f64>().ok()) else {
+        return Some(BlockReason::UsageMissing);
+    };
+    if !balance.is_finite() || balance < 0.0 { return Some(BlockReason::UsageMissing); }
+    if credits["hasCredits"] == true || credits["unlimited"] == true || balance > 0.0 {
+        return Some(BlockReason::PurchasedCreditsAvailable);
+    }
+    let mut snapshots = vec![root];
+    if !usage["rateLimitsByLimitId"].is_null() {
+        let Some(buckets) = usage["rateLimitsByLimitId"].as_object() else {
+            return Some(BlockReason::UsageMissing);
+        };
+        snapshots.extend(buckets.values());
+    }
+    let mut windows = 0;
+    for snapshot in snapshots {
+        if !snapshot.is_object() { return Some(BlockReason::UsageMissing); }
+        if !snapshot["credits"].is_null() {
+            let credits = &snapshot["credits"];
+            let Some(balance) = credits["balance"].as_str().and_then(|value| value.parse::<f64>().ok()) else {
+                return Some(BlockReason::UsageMissing);
+            };
+            if !credits["hasCredits"].is_boolean() || !credits["unlimited"].is_boolean()
+                || !balance.is_finite() || balance < 0.0 {
+                return Some(BlockReason::UsageMissing);
+            }
+            if credits["hasCredits"] == true || credits["unlimited"] == true || balance > 0.0 {
+                return Some(BlockReason::PurchasedCreditsAvailable);
+            }
+        }
+        if snapshot["rateLimitReachedType"].is_string() || snapshot["spendControlReached"] == true {
+            return Some(BlockReason::AllowanceLow);
+        }
+        for key in ["primary", "secondary"] {
+            let window = &snapshot[key];
+            if window.is_null() { continue; }
+            windows += 1;
+            let Some(used) = window["usedPercent"].as_f64() else { return Some(BlockReason::UsageMissing) };
+            let Some(duration) = window["windowDurationMins"].as_i64() else { return Some(BlockReason::UsageMissing) };
+            let Some(reset) = window["resetsAt"].as_i64() else { return Some(BlockReason::UsageMissing) };
+            if reset <= now || duration <= 0 { return Some(BlockReason::UsageStale); }
+            if !used.is_finite() || !(0.0..=100.0).contains(&used) { return Some(BlockReason::UsageMissing); }
+            if used > 100.0 - MIN_REMAINING_PERCENT { return Some(BlockReason::AllowanceLow); }
+        }
+    }
+    if windows == 0 { Some(BlockReason::UsageMissing) } else { None }
 }
 
 fn classify(account: &Value, config: &Value, requirements: &Value) -> (Authentication, Route) {
@@ -334,6 +435,8 @@ fn restrictive_options_verified(status: &Value, requirements: &Value) -> bool {
     !layers.is_empty() &&
         config["approval_policy"] == "never" &&
         config["sandbox_mode"] == "read-only" &&
+        config["model_reasoning_effort"] == "low" &&
+        config["service_tier"] == "default" &&
         config["web_search"] == "disabled" &&
         config["features"]["skip_host_skill_discovery"] == true &&
         DISABLED_FEATURES.iter().all(|name| {
@@ -381,22 +484,35 @@ pub(super) fn probe() -> Result<Diagnostic> {
         route: Route::Unknown,
         restrictive_options_verified: false,
         global_instructions_present: false,
-        spending_policy_verified: false,
+        usage_safeguards_passed: false,
+        blocking_reasons: Vec::new(),
         harness_id: None,
         executable,
         auth_store: None,
         environment,
     };
-    let Some(binary) = diagnostic.executable.as_deref() else { return Ok(diagnostic) };
+    let Some(binary) = diagnostic.executable.as_deref() else {
+        diagnostic.blocking_reasons.push(BlockReason::CliUnavailable);
+        return Ok(diagnostic);
+    };
     let scratch = ProbeDirectory::create()?;
     let command_here = || command(binary, &diagnostic.environment, &scratch.0);
     diagnostic.version = cli_version(command_here());
     if let Some(version) = diagnostic.version.as_deref() {
-        if let Some((account, config, requirements)) = app_server_status(command_here()) {
-            let Some(requirements) = requirements.get("requirements") else { return Ok(diagnostic) };
+        if let Some((account, config, requirements, usage)) = app_server_status(command_here()) {
+            let Some(requirements) = requirements.get("requirements") else {
+                diagnostic.blocking_reasons.push(BlockReason::ConfigurationUnsupported);
+                return Ok(diagnostic);
+            };
             (diagnostic.authentication, diagnostic.route) = classify(&account, &config["config"], requirements);
             diagnostic.restrictive_options_verified = restrictive_options_verified(&config, requirements);
             diagnostic.global_instructions_present = may_load_global_instructions(&diagnostic.environment);
+            let now = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_| error("audit_provider_clock", "System clock is unavailable."))?.as_secs() as i64;
+            if let Some(reason) = usage_block(&usage, &account, now) {
+                diagnostic.blocking_reasons.push(reason);
+            } else {
+                diagnostic.usage_safeguards_passed = true;
+            }
             let auth_store = &config["config"]["cli_auth_credentials_store"];
             diagnostic.auth_store = match auth_store.as_str() {
                 Some("file") => Some("file"),
@@ -413,6 +529,18 @@ pub(super) fn probe() -> Result<Diagnostic> {
             }
         }
     }
+    if diagnostic.version.is_none() || diagnostic.authentication == Authentication::Unknown {
+        diagnostic.blocking_reasons.push(BlockReason::AccountUnavailable);
+    } else if diagnostic.authentication != Authentication::Chatgpt {
+        diagnostic.blocking_reasons.push(BlockReason::AuthenticationRequired);
+    }
+    if diagnostic.route != Route::NativeChatgpt {
+        diagnostic.blocking_reasons.push(BlockReason::SubscriptionRouteRequired);
+    }
+    if !diagnostic.restrictive_options_verified || diagnostic.global_instructions_present {
+        diagnostic.blocking_reasons.push(BlockReason::ConfigurationUnsupported);
+    }
+    diagnostic.blocking_reasons.push(BlockReason::LiveInferenceDisabled);
     Ok(diagnostic)
 }
 
@@ -443,6 +571,56 @@ pub(super) fn review_command(diagnostic: &Diagnostic, scratch: &Path, schema: &P
 mod tests {
     use super::*;
 
+    fn healthy_usage() -> Value {
+        json!({"ordinaryUsageAllowed":true, "accountId":"account-1", "rateLimits":{
+            "limitId":"codex", "primary":{"usedPercent":20,"windowDurationMins":300,"resetsAt":2000},
+            "secondary":{"usedPercent":50,"windowDurationMins":10080,"resetsAt":3000},
+            "credits":{"hasCredits":false,"unlimited":false,"balance":"0"}
+        }})
+    }
+
+    #[test]
+    fn usage_requires_every_fresh_window_and_no_purchased_credits() {
+        let account = json!({"account":{"id":"account-1","type":"chatgpt"}});
+        let healthy = healthy_usage();
+        assert_eq!(usage_block(&healthy, &account, 1000), None);
+        let mut usage = healthy.clone();
+        usage["rateLimits"]["secondary"]["usedPercent"] = json!(85);
+        assert_eq!(usage_block(&usage, &account, 1000), None);
+        usage["rateLimits"]["secondary"]["usedPercent"] = json!(86);
+        assert_eq!(usage_block(&usage, &account, 1000), Some(BlockReason::AllowanceLow));
+        usage = healthy.clone();
+        usage["rateLimitsByLimitId"] = json!({"model":{
+            "primary":{"usedPercent":100,"windowDurationMins":300,"resetsAt":2000}}});
+        assert_eq!(usage_block(&usage, &account, 1000), Some(BlockReason::AllowanceLow));
+        usage = healthy.clone();
+        usage["rateLimits"]["credits"]["balance"] = json!("1.5");
+        assert_eq!(usage_block(&usage, &account, 1000), Some(BlockReason::PurchasedCreditsAvailable));
+        usage["rateLimits"]["credits"]["balance"] = json!("0");
+        usage["rateLimits"]["credits"]["hasCredits"] = json!(true);
+        assert_eq!(usage_block(&usage, &account, 1000), Some(BlockReason::PurchasedCreditsAvailable));
+    }
+
+    #[test]
+    fn usage_rejects_missing_stale_and_wrong_account_metadata() {
+        let account = json!({"account":{"id":"account-1","type":"chatgpt"}});
+        let mut usage = healthy_usage();
+        usage["rateLimits"]["primary"]["resetsAt"] = json!(1000);
+        assert_eq!(usage_block(&usage, &account, 1000), Some(BlockReason::UsageStale));
+        usage = healthy_usage();
+        usage["rateLimits"]["primary"]["usedPercent"] = Value::Null;
+        assert_eq!(usage_block(&usage, &account, 1000), Some(BlockReason::UsageMissing));
+        usage = healthy_usage();
+        usage["rateLimits"]["credits"] = Value::Null;
+        assert_eq!(usage_block(&usage, &account, 1000), Some(BlockReason::UsageMissing));
+        usage = healthy_usage();
+        usage["ordinaryUsageAllowed"] = Value::Null;
+        assert_eq!(usage_block(&usage, &account, 1000), Some(BlockReason::UsageMissing));
+        usage = healthy_usage();
+        usage["accountId"] = json!("other-account");
+        assert_eq!(usage_block(&usage, &account, 1000), Some(BlockReason::AccountUnavailable));
+    }
+
     #[test]
     fn codex_probe_classifies_only_native_chatgpt_as_admissible() {
         let chatgpt = json!({"account":{"type":"chatgpt"},"requiresOpenaiAuth":true});
@@ -463,6 +641,10 @@ mod tests {
             (Authentication::ApiKey, Route::ApiKey));
         assert_eq!(classify(&json!({"account":null}), &config, &Value::Null),
             (Authentication::SignedOut, Route::Unknown));
+        assert_eq!(classify(&Value::Null, &config, &Value::Null),
+            (Authentication::Unknown, Route::Unknown));
+        assert_ne!(classify(&chatgpt, &config, &Value::Null),
+            classify(&json!({"account":{"type":"apiKey"},"requiresOpenaiAuth":true}), &config, &Value::Null));
         assert_eq!(classify(&json!({"account":{"type":"chatgpt"},"requiresOpenaiAuth":false}), &config, &Value::Null).1,
             Route::Unknown);
     }
@@ -474,6 +656,7 @@ mod tests {
         features.insert("skip_host_skill_discovery".to_string(), Value::Bool(true));
         let mut status = json!({
             "config": {"approval_policy":"never", "sandbox_mode":"read-only",
+                "model_reasoning_effort":"low", "service_tier":"default",
                 "web_search":"disabled", "features":features},
             "layers": [
                 {"name":{"type":"sessionFlags"}, "config":{}},
@@ -508,7 +691,7 @@ mod tests {
             assert.deepEqual(args.slice(0, 2), ['app-server', '--stdio']);
             assert.ok(args.includes('approval_policy="never"'));
             assert.ok(args.includes('web_search="disabled"'));
-            const methods = ['initialize', 'initialized', 'account/read', 'config/read', 'configRequirements/read'];
+            const methods = ['initialize', 'initialized', 'account/read', 'config/read', 'configRequirements/read', 'account/rateLimits/read'];
             readline.createInterface({input:process.stdin}).on('line', line => {
                 const {id, method, params} = JSON.parse(line);
                 assert.equal(method, methods.shift());
@@ -517,12 +700,31 @@ mod tests {
                 if (id === undefined) return;
                 const result = method === 'account/read'
                     ? {account:{type:'chatgpt'}, requiresOpenaiAuth:true}
-                    : method === 'config/read' ? {config:{}} : {requirements:null};
+                    : method === 'config/read' ? {config:{}} : method === 'configRequirements/read'
+                        ? {requirements:null} : {rateLimits:{}};
                 process.stdout.write(JSON.stringify({id, result})+'\n');
             });
         "#, "--"]);
-        let (account, config, requirements) = app_server_status(command).unwrap();
+        let (account, config, requirements, usage) = app_server_status(command).unwrap();
         assert_eq!(classify(&account, &config["config"], &requirements["requirements"]).1, Route::NativeChatgpt);
+        assert!(usage["rateLimits"].is_object());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn unavailable_account_rpc_never_supplies_usage() {
+        let mut command = Command::new("node.exe");
+        command.args(["-e", r#"
+            const readline = require('node:readline');
+            readline.createInterface({input:process.stdin}).on('line', line => {
+                const {id, method} = JSON.parse(line);
+                if (id === undefined) return;
+                const response = method === 'account/read' ? {id, error:{code:-32000,message:'unavailable'}}
+                    : {id, result:{}};
+                process.stdout.write(JSON.stringify(response)+'\n');
+            });
+        "#, "--"]);
+        assert!(app_server_status(command).is_none());
     }
 
     #[test]
