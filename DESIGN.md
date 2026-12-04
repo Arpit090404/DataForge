@@ -190,6 +190,10 @@ Small 3 px corners belong to badges and menu items; 4 px corners belong to contr
 
 ## Components
 
+### AI Providers settings
+
+The title bar opens a compact AI Providers dialog. A narrow selected Codex row echoes the reference provider navigation, while divided detail rows show live diagnostic state, model catalog choices, usage windows, admission reasons, and the subscription confirmation. It uses existing shared controls and design tokens rather than additional cards. The disclosure states that cloud inference uses the trusted local Codex harness, whose filesystem reads may extend beyond the audit package. The dialog does not enable inference.
+
 ### Buttons
 
 The shared Button and IconButton are compact and tactile but quiet. Primary, secondary, ghost, destructive, and icon variants use semantic colors. Heights are 28, 36, and 44 px; icon buttons are 28 px square. Hover changes color, active darkens, focus shows the shared outline, and disabled/loading states remain distinct. Icon-only controls have accessible names and a tooltip.
