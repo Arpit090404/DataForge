@@ -132,6 +132,7 @@ export default function App() {
   const [mode, setMode] = useState<Mode>('Chat');
   const [notebookDirty, setNotebookDirty] = useState(false);
   const [projectSession, setProjectSession] = useState(0);
+  const [auditReportOpen, setAuditReportOpen] = useState(false);
   const [resultRevision, setResultRevision] = useState(0);
   const [sidebarSearch, setSidebarSearch] = useState('');
   const [chatsOpen, setChatsOpen] = useState(true);
@@ -187,6 +188,7 @@ export default function App() {
     requestSerial.current += 1;
     setNotebookDirty(false);
     setProjectSession(value => value + 1);
+    setAuditReportOpen(false);
     setResultRevision(0);
     setSidebarSearch('');
     setProject(state.project);
@@ -308,7 +310,9 @@ export default function App() {
   }
 
   const notebookMode = !!project && mode === 'Notebook';
-  const inspectorVisible = inspectorCanShow && inspectorOpen;
+  const auditInspectorHidden = notebookMode && auditReportOpen && inspectorTool === 'audit';
+  const inspectorAvailable = inspectorCanShow && !auditInspectorHidden;
+  const inspectorVisible = inspectorAvailable && inspectorOpen;
   const visibleDatasets = sidebarSearch ? datasets.filter(item => item.name.toLowerCase().includes(sidebarSearch.trim().toLowerCase())) : datasets;
   const welcome = <div className="welcome-state"><div className="welcome-icon"><Table2 size={28}/></div><h1>Start with a project.</h1><p>Create a local workspace for your data sources and analysis history. You can add a CSV after the project opens.</p><div className="welcome-actions"><Button variant="primary" size="xs" onClick={() => requestProject('new')}><Plus size={16}/> Create project</Button><Button variant="secondary" size="xs" onClick={() => requestProject('open')}><FolderOpen size={16}/> Open project</Button></div></div>;
 
@@ -323,7 +327,7 @@ export default function App() {
         <IconButton label="Open project" onClick={() => requestProject('open')}><FolderOpen size={16}/></IconButton>
         <IconButton label={sidebarOpen ? 'Hide project sidebar' : 'Show project sidebar'} aria-pressed={sidebarOpen}
           onClick={() => setSidebarOpen(open => !open)}>{sidebarOpen ? <PanelLeftClose aria-hidden="true"/> : <PanelLeftOpen aria-hidden="true"/>}</IconButton>
-        <IconButton label={!inspectorCanShow ? 'Inspector unavailable at this window width' : inspectorVisible ? 'Hide inspector' : 'Show inspector'} aria-pressed={inspectorVisible} disabled={!inspectorCanShow} onClick={() => setInspectorOpen(open => !open)}>{inspectorVisible ? <PanelRightClose size={16}/> : <PanelRightOpen size={16}/>}</IconButton>
+        <IconButton label={auditInspectorHidden ? 'Audit inspector hidden while the report is open' : !inspectorCanShow ? 'Inspector unavailable at this window width' : inspectorVisible ? 'Hide inspector' : 'Show inspector'} aria-pressed={inspectorVisible} disabled={!inspectorAvailable} onClick={() => setInspectorOpen(open => !open)}>{inspectorVisible ? <PanelRightClose size={16}/> : <PanelRightOpen size={16}/>}</IconButton>
         <div className="window-controls" role="group" aria-label="Window controls">
           <Button variant="icon" type="button" aria-label="Minimize window" onClick={() => windowAction(getCurrentWindow().minimize())}><Minus size={16}/></Button>
           <Button variant="icon" type="button" aria-label={maximized ? 'Restore window' : 'Maximize window'} onClick={() => windowAction(getCurrentWindow().toggleMaximize())}>{maximized ? <Copy size={14}/> : <Square size={14}/>}</Button>
@@ -387,7 +391,7 @@ export default function App() {
         {error && <div className="error-banner" role="alert"><CircleAlert size={16}/><span>{error}</span><IconButton label="Dismiss error" onClick={() => setError(null)}><X size={16}/></IconButton></div>}
         <div className="workspace-content">
           <TabsContent value="Chat" keepMounted className="workspace-panel">{!project ? welcome : selected ? <><DatasetWorkspace dataset={selected} inspection={inspection} busy={busy} onRefresh={() => selectDataset(selected.id)} />{inspection && <AnalyticsPanel key={selected.id} dataset={selected} columns={inspection.columns} onSelectExecution={setInspectedExecution} />}</> : <ModeEmpty mode="Chat" onAddSource={registerCsv} hasSources={datasets.length > 0} />}</TabsContent>
-          <TabsContent value="Notebook" keepMounted className="workspace-panel">{!project ? welcome : <div className="notebook-surface"><NotebookWorkspace key={projectSession} active={mode === 'Notebook'} projectId={project.id} projectName={project.name} auditInspectorTarget={inspectorVisible && inspectorTool === 'audit' ? auditInspectorTarget : null} onShowNotebook={() => setMode('Notebook')} onShowAudit={() => { if (!inspectorCanShow) return false; openInspectorTool('audit'); return true; }} sources={datasets} onDirtyChange={setNotebookDirty} onResultsChange={() => setResultRevision(value => value + 1)} /></div>}</TabsContent>
+          <TabsContent value="Notebook" keepMounted className="workspace-panel">{!project ? welcome : <div className="notebook-surface"><NotebookWorkspace key={projectSession} active={mode === 'Notebook'} projectId={project.id} projectName={project.name} auditInspectorTarget={inspectorVisible && inspectorTool === 'audit' ? auditInspectorTarget : null} onShowNotebook={() => setMode('Notebook')} onShowAudit={() => { if (!inspectorCanShow) return false; openInspectorTool('audit'); return true; }} sources={datasets} auditReportOpen={auditReportOpen} setAuditReportOpen={setAuditReportOpen} onDirtyChange={setNotebookDirty} onResultsChange={() => setResultRevision(value => value + 1)} /></div>}</TabsContent>
           <TabsContent value="Dashboard" keepMounted className="workspace-panel">{!project ? welcome : <ModeEmpty mode="Dashboard" onAddSource={registerCsv} hasSources={datasets.length > 0} />}</TabsContent>
         </div>
         {!notebookMode && <div className="composer"><div className="composer-box"><div className="composer-heading"><MessageSquare size={14}/> Agent workspace unavailable</div><div className="composer-row"><span>Connect an agent in a later release to investigate with chat.</span><Button variant="icon" disabled aria-label="Send unavailable"><ArrowRight size={16}/></Button></div></div><div className="composer-note">No data is sent to an AI provider in this version.</div></div>}
@@ -438,7 +442,7 @@ export default function App() {
   </ContextMenuTrigger>
     <ContextMenuContent>
       <ContextMenuItem onClick={() => setSidebarOpen(open => !open)}>{sidebarOpen ? 'Hide project sidebar' : 'Show project sidebar'}</ContextMenuItem>
-      <ContextMenuItem disabled={!inspectorCanShow} onClick={() => setInspectorOpen(open => !open)}>{inspectorVisible ? 'Hide inspector' : 'Show inspector'}</ContextMenuItem>
+      <ContextMenuItem disabled={!inspectorAvailable} onClick={() => setInspectorOpen(open => !open)}>{inspectorVisible ? 'Hide inspector' : 'Show inspector'}</ContextMenuItem>
       <ContextMenuItem onClick={() => requestProject('open')}>Open project</ContextMenuItem>
     </ContextMenuContent>
   </ContextMenu>;

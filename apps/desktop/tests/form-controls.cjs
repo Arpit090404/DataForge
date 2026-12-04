@@ -21,6 +21,8 @@ const { Textarea } = require(path.join(ui, 'textarea.tsx'));
 const { Select, SelectRoot, SelectTrigger, SelectValue } = require(path.join(ui, 'select.tsx'));
 const { Badge } = require(path.join(ui, 'badge.tsx'));
 const { Button } = require(path.join(ui, 'button.tsx'));
+const { Accordion, AccordionItem, AccordionTrigger, AccordionContent } = require(path.join(ui, 'accordion.tsx'));
+const { Combobox, ComboboxTrigger } = require(path.join(ui, 'combobox.tsx'));
 const h = React.createElement;
 
 const compactButton = renderToStaticMarkup(h(Button, { size: 'xs', variant: 'primary', loading: true }, 'Creating project'));
@@ -28,6 +30,24 @@ assert.match(compactButton, /data-slot="button"/);
 assert.match(compactButton, /h-\[var\(--control-height-xs\)\]/);
 assert.match(compactButton, /aria-busy="true"/);
 assert.match(compactButton, /disabled=""/);
+
+const auditAccordion = h(Accordion, { multiple: true },
+  h(AccordionItem, { value: 'scope' }, h(AccordionTrigger, null, 'Reviewed scope'), h(AccordionContent, null, 'Pinned revision')),
+  h(AccordionItem, { value: 'passed' }, h(AccordionTrigger, null, 'Passed checks'), h(AccordionContent, null, 'Check results')));
+const collapsedAudit = renderToStaticMarkup(auditAccordion);
+assert.equal((collapsedAudit.match(/aria-expanded="false"/g) ?? []).length, 2);
+assert.doesNotMatch(collapsedAudit, /Pinned revision|Check results/);
+const expandedAudit = renderToStaticMarkup(React.cloneElement(auditAccordion, { defaultValue: ['scope', 'passed'] }));
+assert.equal((expandedAudit.match(/aria-expanded="true"/g) ?? []).length, 2);
+assert.match(expandedAudit, /Pinned revision/);
+assert.match(expandedAudit, /Check results/);
+
+const auditCombobox = renderToStaticMarkup(h(Combobox, { items: ['Revenue review'], value: 'Revenue review' },
+  h(ComboboxTrigger, { 'aria-label': 'Audit history', render: h(Button, { size: 'xs' }) }, 'History')));
+assert.match(auditCombobox, /aria-label="Audit history"/);
+assert.match(auditCombobox, /role="combobox"/);
+assert.match(auditCombobox, /aria-haspopup="dialog"/);
+assert.match(auditCombobox, /aria-expanded="false"/);
 
 const input = renderToStaticMarkup(h(Input, { defaultValue: 'draft', required: true, 'aria-invalid': true, 'aria-describedby': 'name-error' }));
 assert.match(input, /<input\b[^>]*value="draft"/);

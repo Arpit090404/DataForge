@@ -171,7 +171,7 @@ function ResultBlock({ executionId, execution: historyExecution, sources, initia
   </div>;
 }
 
-export default function NotebookWorkspace({ active, onDirtyChange, onResultsChange, projectId, projectName, sources, auditInspectorTarget, onShowAudit, onShowNotebook }: { active: boolean; onDirtyChange: (dirty: boolean) => void; onResultsChange: () => void; projectId: string; projectName?: string; sources: Source[]; auditInspectorTarget?: HTMLElement | null; onShowAudit?: () => boolean; onShowNotebook?: () => void }) {
+export default function NotebookWorkspace({ active, onDirtyChange, onResultsChange, projectId, projectName, sources, auditInspectorTarget, auditReportOpen, setAuditReportOpen, onShowAudit, onShowNotebook }: { active: boolean; onDirtyChange: (dirty: boolean) => void; onResultsChange: () => void; projectId: string; projectName?: string; sources: Source[]; auditInspectorTarget?: HTMLElement | null; auditReportOpen: boolean; setAuditReportOpen: (open: boolean) => void; onShowAudit?: () => boolean; onShowNotebook?: () => void }) {
   const pythonPreferenceKey = `dataforge.notebook.python:${projectId}`;
   const [notebooks, setNotebooks] = useState<Summary[]>([]);
   const [listStatus, setListStatus] = useState<'loading' | 'retrying' | 'ready' | 'error'>('loading');
@@ -193,7 +193,6 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
   const [auditError, setAuditError] = useState('');
   const [auditNotice, setAuditNotice] = useState('');
   const [confirmedAudit, setConfirmedAudit] = useState<AuditRun | null>(null);
-  const [auditReportOpen, setAuditReportOpen] = useState(false);
   const notebookViewport = useRef<HTMLDivElement>(null);
   const auditHistoryButton = useRef<HTMLButtonElement>(null);
   const notebookScroll = useRef(0);
