@@ -1,5 +1,9 @@
 # DataForge progress
 
+## Interface font consistency (2026-12-04)
+
+The bundled Inter Variable font now applies throughout the app interface, including native controls, technical paths, inline code, and reports. Notebook Code cell source, editors, and code output retain the existing monospace stack. The design-system typography rule and portable design record were updated. `npm.cmd run tauri:build` passed its frontend checks and release compilation and rebuilt `apps/desktop/src-tauri/target/release/dataforge.exe`. The Tauri configuration disables installer bundling. Native window appearance was not visually inspected.
+
 ## AI Providers settings and Codex onboarding (2026-12-04)
 
 The desktop title bar opens a compact AI Providers dialog. It reads the Rust Codex diagnostic on open and refresh, then shows installed CLI/version, ChatGPT authentication, effective route, usage windows, typed admission blockers, and model choices from Codex's `model/list` catalog. The catalog is not presented as proof of account entitlement. Setup text uses the official Codex CLI installation and `codex login` flow. The dialog explains cloud inference and trusted same-user filesystem access. It offers an automatic-reload confirmation for this visit, while the host still requires a separate confirmation on each eventual advisory request. Only the selected model slug is stored in local browser storage; account and usage data are not persisted. Live inference stays disabled.
