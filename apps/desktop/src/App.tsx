@@ -16,11 +16,12 @@ import { SidebarResizeHandle } from './components/ui/sidebar-resize-handle';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from './components/ui/tabs';
 import NotebookWorkspace from './Notebook';
 import NotebookSessionResults from './NotebookSessionResults';
+import AIProvidersSettings from './AIProvidersSettings';
 import {
   Activity, Archive, ArrowRight, Download,
   ChevronDown, CircleAlert, ClipboardCheck, Database, Ellipsis, FilePlus2, FileSpreadsheet, FolderOpen,
   LayoutDashboard, MessageSquare, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen,
-  Plus, RefreshCw, Search, Table2, X, Minus, Square, Copy, Trash2,
+  Plus, RefreshCw, Search, Settings2, Table2, X, Minus, Square, Copy, Trash2,
 } from 'lucide-react';
 
 type Mode = 'Chat' | 'Notebook' | 'Dashboard';
@@ -177,6 +178,7 @@ export default function App() {
     } catch { /* Layout remains usable when storage is unavailable. */ }
   }, [sidebarWidth, inspectorWidth]);
   const [showCreate, setShowCreate] = useState(false);
+  const [showProviders, setShowProviders] = useState(false);
   const [pendingProject, setPendingProject] = useState<'new' | 'open' | null>(null);
   const [pendingSource, setPendingSource] = useState<Dataset | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -325,6 +327,7 @@ export default function App() {
       <div className="top-actions">
         <IconButton label="New project" onClick={() => requestProject('new')}><Plus size={16}/></IconButton>
         <IconButton label="Open project" onClick={() => requestProject('open')}><FolderOpen size={16}/></IconButton>
+        <IconButton label="AI Providers settings" onClick={() => setShowProviders(true)}><Settings2 size={16}/></IconButton>
         <IconButton label={sidebarOpen ? 'Hide project sidebar' : 'Show project sidebar'} aria-pressed={sidebarOpen}
           onClick={() => setSidebarOpen(open => !open)}>{sidebarOpen ? <PanelLeftClose aria-hidden="true"/> : <PanelLeftOpen aria-hidden="true"/>}</IconButton>
         <IconButton label={auditInspectorHidden ? 'Audit inspector hidden while the report is open' : !inspectorCanShow ? 'Inspector unavailable at this window width' : inspectorVisible ? 'Hide inspector' : 'Show inspector'} aria-pressed={inspectorVisible} disabled={!inspectorAvailable} onClick={() => setInspectorOpen(open => !open)}>{inspectorVisible ? <PanelRightClose size={16}/> : <PanelRightOpen size={16}/>}</IconButton>
@@ -436,6 +439,7 @@ export default function App() {
       </aside>}
     </div>
     {showCreate && <ProjectDialog onClose={() => setShowCreate(false)} onCreate={createProject} busy={!!busy}/>}
+    {showProviders && <AIProvidersSettings onClose={() => setShowProviders(false)}/>}
     <ConfirmationDialog open={pendingProject !== null} title="Discard unsaved notebook edits?" description={`Your unsaved notebook edits will be lost if you ${pendingProject === 'new' ? 'create' : 'open'} another project.`} confirmLabel="Discard edits" destructive onCancel={() => setPendingProject(null)} onConfirm={confirmProject}/>
     <ConfirmationDialog open={pendingSource !== null} title="Remove source from project?" description={`${pendingSource?.name ?? 'This source'} will be removed from this project's source list. The original CSV file and saved execution history will remain. Re-adding it later creates a new registration.`} confirmLabel="Remove source" destructive busy={!!busy} onCancel={() => setPendingSource(null)} onConfirm={() => void removeSource()}/>
     <ConfirmationDialog open={pendingClose} title="Discard unsaved notebook edits?" description="Your unsaved notebook edits will be lost if you close DataForge." confirmLabel="Discard edits and close" destructive onCancel={() => setPendingClose(false)} onConfirm={() => { allowClose.current = true; void getCurrentWindow().close().catch(e => { allowClose.current = false; setError(errorMessage(e)); setPendingClose(false); }); }}/>

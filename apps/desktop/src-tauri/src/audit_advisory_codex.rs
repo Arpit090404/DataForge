@@ -75,6 +75,8 @@ pub(crate) struct Diagnostic {
     global_instructions_present: bool,
     usage_safeguards_passed: bool,
     blocking_reasons: Vec<BlockReason>,
+    usage_windows: Vec<UsageWindow>,
+    models: Vec<ModelChoice>,
     harness_id: Option<String>,
     #[serde(skip)]
     executable: Option<PathBuf>,
@@ -84,12 +86,29 @@ pub(crate) struct Diagnostic {
     environment: Vec<(OsString, OsString)>,
 }
 
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct UsageWindow {
+    limit_id: String,
+    window: &'static str,
+    used_percent: f64,
+    duration_minutes: i64,
+    resets_at: i64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct ModelChoice {
+    model: String,
+    display_name: String,
+    is_default: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum BlockReason {
     CliUnavailable, AuthenticationRequired, SubscriptionRouteRequired, ConfigurationUnsupported,
     AccountUnavailable, UsageMissing, UsageStale, AllowanceLow, PurchasedCreditsAvailable,
-    AutomaticReloadConfirmationRequired, ReviewInProgress, LiveInferenceDisabled,
+    ModelCatalogUnavailable, ModelSelectionRequired, AutomaticReloadConfirmationRequired,
+    ReviewInProgress, LiveInferenceDisabled,
 }
 
 impl BlockReason {
@@ -104,6 +123,8 @@ impl BlockReason {
             Self::UsageStale => "audit_provider_usage_stale",
             Self::AllowanceLow => "audit_provider_allowance_low",
             Self::PurchasedCreditsAvailable => "audit_provider_purchased_credits_available",
+            Self::ModelCatalogUnavailable => "audit_provider_model_catalog_unavailable",
+            Self::ModelSelectionRequired => "audit_provider_model_selection_required",
             Self::AutomaticReloadConfirmationRequired => "audit_provider_reload_confirmation_required",
             Self::ReviewInProgress => "audit_provider_review_in_progress",
             Self::LiveInferenceDisabled => "audit_advisory_spending_disabled",
@@ -118,6 +139,10 @@ impl Diagnostic {
 
     pub(super) fn admission_block(&self) -> Option<BlockReason> {
         self.blocking_reasons.iter().copied().find(|reason| *reason != BlockReason::LiveInferenceDisabled)
+    }
+
+    pub(super) fn supports_model(&self, selected: &str) -> bool {
+        self.models.iter().any(|choice| choice.model == selected)
     }
 }
 
@@ -297,7 +322,7 @@ fn rpc_response(output: &mut impl BufRead, id: u64) -> io::Result<Value> {
     }
 }
 
-fn app_server_status(mut command: Command) -> Option<(Value, Value, Value, Value)> {
+fn app_server_status(mut command: Command) -> Option<(Value, Value, Value, Option<Value>, Option<Value>)> {
     command.args(["app-server", "--stdio"]);
     restrictive_config(&mut command);
     probe_io(command, |mut stdin, stdout| {
@@ -314,9 +339,46 @@ fn app_server_status(mut command: Command) -> Option<(Value, Value, Value, Value
         rpc_write(&mut stdin, json!({"method":"configRequirements/read","id":4,"params":{}}))?;
         let requirements = rpc_response(&mut output, 4)?;
         rpc_write(&mut stdin, json!({"method":"account/rateLimits/read","id":5,"params":{}}))?;
-        let usage = rpc_response(&mut output, 5)?;
-        Ok((account, config, requirements, usage))
+        let usage = rpc_response(&mut output, 5).ok();
+        rpc_write(&mut stdin, json!({"method":"model/list","id":6,"params":{"limit":100,"includeHidden":false}}))?;
+        let models = rpc_response(&mut output, 6).ok();
+        Ok((account, config, requirements, usage, models))
     }, false)
+}
+
+fn usage_windows(usage: &Value) -> Vec<UsageWindow> {
+    let mut windows = Vec::new();
+    let buckets = usage["rateLimitsByLimitId"].as_object();
+    let mut snapshots = if buckets.is_some_and(|buckets| buckets.contains_key("codex")) {
+        Vec::new()
+    } else { vec![("codex".to_string(), &usage["rateLimits"])] };
+    if let Some(buckets) = buckets {
+        snapshots.extend(buckets.iter().map(|(id, snapshot)| (id.clone(), snapshot)));
+    }
+    for (limit_id, snapshot) in snapshots {
+        for key in ["primary", "secondary"] {
+            let window = &snapshot[key];
+            if let (Some(used_percent), Some(duration_minutes), Some(resets_at)) =
+                (window["usedPercent"].as_f64(), window["windowDurationMins"].as_i64(), window["resetsAt"].as_i64()) {
+                windows.push(UsageWindow { limit_id: limit_id.clone(), window: key, used_percent, duration_minutes, resets_at });
+            }
+        }
+    }
+    windows
+}
+
+fn model_choices(response: &Value) -> Vec<ModelChoice> {
+    if !response["nextCursor"].is_null() { return Vec::new(); }
+    let Some(data) = response["data"].as_array() else { return Vec::new() };
+    data.iter().filter(|row| row["hidden"] == false && row["supportedReasoningEfforts"].as_array()
+        .is_some_and(|efforts| efforts.iter().any(|effort| effort["reasoningEffort"] == "low")))
+        .filter_map(|row| {
+            let model = row["model"].as_str()?;
+            let display_name = row["displayName"].as_str()?;
+            (model.len() <= 100 && !model.is_empty() && model.bytes().all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+                && !display_name.is_empty() && display_name.len() <= 100)
+                .then(|| ModelChoice { model: model.into(), display_name: display_name.into(), is_default: row["isDefault"] == true })
+        }).collect()
 }
 
 fn usage_block(usage: &Value, account: &Value, now: i64) -> Option<BlockReason> {
@@ -486,6 +548,8 @@ pub(super) fn probe() -> Result<Diagnostic> {
         global_instructions_present: false,
         usage_safeguards_passed: false,
         blocking_reasons: Vec::new(),
+        usage_windows: Vec::new(),
+        models: Vec::new(),
         harness_id: None,
         executable,
         auth_store: None,
@@ -499,7 +563,7 @@ pub(super) fn probe() -> Result<Diagnostic> {
     let command_here = || command(binary, &diagnostic.environment, &scratch.0);
     diagnostic.version = cli_version(command_here());
     if let Some(version) = diagnostic.version.as_deref() {
-        if let Some((account, config, requirements, usage)) = app_server_status(command_here()) {
+        if let Some((account, config, requirements, usage, models)) = app_server_status(command_here()) {
             let Some(requirements) = requirements.get("requirements") else {
                 diagnostic.blocking_reasons.push(BlockReason::ConfigurationUnsupported);
                 return Ok(diagnostic);
@@ -508,11 +572,14 @@ pub(super) fn probe() -> Result<Diagnostic> {
             diagnostic.restrictive_options_verified = restrictive_options_verified(&config, requirements);
             diagnostic.global_instructions_present = may_load_global_instructions(&diagnostic.environment);
             let now = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_| error("audit_provider_clock", "System clock is unavailable."))?.as_secs() as i64;
-            if let Some(reason) = usage_block(&usage, &account, now) {
+            if let Some(reason) = usage_block(usage.as_ref().unwrap_or(&Value::Null), &account, now) {
                 diagnostic.blocking_reasons.push(reason);
             } else {
                 diagnostic.usage_safeguards_passed = true;
             }
+            if let Some(usage) = usage.as_ref() { diagnostic.usage_windows = usage_windows(usage); }
+            diagnostic.models = models.as_ref().map(model_choices).unwrap_or_default();
+            if diagnostic.models.is_empty() { diagnostic.blocking_reasons.push(BlockReason::ModelCatalogUnavailable); }
             let auth_store = &config["config"]["cli_auth_credentials_store"];
             diagnostic.auth_store = match auth_store.as_str() {
                 Some("file") => Some("file"),
@@ -544,7 +611,7 @@ pub(super) fn probe() -> Result<Diagnostic> {
     Ok(diagnostic)
 }
 
-pub(super) fn review_command(diagnostic: &Diagnostic, scratch: &Path, schema: &Path) -> Result<Command> {
+pub(super) fn review_command(diagnostic: &Diagnostic, selected_model: &str, scratch: &Path, schema: &Path) -> Result<Command> {
     if may_load_global_instructions(&diagnostic.environment) {
         return Err(error("audit_provider_configuration", "Codex can load global instructions outside the approved audit package."));
     }
@@ -563,7 +630,7 @@ pub(super) fn review_command(diagnostic: &Diagnostic, scratch: &Path, schema: &P
     if let Some(store) = diagnostic.auth_store {
         command.args(["--config", &format!("cli_auth_credentials_store=\"{store}\"")]);
     }
-    command.arg("-C").arg(scratch).arg("--output-schema").arg(schema).arg("-");
+    command.arg("--model").arg(selected_model).arg("-C").arg(scratch).arg("--output-schema").arg(schema).arg("-");
     Ok(command)
 }
 
@@ -619,6 +686,46 @@ mod tests {
         usage = healthy_usage();
         usage["accountId"] = json!("other-account");
         assert_eq!(usage_block(&usage, &account, 1000), Some(BlockReason::AccountUnavailable));
+    }
+
+    #[test]
+    fn model_choices_require_visible_low_effort_catalog_entries() {
+        let response = json!({"data":[
+            {"model":"codex-low", "displayName":"Codex Low", "hidden":false,
+                "supportedReasoningEfforts":[{"reasoningEffort":"low"}], "isDefault":true},
+            {"model":"hidden", "displayName":"Hidden", "hidden":true,
+                "supportedReasoningEfforts":[{"reasoningEffort":"low"}]},
+            {"model":"high", "displayName":"High only", "hidden":false,
+                "supportedReasoningEfforts":[{"reasoningEffort":"high"}]}
+        ], "nextCursor":null});
+        let choices = model_choices(&response);
+        assert_eq!(choices.len(), 1);
+        assert_eq!(choices[0].model, "codex-low");
+        assert!(choices[0].is_default);
+        let mut incomplete = response;
+        incomplete["nextCursor"] = json!("page-2");
+        assert!(model_choices(&incomplete).is_empty());
+    }
+
+    #[test]
+    fn selected_model_is_passed_to_the_restricted_exec_command() {
+        let scratch = ProbeDirectory::create().unwrap();
+        let diagnostic = Diagnostic {
+            installed: true, version: Some("0.172.0".into()), authentication: Authentication::Chatgpt,
+            route: Route::NativeChatgpt, restrictive_options_verified: true,
+            global_instructions_present: false, usage_safeguards_passed: true,
+            blocking_reasons: vec![BlockReason::LiveInferenceDisabled], usage_windows: vec![],
+            models: vec![ModelChoice { model: "codex-low".into(), display_name: "Codex Low".into(), is_default: true }],
+            harness_id: Some("synthetic-harness".into()), executable: Some(PathBuf::from("codex.exe")),
+            auth_store: None, environment: vec![("CODEX_HOME".into(), scratch.0.as_os_str().into())],
+        };
+        assert!(diagnostic.supports_model("codex-low"));
+        assert!(!diagnostic.supports_model("other"));
+        let command = review_command(&diagnostic, "codex-low", &scratch.0, &scratch.0.join("schema.json")).unwrap();
+        let args: Vec<_> = command.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect();
+        assert!(args.windows(2).any(|pair| pair == ["--model", "codex-low"]));
+        assert!(args.iter().any(|arg| arg == "service_tier=\"default\""));
+        assert!(args.iter().any(|arg| arg == "model_reasoning_effort=\"low\""));
     }
 
     #[test]
@@ -691,7 +798,7 @@ mod tests {
             assert.deepEqual(args.slice(0, 2), ['app-server', '--stdio']);
             assert.ok(args.includes('approval_policy="never"'));
             assert.ok(args.includes('web_search="disabled"'));
-            const methods = ['initialize', 'initialized', 'account/read', 'config/read', 'configRequirements/read', 'account/rateLimits/read'];
+            const methods = ['initialize', 'initialized', 'account/read', 'config/read', 'configRequirements/read', 'account/rateLimits/read', 'model/list'];
             readline.createInterface({input:process.stdin}).on('line', line => {
                 const {id, method, params} = JSON.parse(line);
                 assert.equal(method, methods.shift());
@@ -701,13 +808,14 @@ mod tests {
                 const result = method === 'account/read'
                     ? {account:{type:'chatgpt'}, requiresOpenaiAuth:true}
                     : method === 'config/read' ? {config:{}} : method === 'configRequirements/read'
-                        ? {requirements:null} : {rateLimits:{}};
+                        ? {requirements:null} : method === 'account/rateLimits/read' ? {rateLimits:{}} : {data:[], nextCursor:null};
                 process.stdout.write(JSON.stringify({id, result})+'\n');
             });
         "#, "--"]);
-        let (account, config, requirements, usage) = app_server_status(command).unwrap();
+        let (account, config, requirements, usage, models) = app_server_status(command).unwrap();
         assert_eq!(classify(&account, &config["config"], &requirements["requirements"]).1, Route::NativeChatgpt);
-        assert!(usage["rateLimits"].is_object());
+        assert!(usage.unwrap()["rateLimits"].is_object());
+        assert!(models.unwrap()["data"].is_array());
     }
 
     #[cfg(windows)]

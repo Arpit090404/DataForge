@@ -112,7 +112,7 @@ fn cancellation_or_outdated_scope_wins_before_publication() {
 fn live_gate_and_unapproved_markdown_never_claim_an_attempt() {
     let f = Fixture::new();
     let approved = prepare(&f.project, &f.audit).unwrap();
-    assert_eq!(run(&f.project, &f.audit, &approved.digest, "harness", true, |_| {}).unwrap_err().code,
+    assert_eq!(run(&f.project, &f.audit, &approved.digest, "harness", "model", true, |_| {}).unwrap_err().code,
         "audit_advisory_spending_disabled");
     assert_eq!(run_with(&f.project, &f.audit, "wrong digest", |_| {}, |_, _, _| unreachable!()).unwrap_err().code,
         "audit_advisory_disclosure_mismatch");

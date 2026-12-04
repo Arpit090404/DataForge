@@ -64,7 +64,7 @@ Run `node spikes/codex-audit-feasibility/probe.mjs` from the repository root. Th
 
 #### Rust adapter implementation
 
-The desktop host exposes separate commands for local Codex diagnostics, preparing the exact outbound Markdown, starting a single advisory attempt, reading its state, and cancelling it. There is no settings or report UI for these commands. The start command is hard-disabled while the spending decision is pending. A native ChatGPT route and signed-in account do not establish included-only usage. The diagnostic uses read-only App Server calls for account and configuration metadata. Advisory inference is designed to use `codex exec`.
+The desktop host exposes separate commands for local Codex diagnostics, preparing the exact outbound Markdown, starting a single advisory attempt, reading its state, and cancelling it. AI Providers settings now displays sanitized diagnostic state and a Codex model catalog; it does not start an audit or enable live inference. There is no advisory report UI. The start command is hard-disabled while the spending decision is pending. A native ChatGPT route and signed-in account do not establish included-only usage. The diagnostic uses read-only App Server calls for account, configuration, usage, and model metadata. Advisory inference is designed to use `codex exec`.
 
 The 48 KiB Markdown budget uses one token per UTF-8 byte as a conservative allocation. The preview includes recorded code, scope, source schemas, output metadata, and deterministic findings. It identifies omitted rows, execution arguments, and error text. The intended one-shot submission binds the approved Markdown digest and native harness identity to the fixed OpenAI recipient. A package that exceeds the budget needs narrower confirmed scope.
 

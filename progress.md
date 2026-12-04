@@ -1,5 +1,11 @@
 # DataForge progress
 
+## AI Providers settings and Codex onboarding (2026-12-04)
+
+The desktop title bar opens a compact AI Providers dialog. It reads the Rust Codex diagnostic on open and refresh, then shows installed CLI/version, ChatGPT authentication, effective route, usage windows, typed admission blockers, and model choices from Codex's `model/list` catalog. The catalog is not presented as proof of account entitlement. Setup text uses the official Codex CLI installation and `codex login` flow. The dialog explains cloud inference and trusted same-user filesystem access. It offers an automatic-reload confirmation for this visit, while the host still requires a separate confirmation on each eventual advisory request. Only the selected model slug is stored in local browser storage; account and usage data are not persisted. Live inference stays disabled.
+
+**Verification.** Rust synthetic tests and frontend status fixtures cover connected, signed-out, depleted allowance, available credits, missing metadata, model filtering, and the restricted selected-model launch argument. `cargo test --locked --offline --manifest-path apps/desktop/src-tauri/Cargo.toml --lib` passed 92 tests. `npm.cmd run build` passed the design, form, window-close, and AI-provider checks, TypeScript compilation, and Vite production build after the sandbox denied Vite's config read on the first attempt. Native window layout was not visually checked.
+
 ## Codex subscription usage safeguards (2026-12-04)
 
 The disabled Rust advisory adapter now performs a fresh read-only `account/rateLimits/read` with its authentication and route diagnostic before an intended request. It rejects missing or expired usage information, less than 15% remaining in any reported usage window, and reported purchased-credit availability. The intended start requires explicit confirmation that automatic credit reload is disabled. The host also limits advisory work to one active review, requests low reasoning effort and the standard service tier, retains the 48 KiB Markdown cap, and does not retry. Typed block reasons are available to a future settings UI. No settings UI was built.

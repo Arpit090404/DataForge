@@ -241,7 +241,7 @@ impl Drop for Scratch {
 }
 
 pub(crate) fn run(project: &Path, id: &str, approved_digest: &str, harness_id: &str,
-    automatic_reload_disabled_confirmed: bool, progress: impl FnMut(Progress)) -> Result<Attempt> {
+    selected_model: &str, automatic_reload_disabled_confirmed: bool, progress: impl FnMut(Progress)) -> Result<Attempt> {
     if !LIVE_INFERENCE {
         return Err(error("audit_advisory_spending_disabled", "Live Codex advisory review is disabled pending the purchased-credit policy decision."));
     }
@@ -254,6 +254,10 @@ pub(crate) fn run(project: &Path, id: &str, approved_digest: &str, harness_id: &
     if let Some(reason) = diagnostic.admission_block() {
         return Err(error(reason.code(), "Codex subscription usage checks blocked advisory review."));
     }
+    if !diagnostic.supports_model(selected_model) {
+        return Err(error(codex::BlockReason::ModelSelectionRequired.code(),
+            "Select a current Codex model that supports low reasoning effort."));
+    }
     if diagnostic.harness_id().as_deref() != Some(harness_id) {
         return Err(error("audit_advisory_disclosure_mismatch", "Approve the installed Codex harness and ChatGPT route before review."));
     }
@@ -265,7 +269,7 @@ pub(crate) fn run(project: &Path, id: &str, approved_digest: &str, harness_id: &
         }
         let schema = scratch.0.join("response-schema.json");
         fs::write(&schema, SCHEMA).map_err(|_| storage_error())?;
-        let mut command = codex::review_command(&diagnostic, &scratch.0, &schema)?;
+        let mut command = codex::review_command(&diagnostic, selected_model, &scratch.0, &schema)?;
         stream::review(&mut command, input, Duration::from_secs(120), cancelled, progress)
     })
 }
