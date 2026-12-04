@@ -52,6 +52,12 @@ The typed analytics command accepts structured operations against a registered C
 
 Proposed ADRs 0005â€“0008 define the initial SQL, agent, disclosure, and Python boundaries. None is verified by implementation tests. Arbitrary generated Python is deferred from the initial release.
 
+## Codex advisory stream
+
+The disabled Codex adapter accepts the pinned 0.172.0 JSONL sequence for one thread and one turn. The host accepts completed warning items after the thread starts, including before the turn starts. The same item shape can signal a model reroute or dropped events. Both cause the host to stop the attempt and withhold publication. Unexpected tool items, fatal errors, invalid order, incomplete output, and nonzero exit also prevent publication.
+
+For failed attempts the host can store one rejected-frame summary and stderr counts in project SQLite. The summary keeps only allowlisted protocol categories, parser phase, a rejection reason, and the frame's byte count. The stderr counter caps at 16 KiB and records whether more bytes were observed. The host does not store raw stream frames, stderr text, prompts, or credentials in these diagnostics.
+
 ## Threat model
 Treat generated Python/SQL, imported files, tool arguments, and artifact metadata as untrusted. Protect credentials and project boundaries. Assume accidental over-approval is possible.
 

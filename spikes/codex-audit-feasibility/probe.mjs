@@ -63,12 +63,41 @@ async function syntheticChild(mode, expectedDigest, evidenceId = 'EV-CELL-4') {
   assert.equal(digest(Buffer.concat(chunks)), expectedDigest);
   assert.deepEqual(JSON.parse(await readFile('response-schema.json', 'utf8')), schema);
   const emit = event => process.stdout.write(JSON.stringify(event) + '\n');
+  // Shapes from rust-v0.172.0 codex-rs/exec/src/{exec_events,event_processor_with_jsonl_output}.rs.
+  const item = (id, type, fields) => emit({ type: 'item.completed', item: { id, type, ...fields } });
+  const usage = { input_tokens: 20, cached_input_tokens: 0, cache_write_input_tokens: 0,
+    output_tokens: 10, reasoning_output_tokens: 2 };
   emit({ type: 'thread.started', thread_id: 'synthetic' });
+  if (mode === 'pinned-warnings') item('item_0', 'error', { message: 'Synthetic config warning (startup details)' });
+  if (mode === 'reroute' || mode === 'malformed-warning') {
+    item('item_0', 'error', { message: mode === 'reroute'
+      ? 'model rerouted: selected-model -> alternate-model (HighRiskCyberActivity)' : { text: 'fixture-private-marker' } });
+  }
   emit({ type: 'turn.started' });
+  if (mode === 'pinned-warnings') {
+    item('item_1', 'error', { message: 'Synthetic deprecation notice' });
+    item('item_2', 'reasoning', { text: 'Synthetic reasoning summary' });
+  }
+  if (mode === 'dropped-events') {
+    item('item_0', 'error', { message: 'in-process app-server event stream lagged; dropped 2 events' });
+  }
+  if (mode === 'turn-failed' || mode === 'fatal-error') {
+    const message = 'fixture-private-marker';
+    emit(mode === 'turn-failed' ? { type: 'turn.failed', error: { message } } : { type: 'error', message });
+    return;
+  }
+  if (mode === 'premature-completion') {
+    emit({ type: 'turn.completed', usage });
+  }
+  if (mode === 'redacted-diagnostics') {
+    await new Promise(resolve => process.stderr.write('fixture-private-marker\n'.repeat(4096), resolve));
+    item('fixture-private-marker', 'fixture-private-marker', { text: 'fixture-private-marker' });
+    return;
+  }
   if (mode === 'timeout') await delay(15000);
   if (mode === 'tool') {
-    emit({ type: 'item.started', item: { type: 'command_execution' } });
-    return;
+    emit({ type: 'item.started', item: { id: 'item_0', type: 'command_execution',
+      command: 'synthetic tool', aggregated_output: '', exit_code: null, status: 'in_progress' } });
   }
   if (mode === 'nonzero') process.exitCode = 2;
   if (mode === 'oversize') {
@@ -86,12 +115,13 @@ async function syntheticChild(mode, expectedDigest, evidenceId = 'EV-CELL-4') {
   if (mode === 'missing-field') delete finding.suggested_correction;
   const final = JSON.stringify({
     type: 'item.completed',
-    item: { type: 'agent_message', text: JSON.stringify({ version: 1, findings: [finding] }) },
+    item: { id: 'item_3', type: 'agent_message', text: JSON.stringify({ version: 1, findings: [finding] }) },
   });
   process.stdout.write(final.slice(0, 20));
   await delay(15);
   process.stdout.write(final.slice(20) + '\n');
-  if (mode !== 'no-completion') emit({ type: 'turn.completed' });
+  if (mode !== 'no-completion') emit({ type: 'turn.completed', usage: mode === 'invalid-usage' ? {} : usage });
+  if (mode === 'duplicate-completion') emit({ type: 'turn.completed', usage });
   if (mode === 'late-event') emit({ type: 'turn.started' });
   if (mode === 'cancel') await delay(15000);
 }
