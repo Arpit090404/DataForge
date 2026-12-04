@@ -6,7 +6,7 @@ mod process;
 #[path = "audit_advisory_stream.rs"]
 mod stream;
 
-use std::{collections::{BTreeMap, HashSet}, fmt::Write, fs, path::{Path, PathBuf}, time::Duration};
+use std::{collections::{BTreeMap, HashSet}, fmt::Write, fs, path::{Path, PathBuf}, sync::atomic::{AtomicBool, Ordering}, time::Duration};
 
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
@@ -22,6 +22,21 @@ pub(crate) use stream::Progress;
 const LIVE_INFERENCE: bool = false;
 const MARKDOWN_BYTES: usize = 48 * 1024;
 const SCHEMA: &str = include_str!("audit_advisory_schema.json");
+static ACTIVE_REVIEW: AtomicBool = AtomicBool::new(false);
+
+struct ReviewSlot;
+
+impl ReviewSlot {
+    fn acquire() -> Result<Self> {
+        ACTIVE_REVIEW.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .map_err(|_| error(codex::BlockReason::ReviewInProgress.code(), "Another advisory review is active."))?;
+        Ok(Self)
+    }
+}
+
+impl Drop for ReviewSlot {
+    fn drop(&mut self) { ACTIVE_REVIEW.store(false, Ordering::Release); }
+}
 
 #[derive(Serialize)]
 pub(crate) struct Disclosure {
@@ -225,15 +240,24 @@ impl Drop for Scratch {
     fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
 }
 
-pub(crate) fn run(project: &Path, id: &str, approved_digest: &str, harness_id: &str, progress: impl FnMut(Progress)) -> Result<Attempt> {
+pub(crate) fn run(project: &Path, id: &str, approved_digest: &str, harness_id: &str,
+    automatic_reload_disabled_confirmed: bool, progress: impl FnMut(Progress)) -> Result<Attempt> {
     if !LIVE_INFERENCE {
         return Err(error("audit_advisory_spending_disabled", "Live Codex advisory review is disabled pending the purchased-credit policy decision."));
     }
+    let _slot = ReviewSlot::acquire()?;
+    if !automatic_reload_disabled_confirmed {
+        return Err(error(codex::BlockReason::AutomaticReloadConfirmationRequired.code(),
+            "Confirm that automatic credit reload is disabled before advisory review."));
+    }
+    let diagnostic = probe()?;
+    if let Some(reason) = diagnostic.admission_block() {
+        return Err(error(reason.code(), "Codex subscription usage checks blocked advisory review."));
+    }
+    if diagnostic.harness_id().as_deref() != Some(harness_id) {
+        return Err(error("audit_advisory_disclosure_mismatch", "Approve the installed Codex harness and ChatGPT route before review."));
+    }
     run_with(project, id, approved_digest, progress, |input, cancelled, progress| {
-        let diagnostic = probe()?;
-        if diagnostic.harness_id().as_deref() != Some(harness_id) {
-            return Err(error("audit_advisory_disclosure_mismatch", "Approve the installed Codex harness and ChatGPT route before review."));
-        }
         let scratch = Scratch::new()?;
         if fs::canonicalize(&scratch.0).map_err(|_| storage_error())?
             .starts_with(fs::canonicalize(project).map_err(|_| storage_error())?) {

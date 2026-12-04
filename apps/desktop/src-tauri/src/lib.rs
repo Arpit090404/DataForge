@@ -745,10 +745,12 @@ async fn prepare_audit_advisory_v1(id: String, state: State<'_, ActiveProject>) 
 
 #[tauri::command]
 async fn run_audit_advisory_v1(id: String, approved_digest: String, harness_id: String,
+    automatic_reload_disabled_confirmed: bool,
     progress: tauri::ipc::Channel<audit::advisory::Progress>, state: State<'_, ActiveProject>) -> Result<audit::advisory::Attempt> {
     let project = active(&state)?;
     tauri::async_runtime::spawn_blocking(move || {
-        audit::advisory::run(&project, &id, &approved_digest, &harness_id, |event| { let _ = progress.send(event); })
+        audit::advisory::run(&project, &id, &approved_digest, &harness_id,
+            automatic_reload_disabled_confirmed, |event| { let _ = progress.send(event); })
     }).await.map_err(|_| storage_error())?
 }
 
