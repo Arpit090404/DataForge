@@ -1,14 +1,14 @@
-# ADR 0003: ACP agent integration boundary
+# ADR 0003: Trusted Bring Your Own Harness
 
-- Status: Standalone Analytical Audit prefers the installed, ChatGPT-authenticated Codex CLI via `codex exec`. The candidate is blocked for real audit use on paid-usage and read-isolation verification. App Server is reserved for future evaluation in conversation. ACP remains suspended.
+- Status: Adopt the trusted, analyst-owned Codex harness for standalone Analytical Audit. Offline feasibility is verified. Live inference remains blocked on the purchased-credit policy. App Server remains a separate conversation candidate. Custom OAuth, ACP, and strict OS isolation are deferred.
 - Date: 2026-11-12
 - Revised: 2026-12-04
 
 ## Current decision
 
-DataForge would use the analyst's existing ChatGPT sign-in through the official Codex CLI. Require an included-usage route that cannot fall through to billable API usage, paid credits, or automatic purchases. A missing or unverified entitlement leaves the audit local-only. DataForge invokes no billing, purchase, or reset operation. The analyst authorizes project-data disclosure separately under [ADR 0007](0007-data-disclosure.md).
+Use the analyst's trusted, installed Codex CLI through one `codex exec` invocation per standalone audit. Codex owns authentication and performs cloud inference. The analyst explicitly approves both the confirmed Markdown payload and the trusted local harness before either is used. The launch uses an isolated scratch directory and the most restrictive supported effective permissions. The prior read-only test showed that this setup cannot be assumed to hide all other files from the harness. The analyst must be told about possible same-user reads outside scratch. Strict OS isolation is deferred. DataForge exposes no execution tools or Notebook modification interface to the harness. [ADR 0007](0007-data-disclosure.md) · [Codex permission scope](https://learn.chatgpt.com/docs/permissions)
 
-Keep the provider boundary small and host-owned. For an audit, the transport receives the approved payload and reports progress and an advisory result. The host owns the audit lifecycle, cancellation, citation validation, and records. Future providers must offer an official subscription route and independently meet the audit requirements. A conversational adapter may use App Server sessions and history under separate permissions and disclosure grants. [ADR 0012](0012-investigation-lifecycle.md#existing-codex-reviewer-2026-12-04)
+Keep the provider boundary small and host-owned. Send a bounded approved payload and schema through the chosen adapter. Receive progress, a terminal result, and cancellation acknowledgement where supported. The Rust host owns admission, evidence validation, publication, and records. A future local provider can satisfy this same interface without cloud billing. Conversation can evaluate App Server threads and history under separate permissions and grants. [ADR 0012](0012-investigation-lifecycle.md#trusted-codex-reviewer-2026-12-04)
 
 ## T3 Code reference
 
@@ -16,9 +16,9 @@ T3 Code supports a manually configured authenticated Codex installation and a di
 
 ## Authentication and routing
 
-Leave login, storage, and refresh with Codex. Use official account and effective-configuration responses to check the same binary, profile, environment, destination, and model intended for the audit. Reject API-key authentication, custom routing, inherited API-key variables, and unknown or mismatched account state. The CLI has an official auth status command, but sign-in and reported rate limits do not verify an included-usage-only restriction. OpenAI documents paid-credit use and automatic reload on eligible accounts. Production requires a demonstrable provider or account policy that prevents paid fallback even when included usage is exhausted during a run. [App Server auth and account limits](https://learn.chatgpt.com/docs/app-server#auth-endpoints) · [Codex authentication](https://learn.chatgpt.com/docs/auth) · [Paid credits and automatic reload](https://help.openai.com/en/articles/12642688)
+Leave credential storage and refresh with Codex. Before any live run, verify official ChatGPT authentication and native subscription routing for the same binary and effective configuration as the invocation. Reject API-key auth, inherited key overrides, custom endpoints, and any paid fallback. DataForge does not copy credentials or call internal endpoints. Sign-in and native routing alone do not establish included-plan-only usage. Purchased credits and automatic reload remain unresolved. The spending policy must be resolved before live inference. [Codex authentication](https://learn.chatgpt.com/docs/auth) · [Paid credits and reload](https://help.openai.com/en/articles/12642688)
 
-The earlier direct OAuth recommendation is superseded for this milestone. DataForge does not implement an OAuth client, handle Codex credentials directly, or access undocumented endpoints. Verify provider-supported deployment eligibility before distributing the integration. [OpenAI guidance for existing App Server clients](https://learn.chatgpt.com/docs/app-server#auth-endpoints)
+The previous no-go applied to a package-only execution boundary. The trusted-harness decision revises that requirement and retains the prior read-isolation finding. The direct OAuth assessment remains historical and supplies no spending guarantee for `codex exec`.
 
 ## Historical ACP decision
 

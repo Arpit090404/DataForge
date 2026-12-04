@@ -1,8 +1,20 @@
 # DataForge progress
 
+## Trusted Bring Your Own Harness audit decision (2026-12-04)
+
+ADR 0003 and ADR 0012 now select the analyst's trusted Codex installation for a standalone `codex exec` advisory audit. The host will approve and serialize bounded Markdown, invoke Codex in scratch with the most restrictive supported permissions, and validate the schema and evidence before publishing. The disclosure explains cloud inference and the harness's potential same-user reads. DataForge exposes no execution tools or Notebook modification interface. App Server remains a future conversation candidate and the adapter stays small enough for a future local provider. Strict OS isolation, custom OAuth, and ACP are deferred.
+
+**Verification.** `node --check spikes/codex-audit-feasibility/probe.mjs` and `node spikes/codex-audit-feasibility/probe.mjs` passed. The offline synthetic child verified exact stdin Markdown, schema delivery, streamed JSONL progress, rejection of invalid or oversized output, and cancellation before publication. The production Rust validator, provider schema enforcement, and process-tree termination were outside the proof. No Codex turn or cloud request was made. Live inference stays disabled while purchased-credit controls are unresolved, and separately billed API keys are excluded.
+
+## Official ChatGPT OAuth feasibility verdict (2026-12-04)
+
+Under the earlier package-only boundary, `codex exec` was closed and official Sign in with ChatGPT was evaluated. DataForge's MIT-licensed local checkout fit the documented open-source integration model on paper. Actual registration and account eligibility were not verified. OpenAI documented that a personal-plan app limit below 100% prevents that app from consuming purchased credits, but the reviewed public OAuth/API contract did not expose a supported way to verify or bind that setting before inference. OAuth is deferred under the trusted-harness decision.
+
+**Verification.** Reviewed the official registration, token, app-limit, inference, and error contracts. One-off in-memory Node.js fixtures passed admission gating, completed structured output, cancellation before a late completion, failure handling, and rejection of unknown evidence IDs and edit-action fields. This was offline verification of proposed rules. No registration or inference request was made, no project data was sent, and ACP and Windows sandbox experiments were not repeated.
+
 ## Existing Codex reviewer evaluation (2026-12-04)
 
-ADR 0003 and ADR 0012 now prefer standalone `codex exec` with the analyst's existing sign-in, subject to enforced included-only usage and verified project read isolation. App Server remains a candidate for separate conversational investigation. The proposed direct OAuth path is superseded. No API-key fallback, ACP runtime, custom OAuth, or production integration was added.
+This earlier evaluation considered standalone `codex exec` under enforced included-only usage and package-only read isolation. The trusted-harness decision changes the isolation requirement and retains the findings below.
 
 **Verification.** On the installed Windows Codex CLI 0.172.0, `codex login status` reported ChatGPT login and `codex exec --help` listed JSONL, output schema, and ephemeral sessions. Read-only App Server `account/read`, `config/read`, and `account/rateLimits/read` confirmed ChatGPT auth, default routing to the native HTTPS ChatGPT origin, and limit/credit metadata. They did not verify an included-usage-only guarantee. `codex sandbox -P :read-only` read a withheld synthetic file outside scratch and denied modification of a synthetic Notebook file. An offline JSON fixture check rejected an out-of-scope citation, an edit-action field, and incomplete JSON. The ACP experiment was reused as historical evidence. No new harness was built and no model inference was started, so live CLI schema output, streaming, and cancellation remain unverified.
 
