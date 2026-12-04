@@ -224,7 +224,7 @@
 .notebook-markdown ul ul{list-style-type:circle}
 .notebook-markdown ol{list-style-type:decimal}
 .notebook-markdown li > :is(ul,ol){margin:0}
-.notebook-markdown code{font:var(--font-size-code)/1.6 var(--font-family-code);background:var(--color-code-surface)}
+.notebook-markdown code{font:var(--font-size-code)/1.6 var(--font-family-ui);background:var(--color-code-surface)}
 .notebook-markdown pre{background:var(--color-code-surface);padding:var(--space-2) var(--space-3)}
 .notebook-markdown a:hover{text-decoration:underline}
 .notebook-markdown a:focus-visible,.notebook-text-frame:focus-within{outline:var(--focus-width) solid var(--color-focus-ring)}
@@ -706,3 +706,5 @@ input[type="checkbox"]{accent-color:var(--color-accent)}
 .notebook-home-open.ui-button{height:auto;justify-content:flex-start}
 .session-result-select.ui-button{display:block}
 .notebook-tool-tabs .ui-button{flex-shrink:1}
+.app-shell,button,input,select,textarea,code,pre{font-family:var(--font-family-ui)}
+.mono,.path-block,.execution-details pre,.session-result-details pre,.audit-report pre,.ai-provider-section code{font-family:var(--font-family-ui)}

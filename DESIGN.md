@@ -155,7 +155,7 @@ The palette moves through charcoal and cool gray neutrals; pale steel blue is re
 
 ## Typography
 
-The interface uses Inter when available, then Segoe UI and Arial. Code and technical paths use Cascadia Code or Consolas. The frontmatter records the seven implemented size roles; no font asset is currently bundled.
+The interface bundles Inter Variable and uses it for controls, metadata, technical paths, inline code, and reports, with Segoe UI and Arial as fallbacks. Notebook Code cell source, editors, and code output use Cascadia Code or Consolas. The frontmatter records the seven implemented size roles.
 
 - **Title** (30 px): page-level empty states and prominent workspace headings.
 - **Section** (20 px): dialog and section headings.
