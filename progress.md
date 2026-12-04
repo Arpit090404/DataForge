@@ -1,5 +1,17 @@
 # DataForge progress
 
+## Audit accordion and compact history picker
+
+The report uses the shared shadcn Base Accordion for expandable sections and nested check details. Sections begin closed and can stay open together. Both Audit views use the shared shadcn Base Combobox for History. The popup is 240 px wide when space allows, filters saved runs, retains timestamps and outdated status, and marks the selected audit.
+
+**Verification.** `node apps/desktop/tests/form-controls.cjs` and `node apps/desktop/tests/notebook-audit.cjs` passed. `npm.cmd run tauri:build` in `apps/desktop` passed frontend checks and linked the Windows release. The running app prevented Cargo from replacing the main executable. The verified linked binary was placed at the standard release path and checked for the current JS and CSS assets. The old executable remains locked under a temporary backup filename while the prior session runs. Native interaction remains manual.
+
+## Streamlined Analytical Audit results
+
+The report is a single document with compact inline outcome counts, analytical concerns first, and a dedicated audit limitations section. Repeated inconclusive checks share rule headings. Passed checks and scope, evidence, and validation details start collapsed, with individual observations, rule parameters, and evidence references still inspectable. A shared History popover retains the active audit and marks outdated runs. The Audit inspector hides while the report is open and returns to its prior state when leaving the report.
+
+**Verification.** `npm.cmd run tauri:build`, `node apps/desktop/tests/notebook-audit.cjs`, and `node tests/notebook-session-results.cjs` from `apps/desktop` for the last command passed. The Windows release includes the current frontend. Headless Chrome rendered the actual production frontend at 1440 × 900 and 900 × 700 using a synthetic Tauri bridge. Checks covered the sidebar, report layout, displayed outcomes and limitations, collapsed and expanded details, history selection, sidebar restoration, and cell navigation. Native WebView2 and live project persistence were outside this verification. The repository Impeccable design assets guided the layout.
+
 ## Notebook Home row alignment and compact actions
 
 Notebook Home assigns the trailing grid column only to the row menu, restoring the notebook name, modified date, and cell count alignment at wide and narrow widths. The shared shadcn Base Button now has a 24 px extra-small size used by the project entry actions and the project and audit dialog footers. The Notebook audit trigger uses the same size, and report tabs use the existing 28 px height. The button font reset now runs before the shared component styles so those styles control label typography.
