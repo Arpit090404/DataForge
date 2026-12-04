@@ -520,7 +520,7 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
     if (pendingSql.current) await cancelSql();
     else if (pythonInvokeStarted.current) await interruptPython();
   }
-  async function load(id: string) {
+  async function load(id: string, cellId?: string) {
     if (notebook?.id !== id) await invoke('close_notebook_python');
     const [next, saved, runs, audits] = await Promise.all([
       invoke<Notebook>('get_notebook', { id }),
@@ -528,6 +528,7 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
       invoke<Execution[]>('list_executions'),
       invoke<AuditRun[]>('list_audits_for_notebook_v1', { notebookId: id }),
     ]);
+    if (cellId && !next.blocks.some(block => block.id === cellId)) throw new Error('The cited cell is no longer available.');
     const draft = audits.find(item => item.status === 'draft' && item.cells.every(cell => cell.notebook_id === id)) ?? null;
     setAuditDraft(draft);
     setAuditMarkedIds(draft?.cells.filter(cell => cell.role === 'target' && next.blocks.some(block => block.id === cell.cell_id)).map(cell => cell.cell_id) ?? []);
@@ -552,12 +553,12 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
       }
     }
     setSqlResultNames(restoredNames);
-    setNotebook(next); setTitle(next.title); setSelectedId(next.blocks[0]?.id ?? null); setEditingId(null);
+    setNotebook(next); setTitle(next.title); setSelectedId(cellId ?? next.blocks[0]?.id ?? null); setEditingId(null);
     setTargetResultId(null); setAnalysisResult(null); setAnalysisSourceId(''); setConfiguration(defaultConfiguration());
     setAnalysisNotice(''); setAnalysisError(''); setSqlExecutions(runs.filter(run => run.operation_type === 'sql'));
     setSqlResults(sql); setSqlErrors(sqlErrors); setPythonResults(python); setPythonErrors({});
     setCellRuns({});
-    if (next.blocks[0]) focusCell(next.blocks[0].id);
+    if (!cellId && next.blocks[0]) focusCell(next.blocks[0].id);
   }
   async function reload(id = notebook?.id) { if (id) { setNotebook(await invoke<Notebook>('get_notebook', { id })); await refresh(); } }
   function select(id: string) { setSelectedId(id); if (editingId && editingId !== id) setEditingId(null); clearDelete(); }
@@ -886,9 +887,20 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
   {notebook && <NotebookAuditResults key={notebook.id} notebookId={notebook.id} blocks={notebook.blocks}
     active={active} inspectorTarget={auditInspectorTarget} reportOpen={auditReportOpen}
     onExpand={openAuditReport} onBack={closeAuditReport} confirmed={confirmedAudit}
-    onCell={id => {
+    onCell={(id, targetNotebook) => {
       onShowNotebook?.();
       if (editingId && editorRef.current) cursor.current[editingId] = [editorRef.current.selectionStart, editorRef.current.selectionEnd];
+      if (targetNotebook && targetNotebook !== notebook.id) {
+        if (busy || executionLock.current) return Promise.reject(new Error('Wait for the current Notebook operation to finish, then open the cited cell.'));
+        setBusy(true);
+        return (async () => {
+          try {
+            if (dirty) await saveNotebook();
+            await load(targetNotebook, id);
+            closeAuditReport(id);
+          } finally { setBusy(false); }
+        })();
+      }
       select(id);
       closeAuditReport(id);
     }}/>}

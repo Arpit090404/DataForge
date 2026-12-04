@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 1420",
-    "build": "node tests/design-system.cjs && node tests/form-controls.cjs && node tests/window-close.cjs && node tests/ai-providers.cjs && tsc --noEmit && vite build",
+    "build": "node tests/design-system.cjs && node tests/form-controls.cjs && node tests/window-close.cjs && node tests/ai-providers.cjs && node tests/notebook-audit.cjs && tsc --noEmit && vite build",
     "tauri:dev": "tauri dev",
     "tauri:build": "tauri build"
   },

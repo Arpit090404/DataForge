@@ -643,6 +643,22 @@ input[type="checkbox"]{accent-color:var(--color-accent)}
 .audit-report .audit-report-meta,.audit-concern-heading span,.audit-concern-measure span{font-size:var(--font-size-body);color:var(--color-text-muted);font-weight:var(--font-weight-normal)}
 .audit-report-body{display:grid;gap:var(--space-8);padding-block:0 var(--space-10)}
 .audit-executive h2{font-size:var(--audit-headline-size)}
+.audit-local-summary{display:contents}
+.audit-observation-summary{display:grid;gap:var(--space-2);border:1px solid var(--color-border);border-radius:var(--radius-large);padding:var(--space-panel);margin-block-start:var(--space-2)}
+.audit-report-body:has(.audit-observation-summary){gap:var(--space-section)}
+.audit-report .audit-observation-summary h3,.audit-report .audit-advisory-finding h3{font-size:var(--font-size-component)}
+.audit-advisory-section{gap:var(--space-3)}
+.audit-advisory-finding{display:grid;gap:var(--space-2);min-width:0;padding-block:var(--space-1) var(--space-2)}
+.audit-advisory-finding+.audit-advisory-finding{border-top:1px solid var(--color-border);padding-block-start:var(--space-3)}
+.audit-advisory-recommendation strong{margin-inline-end:var(--space-1)}
+.audit-advisory-finding h3{display:flex;align-items:baseline;gap:var(--space-2)}
+.audit-advisory-finding h3 svg{width:var(--icon-size-default);height:var(--icon-size-default);flex:none;align-self:center;color:var(--color-text-muted)}
+.audit-advisory-finding .audit-concern-controls .ui-button{font-size:var(--font-size-secondary);padding-inline:var(--space-1)}
+.audit-advisory-citation{display:grid;justify-items:start;gap:var(--space-1);min-width:0}
+.audit-advisory-citation+.audit-advisory-citation{border-top:1px solid var(--color-border);padding-block-start:var(--space-2)}
+.audit-advisory-citation pre{width:100%;white-space:pre-wrap}
+.audit-citation-id,.audit-advisory-note{color:var(--color-text-muted);font-size:var(--font-size-body)}
+.audit-report .audit-advisory-note{margin-block-start:calc(-1 * var(--space-panel))}
 .audit-executive-counts{display:flex;flex-wrap:wrap;gap:var(--space-2) var(--space-8);margin:var(--space-1) 0 0}
 .audit-executive-counts>div{display:flex;align-items:baseline;gap:var(--space-2);flex-direction:row-reverse}
 .audit-executive-counts dt{color:var(--color-text-muted);font-size:var(--font-size-body)}

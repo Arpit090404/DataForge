@@ -66,6 +66,25 @@ enum EvidenceReference {
 struct Publication {
     advisory: Advisory,
     evidence: BTreeMap<String, EvidenceReference>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    technical: Option<Technical>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Provider { Codex }
+
+#[derive(Debug, Serialize, Deserialize)]
+struct Technical {
+    provider: Provider,
+    model: String,
+    duration_ms: u64,
+    token_usage: stream::Usage,
+}
+
+struct CompletedReview {
+    advisory: Advisory,
+    technical: Technical,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -275,13 +294,13 @@ pub(crate) fn run(project: &Path, id: &str, approved_digest: &str, harness_id: &
         let schema = scratch.0.join("response-schema.json");
         fs::write(&schema, SCHEMA).map_err(|_| storage_error())?;
         let mut command = codex::review_command(&diagnostic, selected_model, &scratch.0, &schema)?;
-        stream::review(&mut command, input, Duration::from_secs(120), cancelled, progress, diagnostics)
+        stream::review(&mut command, input, selected_model, Duration::from_secs(120), cancelled, progress, diagnostics)
     })
 }
 
 fn run_with(
     project: &Path, id: &str, approved_digest: &str, mut progress: impl FnMut(Progress),
-    transport: impl FnOnce(&ReviewInput, &mut dyn FnMut() -> Result<bool>, &mut dyn FnMut(Progress), &mut stream::Diagnostics) -> Result<Advisory>,
+    transport: impl FnOnce(&ReviewInput, &mut dyn FnMut() -> Result<bool>, &mut dyn FnMut(Progress), &mut stream::Diagnostics) -> Result<CompletedReview>,
 ) -> Result<Attempt> {
     let mut conn = db(project)?;
     let attempt_id = Uuid::new_v4().to_string();
@@ -307,13 +326,13 @@ fn run_with(
 }
 
 fn finish(conn: &mut Connection, project: &Path, id: &str, attempt_id: &str, input: &ReviewInput,
-    response: Result<Advisory>, diagnostics: &stream::Diagnostics) -> Result<()> {
+    response: Result<CompletedReview>, diagnostics: &stream::Diagnostics) -> Result<()> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|_| storage_error())?;
     let status = attempt_status(&tx, attempt_id)?;
     let (final_status, payload, failure_code) = match (status.as_str(), response) {
         ("cancel_requested", _) => ("cancelled", None, None),
         ("running", Err(failure)) => ("failed", None, Some(failure.code)),
-        ("running", Ok(advisory)) => {
+        ("running", Ok(CompletedReview { advisory, technical })) => {
             // Hold the same write lock used by project edits and cancellation through publication.
             match prepare_on(&tx, project, id) {
                 Ok(current) if current.pinned_hash == input.pinned_hash && current.report_hash == input.report_hash
@@ -322,7 +341,7 @@ fn finish(conn: &mut Connection, project: &Path, id: &str, attempt_id: &str, inp
                             Ok(()) => {
                                 let evidence = advisory.findings.iter().flat_map(|row| &row.evidence_ids)
                                     .map(|id| (id.clone(), input.evidence[id].clone())).collect();
-                                let publication = Publication { advisory, evidence };
+                                let publication = Publication { advisory, evidence, technical: Some(technical) };
                                 ("completed", Some(serde_json::to_string(&publication).map_err(|_| storage_error())?), None)
                             }
                             Err(failure) => ("failed", None, Some(failure.code)),

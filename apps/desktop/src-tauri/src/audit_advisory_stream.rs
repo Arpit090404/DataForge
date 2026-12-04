@@ -3,7 +3,7 @@ use std::{io::{BufRead, BufReader, Read, Write}, process::{Command, Stdio}, sync
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{invalid_response, process::Process, validate, Advisory, ReviewInput};
+use super::{invalid_response, process::Process, validate, Advisory, CompletedReview, Provider, ReviewInput, Technical};
 use crate::{error, Result};
 
 const STREAM_BYTES: usize = 256 * 1024;
@@ -23,7 +23,7 @@ enum Event {
     #[serde(rename = "turn.started")]
     TurnStarted,
     #[serde(rename = "turn.completed")]
-    TurnCompleted { #[serde(rename = "usage")] _usage: Usage },
+    TurnCompleted { usage: Usage },
     #[serde(rename = "turn.failed")]
     TurnFailed { error: StreamError },
     #[serde(rename = "error")]
@@ -36,18 +36,30 @@ enum Event {
     ItemCompleted { item: Item },
 }
 
-#[derive(Deserialize)]
-struct Usage {
-    #[serde(rename = "input_tokens")]
-    _input_tokens: u64,
-    #[serde(rename = "cached_input_tokens")]
-    _cached_input_tokens: u64,
-    #[serde(default, rename = "cache_write_input_tokens")]
-    _cache_write_input_tokens: u64,
-    #[serde(rename = "output_tokens")]
-    _output_tokens: u64,
-    #[serde(rename = "reasoning_output_tokens")]
-    _reasoning_output_tokens: u64,
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct Usage {
+    input_tokens: u64,
+    cached_input_tokens: u64,
+    #[serde(default, deserialize_with = "present_token_count", skip_serializing_if = "Option::is_none")]
+    cache_write_input_tokens: Option<u64>,
+    output_tokens: u64,
+    reasoning_output_tokens: u64,
+}
+
+fn present_token_count<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Option<u64>, D::Error> {
+    u64::deserialize(deserializer).map(Some)
+}
+
+#[cfg(test)]
+#[test]
+fn terminal_usage_preserves_absent_optional_cache_count_and_rejects_null() {
+    let mut wire = serde_json::json!({
+        "input_tokens": 20, "cached_input_tokens": 0, "output_tokens": 10, "reasoning_output_tokens": 2
+    });
+    let usage: Usage = serde_json::from_value(wire.clone()).unwrap();
+    assert_eq!(serde_json::to_value(usage).unwrap(), wire);
+    wire["cache_write_input_tokens"] = Value::Null;
+    assert!(serde_json::from_value::<Usage>(wire).is_err());
 }
 
 #[derive(Deserialize)]
@@ -130,16 +142,17 @@ fn summarize_stderr(mut stderr: impl Read) -> (usize, bool, bool) {
 }
 
 pub(super) fn review(
-    command: &mut Command, input: &ReviewInput, timeout: Duration,
+    command: &mut Command, input: &ReviewInput, model: &str, timeout: Duration,
     cancelled: &mut dyn FnMut() -> Result<bool>, progress: &mut dyn FnMut(Progress),
     diagnostics: &mut Diagnostics,
-) -> Result<Advisory> {
+) -> Result<CompletedReview> {
     let check = |cancelled: &mut dyn FnMut() -> Result<bool>, deadline: Instant| {
         if cancelled()? { return Err(error("audit_advisory_cancelled", "Advisory review was cancelled.")); }
         if Instant::now() >= deadline { return Err(error("audit_advisory_timeout", "Codex did not finish before the advisory deadline.")); }
         Ok(())
     };
-    let deadline = Instant::now() + timeout;
+    let started = Instant::now();
+    let deadline = started + timeout;
     check(cancelled, deadline)?;
     let mut process = Process::spawn(command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()))
         .map_err(|_| error("audit_advisory_spawn", "Could not start Codex with process-tree containment."))?;
@@ -169,6 +182,7 @@ pub(super) fn review(
     let result = (|| {
         let mut phase = Phase::AwaitingThread;
         let mut final_text = None;
+        let mut token_usage = None;
         loop {
             check(cancelled, deadline)?;
             let line = match receiver.recv_timeout(POLL) {
@@ -219,7 +233,8 @@ pub(super) fn review(
                         return Err(invalid_response());
                     }
                 }
-                (Phase::InTurn, Event::TurnCompleted { .. }) if final_text.is_some() => {
+                (Phase::InTurn, Event::TurnCompleted { usage }) if final_text.is_some() => {
+                    token_usage = Some(usage);
                     phase = Phase::Finished;
                     progress(Progress::Finishing);
                 }
@@ -248,7 +263,7 @@ pub(super) fn review(
         let advisory = serde_json::from_str::<Advisory>(&final_text.ok_or_else(invalid_response)?)
             .map_err(|_| invalid_response())?;
         validate(&advisory, &input.evidence)?;
-        Ok(advisory)
+        Ok((advisory, token_usage.ok_or_else(invalid_response)?))
     })();
     process.terminate();
     drop(receiver);
@@ -256,8 +271,14 @@ pub(super) fn review(
     let read = reader.join().is_ok();
     (diagnostics.stderr_bytes, diagnostics.stderr_truncated, diagnostics.stderr_read_failed) =
         stderr_reader.join().unwrap_or((0, false, true));
-    let advisory = result?;
+    let (advisory, token_usage) = result?;
     if !wrote || !read { return Err(invalid_response()); }
     check(cancelled, deadline)?;
-    Ok(advisory)
+    let technical = Technical {
+        provider: Provider::Codex,
+        model: model.to_owned(),
+        duration_ms: started.elapsed().as_millis() as u64,
+        token_usage,
+    };
+    Ok(CompletedReview { advisory, technical })
 }

@@ -1,5 +1,15 @@
 # DataForge progress
 
+## Saved AI advisory findings in Analytical Audit
+
+**Local release.** `npm.cmd run tauri:build` passed the frontend checks and optimized Rust compilation and rebuilt `apps/desktop/src-tauri/target/release/dataforge.exe`. The current Tauri configuration produces a standalone executable. Production inference remains disabled.
+
+The executive report and Audit sidebar read the saved advisory attempt for the selected audit. The report retains its existing title, history and executive summary. When advisory findings are available, it separates the deterministic summary from flat rows of AI explanations and recommendations. Evidence disclosures resolve to pinned cells, checks, and records. Cell actions navigate to a current cell, including a cited supporting cell in another Notebook. The sidebar shows one concise review status and finding count, while completed outdated findings remain inspectable. The report has no inference action.
+
+New advisory publications store the provider, selected model, measured transport duration, and terminal token counters in the same transaction as validated findings and citations. The collapsed Technical report reads those recorded values and explains when older publications lack them. Subscription safeguards and the hard-disabled live gate remain in effect.
+
+**Verification.** `npm.cmd run build` passed the frontend checks, including the focused audit fixtures, TypeScript, and Vite. The focused Rust adapter suite passed 23 offline tests. The test-only browser fixture rendered the report at desktop and 695 px widths and the 320 px sidebar. Checks covered pending, running, failed, cancelled, completed, and outdated states, expanded evidence and technical details, the legacy metadata fallback, and the cell action through the fixture callback. The browser fixture mocked desktop IPC. No native window or live inference was used.
+
 ## Repeat Codex feasibility (2026-12-04)
 
 **Verdict: go for end-to-end feasibility on this fixture and Codex 0.172.0. Production inference stays disabled.** The user authorized exactly one new cloud request and reconfirmed that automatic credit reload was off. The test copied the original synthetic fixture without changing its failed attempt, verified the same evidence IDs and 6,994 bytes of Markdown with SHA-256 `f97dd98004a2edfd099639573cbe7bd14321c75159a15c04eb5e45b11644e79e`, and used the corrected production adapter from a temporary test-only entry point. There was one launch, with no retry or real project data.
