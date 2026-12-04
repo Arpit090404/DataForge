@@ -94,6 +94,7 @@ pub(crate) struct Attempt {
     failure_code: Option<String>,
     outdated: bool,
     publication: Option<Publication>,
+    diagnostics: Option<stream::Diagnostics>,
 }
 
 pub(crate) fn create_tables(conn: &Connection) -> Result<()> {
@@ -103,6 +104,10 @@ pub(crate) fn create_tables(conn: &Connection) -> Result<()> {
         markdown_digest TEXT NOT NULL, package_hash TEXT NOT NULL, report_hash TEXT NOT NULL,
         updated_at TEXT NOT NULL, failure_code TEXT, payload TEXT,
         CHECK((status='completed')=(payload IS NOT NULL))
+    );
+    CREATE TABLE IF NOT EXISTS audit_advisory_diagnostics (
+        attempt_id TEXT PRIMARY KEY REFERENCES audit_advisory_attempts(id),
+        summary TEXT NOT NULL
     );").map_err(|_| storage_error())
 }
 
@@ -261,7 +266,7 @@ pub(crate) fn run(project: &Path, id: &str, approved_digest: &str, harness_id: &
     if diagnostic.harness_id().as_deref() != Some(harness_id) {
         return Err(error("audit_advisory_disclosure_mismatch", "Approve the installed Codex harness and ChatGPT route before review."));
     }
-    run_with(project, id, approved_digest, progress, |input, cancelled, progress| {
+    run_with(project, id, approved_digest, progress, |input, cancelled, progress, diagnostics| {
         let scratch = Scratch::new()?;
         if fs::canonicalize(&scratch.0).map_err(|_| storage_error())?
             .starts_with(fs::canonicalize(project).map_err(|_| storage_error())?) {
@@ -270,13 +275,13 @@ pub(crate) fn run(project: &Path, id: &str, approved_digest: &str, harness_id: &
         let schema = scratch.0.join("response-schema.json");
         fs::write(&schema, SCHEMA).map_err(|_| storage_error())?;
         let mut command = codex::review_command(&diagnostic, selected_model, &scratch.0, &schema)?;
-        stream::review(&mut command, input, Duration::from_secs(120), cancelled, progress)
+        stream::review(&mut command, input, Duration::from_secs(120), cancelled, progress, diagnostics)
     })
 }
 
 fn run_with(
     project: &Path, id: &str, approved_digest: &str, mut progress: impl FnMut(Progress),
-    transport: impl FnOnce(&ReviewInput, &mut dyn FnMut() -> Result<bool>, &mut dyn FnMut(Progress)) -> Result<Advisory>,
+    transport: impl FnOnce(&ReviewInput, &mut dyn FnMut() -> Result<bool>, &mut dyn FnMut(Progress), &mut stream::Diagnostics) -> Result<Advisory>,
 ) -> Result<Attempt> {
     let mut conn = db(project)?;
     let attempt_id = Uuid::new_v4().to_string();
@@ -292,15 +297,17 @@ fn run_with(
     if inserted == 0 { return Err(error("audit_advisory_claimed", "This audit has already been submitted for advisory review.")); }
     tx.commit().map_err(|_| storage_error())?;
 
-    let response = transport(&input, &mut || Ok(attempt_status(&conn, &attempt_id)? != "running"), &mut progress);
-    if let Err(failure) = finish(&mut conn, project, id, &attempt_id, &input, response) {
+    let mut diagnostics = stream::Diagnostics::default();
+    let response = transport(&input, &mut || Ok(attempt_status(&conn, &attempt_id)? != "running"), &mut progress, &mut diagnostics);
+    if let Err(failure) = finish(&mut conn, project, id, &attempt_id, &input, response, &diagnostics) {
         // The failed transaction has rolled back. Give cancellation priority over a storage failure.
-        finish(&mut conn, project, id, &attempt_id, &input, Err(failure))?;
+        finish(&mut conn, project, id, &attempt_id, &input, Err(failure), &diagnostics)?;
     }
     get(project, id)?.ok_or_else(storage_error)
 }
 
-fn finish(conn: &mut Connection, project: &Path, id: &str, attempt_id: &str, input: &ReviewInput, response: Result<Advisory>) -> Result<()> {
+fn finish(conn: &mut Connection, project: &Path, id: &str, attempt_id: &str, input: &ReviewInput,
+    response: Result<Advisory>, diagnostics: &stream::Diagnostics) -> Result<()> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|_| storage_error())?;
     let status = attempt_status(&tx, attempt_id)?;
     let (final_status, payload, failure_code) = match (status.as_str(), response) {
@@ -331,6 +338,11 @@ fn finish(conn: &mut Connection, project: &Path, id: &str, attempt_id: &str, inp
     tx.execute("UPDATE audit_advisory_attempts SET status=?2,payload=?3,failure_code=?4,updated_at=?5
         WHERE id=?1 AND status IN ('running','cancel_requested')",
         params![attempt_id, final_status, payload, failure_code, now()]).map_err(|_| storage_error())?;
+    if final_status == "failed" && diagnostics.has_details() {
+        let summary = serde_json::to_string(diagnostics).map_err(|_| storage_error())?;
+        tx.execute("INSERT INTO audit_advisory_diagnostics (attempt_id, summary) VALUES (?1, ?2)",
+            params![attempt_id, summary]).map_err(|_| storage_error())?;
+    }
     tx.commit().map_err(|_| storage_error())
 }
 
@@ -343,13 +355,15 @@ pub(crate) fn get(project: &Path, id: &str) -> Result<Option<Attempt>> {
     let mut conn = db(project)?;
     let tx = conn.transaction().map_err(|_| storage_error())?;
     let audit = super::load(&tx, project, id)?;
-    let row = tx.query_row("SELECT id,status,updated_at,failure_code,payload FROM audit_advisory_attempts WHERE audit_id=?1",
+    let row = tx.query_row("SELECT a.id,a.status,a.updated_at,a.failure_code,a.payload,d.summary
+        FROM audit_advisory_attempts a LEFT JOIN audit_advisory_diagnostics d ON d.attempt_id=a.id WHERE a.audit_id=?1",
         [id], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?,
-            row.get::<_, Option<String>>(3)?, row.get::<_, Option<String>>(4)?)))
+            row.get::<_, Option<String>>(3)?, row.get::<_, Option<String>>(4)?, row.get::<_, Option<String>>(5)?)))
         .optional().map_err(|_| storage_error())?;
-    row.map(|(id, status, updated_at, failure_code, payload)| {
+    row.map(|(id, status, updated_at, failure_code, payload, summary)| {
         let publication = payload.map(|payload| serde_json::from_str(&payload).map_err(|_| storage_error())).transpose()?;
-        Ok(Attempt { id, outdated: audit.freshness == "outdated" || status == "outdated", status, updated_at, failure_code, publication })
+        let diagnostics = summary.map(|summary| serde_json::from_str(&summary).map_err(|_| storage_error())).transpose()?;
+        Ok(Attempt { id, outdated: audit.freshness == "outdated" || status == "outdated", status, updated_at, failure_code, publication, diagnostics })
     }).transpose()
 }
 

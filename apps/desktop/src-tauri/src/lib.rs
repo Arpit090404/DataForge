@@ -15,7 +15,7 @@ mod investigation;
 mod evidence;
 mod audit;
 
-const SCHEMA_VERSION: i64 = 14;
+const SCHEMA_VERSION: i64 = 15;
 const MAX_SCAN_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_SCAN_ROWS: usize = 20_000;
 const MAX_COLUMNS: usize = 128;
@@ -103,7 +103,7 @@ fn db(project: &Path) -> Result<Connection> {
         audit::context::create_tables(&conn)?;
         audit::validation::create_tables(&conn)?;
         audit::advisory::create_tables(&conn)?;
-        conn.execute_batch("PRAGMA user_version = 14; COMMIT").map_err(|_| storage_error())?;
+        conn.execute_batch("PRAGMA user_version = 15; COMMIT").map_err(|_| storage_error())?;
     } else if version != SCHEMA_VERSION {
         return Err(error("unsupported_project", "This project uses an unsupported metadata version."));
     }
@@ -156,7 +156,7 @@ fn create_project_inner(name: &str, location: &str) -> Result<ProjectState> {
     audit::context::create_tables(&conn)?;
     audit::validation::create_tables(&conn)?;
     audit::advisory::create_tables(&conn)?;
-    conn.execute_batch("PRAGMA user_version = 14; COMMIT;").map_err(|_| storage_error())?;
+    conn.execute_batch("PRAGMA user_version = 15; COMMIT;").map_err(|_| storage_error())?;
     conn.execute("INSERT INTO project (id,name,created_at) VALUES (?1,?2,?3)",
         params![uuid::Uuid::new_v4().to_string(), name, now()]).map_err(|_| storage_error())?;
     Ok(ProjectState { project: project_record(&conn, &path)?, datasets: Vec::new() })

@@ -30,8 +30,8 @@ impl Fixture {
         command.current_dir(&cwd.0).arg(probe).arg("--synthetic-child").arg(mode)
             .arg(&approved.digest).arg(evidence_id("CELL", &self.target));
         let timeout = Duration::from_secs(if mode == "timeout" { 2 } else { 10 });
-        run_with(&self.project, &self.audit, &approved.digest, progress, |input, cancelled, progress| {
-            stream::review(&mut command, input, timeout, cancelled, progress)
+        run_with(&self.project, &self.audit, &approved.digest, progress, |input, cancelled, progress, diagnostics| {
+            stream::review(&mut command, input, timeout, cancelled, progress, diagnostics)
         }).unwrap()
     }
 }
@@ -48,7 +48,7 @@ fn streams_pinned_markdown_and_atomically_publishes_a_valid_advisory() {
     assert_eq!(preview.markdown.len(), preview.conservative_token_budget);
     assert!(markdown_limit(&"x".repeat(MARKDOWN_BYTES + 1)).is_err());
     let mut events = vec![];
-    let completed = f.review("success", |event| {
+    let completed = f.review("pinned-warnings", |event| {
         events.push(event);
         let current = get(&f.project, &f.audit).unwrap().unwrap();
         assert_eq!(current.status, "running");
@@ -62,7 +62,7 @@ fn streams_pinned_markdown_and_atomically_publishes_a_valid_advisory() {
     assert!(matches!(&publication.evidence[&cell_ref], EvidenceReference::Cell { cell_id } if cell_id == &f.target));
     assert_eq!(get(&f.project, &f.audit).unwrap().unwrap().id, completed.id);
     assert!(validation::get(&f.project, &f.audit).unwrap().is_some());
-    assert_eq!(run_with(&f.project, &f.audit, &preview.digest, |_| {}, |_, _, _| unreachable!()).unwrap_err().code,
+    assert_eq!(run_with(&f.project, &f.audit, &preview.digest, |_| {}, |_, _, _, _| unreachable!()).unwrap_err().code,
         "audit_advisory_claimed");
     crate::notebook::update_block_inner(&f.project, &f.target, "SELECT 2", None).unwrap();
     let historical = get(&f.project, &f.audit).unwrap().unwrap();
@@ -77,6 +77,10 @@ fn failed_subprocesses_never_publish() {
         ("late-event", "audit_advisory_invalid_response"), ("oversize", "audit_advisory_invalid_response"),
         ("tool", "audit_advisory_invalid_response"), ("nonzero", "audit_advisory_provider_failed"),
         ("timeout", "audit_advisory_timeout"),
+        ("reroute", "audit_advisory_model_rerouted"), ("dropped-events", "audit_advisory_invalid_response"),
+        ("malformed-warning", "audit_advisory_invalid_response"), ("turn-failed", "audit_advisory_provider_failed"),
+        ("fatal-error", "audit_advisory_provider_failed"), ("premature-completion", "audit_advisory_invalid_response"),
+        ("invalid-usage", "audit_advisory_invalid_response"), ("duplicate-completion", "audit_advisory_invalid_response"),
     ] {
         let f = Fixture::new();
         let failed = f.review(mode, |_| {});
@@ -84,6 +88,27 @@ fn failed_subprocesses_never_publish() {
         assert_eq!(failed.failure_code.as_deref(), Some(failure_code), "{mode}");
         assert!(failed.publication.is_none(), "{mode}");
     }
+}
+
+#[test]
+fn migrates_v14_and_records_only_bounded_redacted_failure_diagnostics() {
+    let f = Fixture::new();
+    let conn = db(&f.project).unwrap();
+    conn.execute_batch("DROP TABLE audit_advisory_diagnostics; PRAGMA user_version=14;").unwrap();
+    let failed = f.review("redacted-diagnostics", |_| {});
+    assert_eq!(failed.status, "failed");
+    assert!(failed.publication.is_none());
+    let summary: String = conn.query_row("SELECT summary FROM audit_advisory_diagnostics WHERE attempt_id=?1",
+        [&failed.id], |row| row.get(0)).unwrap();
+    assert!(!summary.contains("fixture-private-marker"));
+    assert!(summary.len() < 512);
+    let persisted: Value = serde_json::from_str(&summary).unwrap();
+    assert_eq!(persisted["stderr_bytes"], 16 * 1024);
+    assert_eq!(persisted["stderr_truncated"], true);
+    assert_eq!(persisted["rejected"]["phase"], "in_turn");
+    assert_eq!(persisted["rejected"]["event"], "item.completed");
+    assert_eq!(persisted["rejected"]["item"], "unknown");
+    assert_eq!(serde_json::to_value(failed.diagnostics.unwrap()).unwrap(), persisted);
 }
 
 #[test]
@@ -114,7 +139,7 @@ fn live_gate_and_unapproved_markdown_never_claim_an_attempt() {
     let approved = prepare(&f.project, &f.audit).unwrap();
     assert_eq!(run(&f.project, &f.audit, &approved.digest, "harness", "model", true, |_| {}).unwrap_err().code,
         "audit_advisory_spending_disabled");
-    assert_eq!(run_with(&f.project, &f.audit, "wrong digest", |_| {}, |_, _, _| unreachable!()).unwrap_err().code,
+    assert_eq!(run_with(&f.project, &f.audit, "wrong digest", |_| {}, |_, _, _, _| unreachable!()).unwrap_err().code,
         "audit_advisory_disclosure_mismatch");
     assert!(get(&f.project, &f.audit).unwrap().is_none());
 }
@@ -142,13 +167,13 @@ fn migrates_v13_and_refuses_a_mismatched_deterministic_report() {
     let f = Fixture::new();
     let approved = prepare(&f.project, &f.audit).unwrap();
     let conn = db(&f.project).unwrap();
-    conn.execute_batch("DROP TABLE audit_advisory_attempts; PRAGMA user_version=13;").unwrap();
+    conn.execute_batch("DROP TABLE audit_advisory_diagnostics; DROP TABLE audit_advisory_attempts; PRAGMA user_version=13;").unwrap();
     drop(conn);
     assert!(get(&f.project, &f.audit).unwrap().is_none());
     assert_eq!(prepare(&f.project, &f.audit).unwrap().digest, approved.digest);
     db(&f.project).unwrap().execute("UPDATE audit_validation_reports SET payload=json_set(payload,'$.package_hash','invalid')
         WHERE audit_id=?1", [&f.audit]).unwrap();
-    assert_eq!(run_with(&f.project, &f.audit, &approved.digest, |_| {}, |_, _, _| unreachable!()).unwrap_err().code,
+    assert_eq!(run_with(&f.project, &f.audit, &approved.digest, |_| {}, |_, _, _, _| unreachable!()).unwrap_err().code,
         "audit_advisory_scope_mismatch");
     assert!(get(&f.project, &f.audit).unwrap().is_none());
 }
