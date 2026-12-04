@@ -1,5 +1,15 @@
 # DataForge progress
 
+## Trusted Codex advisory adapter (2026-12-04)
+
+The Rust desktop host now discovers the native Codex CLI, checks ChatGPT authentication and effective routing through read-only diagnostics, and prepares a deterministic Markdown disclosure from the confirmed package and matching validation report. The preview caps input at 48 KiB and uses stable references to pinned cells, evidence records, and check outcomes. It omits raw output rows, execution arguments, and error text. The intended launch uses scratch, an allowlisted environment, a native ChatGPT route, read-only ephemeral `codex exec`, no approval escalation, and disabled tooling. Unexpected effective settings and global Codex instructions block launch.
+
+The advisory lifecycle is separate from deterministic validation. Rust limits streamed JSONL and emits coarse progress, validates schema and exact citations, and publishes the advisory with its citation map in one SQLite transaction. Cancellation, timeout, invalid output, interruption, and outdated scope prevent publication. Windows Job Objects shut down child processes and descendants. The native transport fails closed on other platforms. No provider settings UI or additional providers were added. See [ADR 0012](spec/DECISIONS/0012-investigation-lifecycle.md).
+
+**Verification.** `cargo test --locked --offline --manifest-path apps/desktop/src-tauri/Cargo.toml --lib` passed all 86 tests on Windows. Synthetic subprocesses exercised exact stdin bytes and schema, read-only diagnostic RPCs, split JSONL, timeout, malformed responses and evidence, cancellation before and after the terminal event, freshness races, interrupted recovery, publication rollback, and grandchild exit with the immediate child both running and already exited. `node spikes/codex-audit-feasibility/probe.mjs` also passed. Installed Codex 0.172.0 was checked through read-only App Server metadata calls. Live schema output, provider-side cancellation, and paid-credit behavior remain unverified.
+
+**Live status.** The spending gate remains hard-disabled. A signed-in ChatGPT account and the native route do not verify purchased-credit protection. No live inference ran and no audit data was disclosed. The harness is trusted under the analyst's local permissions, and scratch plus read-only flags do not provide full filesystem confinement.
+
 ## Trusted Bring Your Own Harness audit decision (2026-12-04)
 
 ADR 0003 and ADR 0012 now select the analyst's trusted Codex installation for a standalone `codex exec` advisory audit. The host will approve and serialize bounded Markdown, invoke Codex in scratch with the most restrictive supported permissions, and validate the schema and evidence before publishing. The disclosure explains cloud inference and the harness's potential same-user reads. DataForge exposes no execution tools or Notebook modification interface. App Server remains a future conversation candidate and the adapter stays small enough for a future local provider. Strict OS isolation, custom OAuth, and ACP are deferred.

@@ -2,6 +2,8 @@
 pub(super) mod context;
 #[path = "audit_validation.rs"]
 pub(super) mod validation;
+#[path = "audit_advisory.rs"]
+pub(super) mod advisory;
 
 use std::{collections::HashSet, path::Path};
 
@@ -307,7 +309,7 @@ fn load(conn: &Connection, project: &Path, id: &str) -> Result<AuditRun> {
             }
         }
         for evidence_id in &run.evidence_ids {
-            match crate::evidence::get(project,evidence_id) {
+            match crate::evidence::read(conn,evidence_id,&datasets,project) {
                 Ok(evidence)=>{
                     if evidence.source_status!="current" && evidence.source_status!="unattributed" {
                         run.freshness_reasons.push(format!("evidence_source_{}:{evidence_id}",evidence.source_status));

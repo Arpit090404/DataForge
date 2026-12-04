@@ -1,0 +1,160 @@
+use std::process::Command;
+
+use super::*;
+use crate::audit;
+
+struct Fixture {
+    _root: Scratch,
+    project: PathBuf,
+    audit: String,
+    target: String,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let (root, project, investigation, target, context) = audit::tests::fixture();
+        let mut draft = audit::tests::input(&investigation, &target, &context);
+        draft.objective = "Inspect NULL handling\n## Untrusted heading".into();
+        let audit = audit::create(&project, draft).unwrap().id;
+        audit::confirm_with_exclusions(&project, &audit, vec![]).unwrap();
+        assert!(matches!(validation::run(&project, &audit, Default::default()).unwrap(), validation::RunStatus::Completed));
+        Self { _root: Scratch(root), project, audit, target }
+    }
+
+    fn review(&self, mode: &str, progress: impl FnMut(Progress)) -> Attempt {
+        let approved = prepare(&self.project, &self.audit).unwrap();
+        let cwd = Scratch::new().unwrap();
+        fs::write(cwd.0.join("response-schema.json"), SCHEMA).unwrap();
+        let probe = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../spikes/codex-audit-feasibility/probe.mjs");
+        let mut command = Command::new("node.exe");
+        command.current_dir(&cwd.0).arg(probe).arg("--synthetic-child").arg(mode)
+            .arg(&approved.digest).arg(evidence_id("CELL", &self.target));
+        let timeout = Duration::from_secs(if mode == "timeout" { 2 } else { 10 });
+        run_with(&self.project, &self.audit, &approved.digest, progress, |input, cancelled, progress| {
+            stream::review(&mut command, input, timeout, cancelled, progress)
+        }).unwrap()
+    }
+}
+
+#[test]
+fn streams_pinned_markdown_and_atomically_publishes_a_valid_advisory() {
+    let f = Fixture::new();
+    let preview = prepare(&f.project, &f.audit).unwrap();
+    assert_eq!(preview.digest, prepare(&f.project, &f.audit).unwrap().digest);
+    assert!(preview.markdown.contains("\n> ## Untrusted heading\n"));
+    assert!(preview.markdown.contains("\n> SELECT 1\n"));
+    assert!(preview.markdown.contains("## Deterministic findings"));
+    assert!(!preview.markdown.contains(f.project.to_string_lossy().as_ref()));
+    assert_eq!(preview.markdown.len(), preview.conservative_token_budget);
+    assert!(markdown_limit(&"x".repeat(MARKDOWN_BYTES + 1)).is_err());
+    let mut events = vec![];
+    let completed = f.review("success", |event| {
+        events.push(event);
+        let current = get(&f.project, &f.audit).unwrap().unwrap();
+        assert_eq!(current.status, "running");
+        assert!(current.publication.is_none());
+    });
+    assert_eq!(events, vec![Progress::Connected, Progress::Reviewing, Progress::ResponseReceived, Progress::Finishing]);
+    assert_eq!(completed.status, "completed");
+    let publication = completed.publication.unwrap();
+    let cell_ref = evidence_id("CELL", &f.target);
+    assert_eq!(publication.advisory.findings[0].evidence_ids, [cell_ref.clone()]);
+    assert!(matches!(&publication.evidence[&cell_ref], EvidenceReference::Cell { cell_id } if cell_id == &f.target));
+    assert_eq!(get(&f.project, &f.audit).unwrap().unwrap().id, completed.id);
+    assert!(validation::get(&f.project, &f.audit).unwrap().is_some());
+    assert_eq!(run_with(&f.project, &f.audit, &preview.digest, |_| {}, |_, _, _| unreachable!()).unwrap_err().code,
+        "audit_advisory_claimed");
+    crate::notebook::update_block_inner(&f.project, &f.target, "SELECT 2", None).unwrap();
+    let historical = get(&f.project, &f.audit).unwrap().unwrap();
+    assert!(historical.outdated && historical.publication.is_some());
+}
+
+#[test]
+fn failed_subprocesses_never_publish() {
+    for (mode, failure_code) in [
+        ("unknown-citation", "audit_advisory_invalid_response"), ("edit-action", "audit_advisory_invalid_response"),
+        ("missing-field", "audit_advisory_invalid_response"), ("no-completion", "audit_advisory_invalid_response"),
+        ("late-event", "audit_advisory_invalid_response"), ("oversize", "audit_advisory_invalid_response"),
+        ("tool", "audit_advisory_invalid_response"), ("nonzero", "audit_advisory_provider_failed"),
+        ("timeout", "audit_advisory_timeout"),
+    ] {
+        let f = Fixture::new();
+        let failed = f.review(mode, |_| {});
+        assert_eq!(failed.status, "failed", "{mode}");
+        assert_eq!(failed.failure_code.as_deref(), Some(failure_code), "{mode}");
+        assert!(failed.publication.is_none(), "{mode}");
+    }
+}
+
+#[test]
+fn cancellation_or_outdated_scope_wins_before_publication() {
+    for cancel_at in [Progress::Reviewing, Progress::Finishing] {
+        let f = Fixture::new();
+        let cancelled = f.review("cancel", |event| {
+            if event == cancel_at {
+                assert_eq!(cancel(&f.project, &f.audit).unwrap().unwrap().status, "cancel_requested");
+            }
+        });
+        assert_eq!(cancelled.status, "cancelled");
+        assert!(cancelled.publication.is_none());
+    }
+    let f = Fixture::new();
+    let outdated = f.review("success", |event| {
+        if event == Progress::Finishing {
+            crate::notebook::update_block_inner(&f.project, &f.target, "SELECT 2", None).unwrap();
+        }
+    });
+    assert_eq!(outdated.status, "outdated");
+    assert!(outdated.publication.is_none());
+}
+
+#[test]
+fn live_gate_and_unapproved_markdown_never_claim_an_attempt() {
+    let f = Fixture::new();
+    let approved = prepare(&f.project, &f.audit).unwrap();
+    assert_eq!(run(&f.project, &f.audit, &approved.digest, "harness", |_| {}).unwrap_err().code,
+        "audit_advisory_spending_disabled");
+    assert_eq!(run_with(&f.project, &f.audit, "wrong digest", |_| {}, |_, _, _| unreachable!()).unwrap_err().code,
+        "audit_advisory_disclosure_mismatch");
+    assert!(get(&f.project, &f.audit).unwrap().is_none());
+}
+
+#[test]
+fn recovering_an_interrupted_attempt_rejects_a_late_subprocess_response() {
+    let f = Fixture::new();
+    let recovered = f.review("success", |event| {
+        if event == Progress::Finishing { recover(&db(&f.project).unwrap()).unwrap(); }
+    });
+    assert_eq!(recovered.status, "interrupted");
+    assert!(recovered.publication.is_none());
+}
+
+#[test]
+fn migrates_v13_and_refuses_a_mismatched_deterministic_report() {
+    let f = Fixture::new();
+    let approved = prepare(&f.project, &f.audit).unwrap();
+    let conn = db(&f.project).unwrap();
+    conn.execute_batch("DROP TABLE audit_advisory_attempts; PRAGMA user_version=13;").unwrap();
+    drop(conn);
+    assert!(get(&f.project, &f.audit).unwrap().is_none());
+    assert_eq!(prepare(&f.project, &f.audit).unwrap().digest, approved.digest);
+    db(&f.project).unwrap().execute("UPDATE audit_validation_reports SET payload=json_set(payload,'$.package_hash','invalid')
+        WHERE audit_id=?1", [&f.audit]).unwrap();
+    assert_eq!(run_with(&f.project, &f.audit, &approved.digest, |_| {}, |_, _, _| unreachable!()).unwrap_err().code,
+        "audit_advisory_scope_mismatch");
+    assert!(get(&f.project, &f.audit).unwrap().is_none());
+}
+
+#[test]
+fn storage_failure_rolls_back_advisory_publication() {
+    let f = Fixture::new();
+    let completed = f.review("success", |event| {
+        if event == Progress::Finishing {
+            db(&f.project).unwrap().execute_batch("CREATE TRIGGER reject_publication BEFORE UPDATE ON audit_advisory_attempts
+                WHEN NEW.payload IS NOT NULL BEGIN SELECT RAISE(ABORT,'synthetic failure'); END;").unwrap();
+        }
+    });
+    assert_eq!(completed.status, "failed");
+    assert!(completed.publication.is_none());
+    assert!(validation::get(&f.project, &f.audit).unwrap().is_some());
+}

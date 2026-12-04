@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
+import { readFileSync } from 'node:fs';
 import { mkdtemp, readFile, rmdir, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -11,22 +12,8 @@ import { fileURLToPath } from 'node:url';
 const script = fileURLToPath(import.meta.url);
 const inputBudget = 4096;
 const outputBudget = 16384;
-const fields = {
-  statement: { type: 'string' },
-  explanation: { type: 'string' },
-  evidence_ids: { type: 'array', items: { type: 'string' } },
-  limitations: { type: 'array', items: { type: 'string' } },
-  suggested_correction: { type: ['string', 'null'] },
-};
-const schema = {
-  type: 'object', additionalProperties: false, required: ['version', 'findings'],
-  properties: {
-    version: { type: 'integer', enum: [1] },
-    findings: { type: 'array', items: {
-      type: 'object', additionalProperties: false, required: Object.keys(fields), properties: fields,
-    } },
-  },
-};
+const schema = JSON.parse(readFileSync(new URL('../../apps/desktop/src-tauri/src/audit_advisory_schema.json', import.meta.url)));
+const findingFields = schema.properties.findings.items.required;
 
 function digest(value) {
   return createHash('sha256').update(value).digest('hex');
@@ -60,7 +47,7 @@ function validate(text, disclosedIds) {
   assert.ok(Array.isArray(result.findings) && result.findings.length <= 8);
   const boundedText = value => typeof value === 'string' && value.length <= 1024;
   for (const finding of result.findings) {
-    assert.deepEqual(Object.keys(finding).sort(), Object.keys(fields).sort());
+    assert.deepEqual(Object.keys(finding).sort(), [...findingFields].sort());
     assert.ok(boundedText(finding.statement) && boundedText(finding.explanation));
     assert.ok(finding.suggested_correction === null || boundedText(finding.suggested_correction));
     assert.ok(Array.isArray(finding.limitations) && finding.limitations.every(boundedText));
@@ -70,7 +57,7 @@ function validate(text, disclosedIds) {
   return result;
 }
 
-async function syntheticChild(mode, expectedDigest) {
+async function syntheticChild(mode, expectedDigest, evidenceId = 'EV-CELL-4') {
   const chunks = [];
   for await (const chunk of process.stdin) chunks.push(chunk);
   assert.equal(digest(Buffer.concat(chunks)), expectedDigest);
@@ -78,23 +65,25 @@ async function syntheticChild(mode, expectedDigest) {
   const emit = event => process.stdout.write(JSON.stringify(event) + '\n');
   emit({ type: 'thread.started', thread_id: 'synthetic' });
   emit({ type: 'turn.started' });
+  if (mode === 'timeout') await delay(15000);
   if (mode === 'tool') {
     emit({ type: 'item.started', item: { type: 'command_execution' } });
     return;
   }
   if (mode === 'nonzero') process.exitCode = 2;
   if (mode === 'oversize') {
-    emit({ type: 'item.completed', item: { type: 'agent_message', text: 'x'.repeat(outputBudget) } });
+    emit({ type: 'item.completed', item: { type: 'agent_message', text: 'x'.repeat(70 * 1024) } });
     return;
   }
   const finding = {
     statement: 'The retained sample has missing values.',
     explanation: 'The deterministic check counted one null.',
-    evidence_ids: [mode === 'unknown-citation' ? 'EV-WITHHELD' : 'EV-CELL-4'],
+    evidence_ids: [mode === 'unknown-citation' ? 'EV-WITHHELD' : evidenceId],
     limitations: ['The audit only inspected retained rows.'],
     suggested_correction: 'Review null handling before aggregating.',
   };
   if (mode === 'edit-action') finding.action = 'modify_notebook';
+  if (mode === 'missing-field') delete finding.suggested_correction;
   const final = JSON.stringify({
     type: 'item.completed',
     item: { type: 'agent_message', text: JSON.stringify({ version: 1, findings: [finding] }) },
@@ -103,6 +92,7 @@ async function syntheticChild(mode, expectedDigest) {
   await delay(15);
   process.stdout.write(final.slice(20) + '\n');
   if (mode !== 'no-completion') emit({ type: 'turn.completed' });
+  if (mode === 'late-event') emit({ type: 'turn.started' });
   if (mode === 'cancel') await delay(15000);
 }
 
@@ -155,7 +145,7 @@ async function run(cwd, input, mode, onEvent = () => {}, signal = new AbortContr
 }
 
 if (process.argv[2] === '--synthetic-child') {
-  await syntheticChild(process.argv[3], process.argv[4]);
+  await syntheticChild(process.argv[3], process.argv[4], process.argv[5]);
 } else {
   const approved = {
     objective: 'Review the retained revenue sample.',
