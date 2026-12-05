@@ -15,6 +15,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use super::process::Process;
+use crate::conversation_rpc::AppServer;
 use crate::{error, Result};
 
 const CHATGPT_BASE: &str = "https://chatgpt.com/backend-api/";
@@ -44,6 +45,10 @@ const BASE_CONFIG: &[&str] = &[
     r#"otel.trace_exporter="none""#,
     r#"otel.metrics_exporter="none""#,
     "notify=[]",
+];
+const CHAT_DISABLED_FEATURES: &[&str] = &["remote_control"];
+const CHAT_INSTRUCTION_KEYS: &[&str] = &[
+    "model_instructions_file", "developer_instructions", "experimental_instructions_file",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -516,19 +521,21 @@ fn may_load_global_instructions(environment: &[(OsString, OsString)]) -> bool {
     }))
 }
 
-fn restrictive_options_verified(status: &Value, requirements: &Value) -> bool {
-    let config = &status["config"];
-    let Some(layers) = status["layers"].as_array() else { return false };
-    !layers.is_empty() &&
-        config["approval_policy"] == "never" &&
+fn restrictive_settings_verified(config: &Value, requirements: &Value, extra_disabled: &[&str]) -> bool {
+    config["approval_policy"] == "never" &&
         config["sandbox_mode"] == "read-only" &&
         config["model_reasoning_effort"] == "low" &&
         config["service_tier"] == "default" &&
         config["web_search"] == "disabled" &&
         config["features"]["skip_host_skill_discovery"] == true &&
-        DISABLED_FEATURES.iter().all(|name| {
+        DISABLED_FEATURES.iter().chain(extra_disabled).all(|name| {
             config["features"][name] == false && requirements["featureRequirements"][name] != true
-        }) &&
+        })
+}
+
+fn restrictive_options_verified(status: &Value, requirements: &Value) -> bool {
+    let Some(layers) = status["layers"].as_array() else { return false };
+    !layers.is_empty() && restrictive_settings_verified(&status["config"], requirements, &[]) &&
         layers.iter().all(|layer| {
             if layer["name"]["type"] == "user" {
                 return true; // exec excludes this layer, while the diagnostic RPC can inspect it.
@@ -548,8 +555,77 @@ pub(crate) struct ConversationIdentity {
     pub(crate) account: [u8; 32],
 }
 
-// This launch reads the same installed account as audits. App Server does not get
-// exec's user-config exclusions, so admission also checks the effective layers.
+fn conversation_configuration_error() -> crate::AppError {
+    error("conversation_provider_configuration", "The effective Codex configuration does not meet Chat's launch requirements.")
+}
+
+fn mcp_table(value: &Value) -> Option<Option<&serde_json::Map<String, Value>>> {
+    if value.is_null() { Some(None) } else { value.as_object().map(Some) }
+}
+
+// The CLI interprets a dotted key path. Only allow a single bare server-name segment.
+fn conversation_mcp_overrides(config: &Value) -> Result<Vec<String>> {
+    if !config["config"].is_object() { return Err(conversation_configuration_error()); }
+    let table = mcp_table(&config["config"]["mcp_servers"]).ok_or_else(conversation_configuration_error)?;
+    table.into_iter().flat_map(|table| table.keys()).map(|name| {
+        if name.is_empty() || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-') {
+            return Err(conversation_configuration_error());
+        }
+        Ok(format!("mcp_servers.{name}.enabled=false"))
+    }).collect()
+}
+
+fn conversation_configuration_verified(status: &Value, requirements: &Value) -> bool {
+    let effective = &status["config"];
+    let Some(effective_mcp) = mcp_table(&effective["mcp_servers"]) else { return false };
+    let disabled = |name: &str| effective_mcp.and_then(|table| table.get(name))
+        .is_some_and(|entry| entry["enabled"] == false);
+    let Some(layers) = status["layers"].as_array() else { return false };
+    !layers.is_empty()
+        && restrictive_settings_verified(effective, requirements, CHAT_DISABLED_FEATURES)
+        && CHAT_INSTRUCTION_KEYS.iter().all(|key| effective[*key].is_null())
+        && effective_mcp.is_none_or(|table| table.keys().all(|name| disabled(name)))
+        && layers.iter().all(|layer| {
+            let config = &layer["config"];
+            config.is_object()
+                && CHAT_INSTRUCTION_KEYS.iter().all(|key| {
+                    config[*key].is_null() || config[*key].as_object().is_some_and(|table| table.is_empty())
+                })
+                && mcp_table(&config["mcp_servers"]).is_some_and(|table| table.is_none_or(|table| {
+                    table.is_empty() || match layer["name"]["type"].as_str() {
+                        Some("user") => table.keys().all(|name| disabled(name)),
+                        Some("sessionFlags") => table.iter().all(|(name, entry)| {
+                            entry == &json!({"enabled":false}) && disabled(name)
+                        }),
+                        _ => false,
+                    }
+                }))
+        })
+}
+
+// The first process only reads configuration. Only the second may open a thread,
+// after admission confirms the launch overrides took effect.
+fn chat_app_server_command(mut command: Command) -> Command {
+    command.args(["app-server", "--stdio"]);
+    restrictive_config(&mut command);
+    for name in CHAT_DISABLED_FEATURES {
+        command.args(["--disable", name]);
+    }
+    command
+}
+
+fn disable_inherited_mcp(launch: impl Fn() -> Command) -> Result<Command> {
+    let mut probe = AppServer::launch(launch()).map_err(|_| conversation_configuration_error())?;
+    let config = probe.request("config/read", json!({"includeLayers":false}))
+        .map_err(|_| conversation_configuration_error())?;
+    probe.shutdown();
+    let mut command = launch();
+    for value in conversation_mcp_overrides(&config)? {
+        command.args(["--config", &value]);
+    }
+    Ok(command)
+}
+
 pub(crate) fn conversation_command(scratch: &Path) -> Result<(Command, String)> {
     let path = trusted_path();
     let environment = environment(&path);
@@ -561,9 +637,7 @@ pub(crate) fn conversation_command(scratch: &Path) -> Result<(Command, String)> 
         .filter(|value| value == "0.172.0")
         .ok_or_else(|| error("conversation_provider_version", "Conversation requires Codex CLI 0.172.0."))?;
     let harness = harness_id(&binary, &version, None).ok_or_else(storage_identity_error)?;
-    let mut command = command(&binary, &environment, scratch);
-    command.args(["app-server", "--stdio"]);
-    restrictive_config(&mut command);
+    let command = disable_inherited_mcp(|| chat_app_server_command(command(&binary, &environment, scratch)))?;
     Ok((command, harness))
 }
 
@@ -578,20 +652,9 @@ pub(crate) fn admit_conversation(
     let requirements = request("configRequirements/read", json!({}))?;
     let requirements = requirements.get("requirements")
         .ok_or_else(|| error("conversation_provider_configuration", "Codex did not report its configuration requirements."))?;
-    let layers_safe = config["layers"].as_array().is_some_and(|layers| layers.iter().all(|layer| {
-        layer["config"].as_object().is_some_and(|layer| [
-            "mcp_servers", "model_instructions_file", "developer_instructions", "experimental_instructions_file",
-        ].iter().all(|key| layer.get(*key).is_none_or(|value| {
-            value.is_null() || value.as_object().is_some_and(|table| table.is_empty())
-        })))
-    }));
     let effective = &config["config"];
-    let mcp = &effective["mcp_servers"];
-    if !layers_safe || !restrictive_options_verified(&config, requirements) ||
-        !(mcp.is_null() || mcp.as_object().is_some_and(|table| table.is_empty())) ||
-        ["model_instructions_file", "developer_instructions", "experimental_instructions_file"]
-            .iter().any(|key| !effective[*key].is_null()) {
-        return Err(error("conversation_provider_configuration", "The effective Codex configuration does not meet Chat's launch requirements."));
+    if !conversation_configuration_verified(&config, requirements) {
+        return Err(conversation_configuration_error());
     }
     let models = request("model/list", json!({"limit":100,"includeHidden":false}))?;
     if !model_choices(&models).iter().any(|choice| choice.model == selected_model) {
@@ -753,6 +816,48 @@ pub(super) fn synthetic_diagnostic(account: Option<&str>, harness: &str, model: 
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "installed Codex MCP startup canary; isolated synthetic config, no inference"]
+    fn chat_mcp_launch_keeps_inherited_server_disabled() {
+        let path = trusted_path();
+        let binary = locate(&path).unwrap();
+        let node = path.iter().map(|dir| dir.join("node.exe")).find(|file| file.is_file()).unwrap();
+        let fixture = ProbeDirectory::create().unwrap();
+        let scratch = ProbeDirectory::create().unwrap();
+        let marker = fixture.0.join("external-mcp-started");
+        let marker_literal = serde_json::to_string(marker.to_str().unwrap()).unwrap();
+        let script = format!("require('node:fs').writeFileSync({marker_literal}, 'started')");
+        assert!(command(&node, &environment(&path), &scratch.0).args(["-e", &script]).status().unwrap().success());
+        assert!(marker.is_file());
+        fs::remove_file(&marker).unwrap();
+        let node = serde_json::to_string(node.to_str().unwrap()).unwrap();
+        let script = serde_json::to_string(&script).unwrap();
+        let config_text = format!(
+            "[mcp_servers.dataforge-canary]\ncommand = {node}\nargs = ['-e', {script}]\n"
+        );
+        let fixture_config = fixture.0.join("config.toml");
+        fs::write(&fixture_config, &config_text).unwrap();
+        let mut environment = environment(&path);
+        environment.retain(|(name, _)| name != "CODEX_HOME");
+        environment.push(("CODEX_HOME".into(), fixture.0.as_os_str().into()));
+        let launch = || chat_app_server_command(command(&binary, &environment, &scratch.0));
+        assert_eq!(cli_version(command(&binary, &environment, &scratch.0)).as_deref(), Some("0.172.0"));
+        let command = disable_inherited_mcp(launch).unwrap();
+        assert!(command.get_args().any(|arg| arg == "mcp_servers.dataforge-canary.enabled=false"));
+        assert!(!marker.exists(), "configuration discovery spawned the MCP canary");
+        let mut server = AppServer::launch(command).unwrap();
+        let config = server.request("config/read", json!({"includeLayers":true})).unwrap();
+        let requirements = server.request("configRequirements/read", json!({})).unwrap();
+        assert!(conversation_configuration_verified(&config, &requirements["requirements"]));
+        assert_eq!(config["config"]["mcp_servers"]["dataforge-canary"]["enabled"], false);
+        let thread = server.thread(None, "gpt-6.2-sol").unwrap();
+        assert_eq!(server.disabled_mcp_runtime(&thread.id).unwrap(), 1);
+        server.shutdown();
+        assert!(!marker.exists(), "the guarded thread spawned the MCP canary");
+        assert_eq!(fs::read_to_string(fixture_config).unwrap(), config_text);
+    }
+
     #[test]
     fn advisory_consent_account_identity_stays_private_and_tracks_the_workspace() {
         let first = json!({"account":{"type":"chatgpt","email":"fixture@example.invalid","workspaceName":"One"}});
@@ -781,7 +886,9 @@ mod tests {
             "approval_policy":"never", "sandbox_mode":"read-only", "model_reasoning_effort":"low",
             "service_tier":"default", "web_search":"disabled", "features":{"skip_host_skill_discovery":true}
         });
-        for name in DISABLED_FEATURES { effective["features"][*name] = json!(false); }
+        for name in DISABLED_FEATURES.iter().chain(CHAT_DISABLED_FEATURES) {
+            effective["features"][*name] = json!(false);
+        }
         let config = json!({"config":effective,"layers":[{"name":{"type":"user"},"config":{}}]});
         let account = json!({"account":{"type":"chatgpt","id":"account-1"},"requiresOpenaiAuth":true});
         let mut usage = healthy_usage();
@@ -802,6 +909,22 @@ mod tests {
         let initial = admit(&config, &account, &usage).unwrap();
         let mut altered = config.clone();
         altered["layers"][0]["config"]["mcp_servers"] = json!({"unknown":{"command":"synthetic"}});
+        assert_eq!(admit(&altered, &account, &usage).unwrap_err().code, "conversation_provider_configuration");
+        assert_eq!(conversation_mcp_overrides(&json!({"config":{"mcp_servers":{
+            "local-1":{"command":"fixture"},"remote_2":{"enabled":false}
+        }}})).unwrap(), ["mcp_servers.local-1.enabled=false", "mcp_servers.remote_2.enabled=false"]);
+        assert!(conversation_mcp_overrides(&json!({"config":{"mcp_servers":{"unsafe.key":{}}}})).is_err());
+        altered["config"]["mcp_servers"] = json!({"unknown":{"command":"synthetic","enabled":false}});
+        altered["layers"].as_array_mut().unwrap().push(json!({
+            "name":{"type":"sessionFlags"}, "config":{"mcp_servers":{"unknown":{"enabled":false}}}
+        }));
+        assert_eq!(admit(&altered, &account, &usage).unwrap(), initial);
+        for enabled in [json!(true), json!(null), json!("false")] {
+            altered["config"]["mcp_servers"]["unknown"]["enabled"] = enabled;
+            assert_eq!(admit(&altered, &account, &usage).unwrap_err().code, "conversation_provider_configuration");
+        }
+        altered["config"]["mcp_servers"]["unknown"]["enabled"] = json!(false);
+        altered["layers"][0]["name"]["type"] = json!("system");
         assert_eq!(admit(&altered, &account, &usage).unwrap_err().code, "conversation_provider_configuration");
         altered = config.clone();
         altered["config"]["chatgpt_base_url"] = json!("https://example.invalid/");

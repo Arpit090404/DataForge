@@ -445,6 +445,7 @@ mod tests {
                 let result = session.server.request(method, params).map_err(|_| provider_error())?;
                 if method == "config/read" {
                     let effective = &result["config"];
+                    let mcp = effective["mcp_servers"].as_object();
                     println!("config checks: {}", json!({
                         "readOnly":effective["sandbox_mode"] == "read-only",
                         "neverApprove":effective["approval_policy"] == "never",
@@ -452,7 +453,11 @@ mod tests {
                         "lowEffort":effective["model_reasoning_effort"] == "low",
                         "standardTier":effective["service_tier"] == "default",
                         "layers":result["layers"].as_array().map(Vec::len),
-                        "mcpCount":effective["mcp_servers"].as_object().map(serde_json::Map::len),
+                        "mcpConfigured":mcp.map_or(0, serde_json::Map::len),
+                        "mcpDisabled":mcp.into_iter().flat_map(|table| table.values())
+                            .filter(|entry| entry["enabled"] == false).count(),
+                        "mcpActiveOrUnverified":mcp.into_iter().flat_map(|table| table.values())
+                            .filter(|entry| entry["enabled"] != false).count(),
                         "instructionOverrides":result["layers"].as_array().map(|layers| layers.iter().any(|layer| {
                             ["model_instructions_file","developer_instructions","experimental_instructions_file"].iter()
                                 .any(|key| !layer["config"][*key].is_null())
@@ -464,8 +469,12 @@ mod tests {
                 Ok(result)
             })?;
             println!("same-process admission passed in {} ms", started.elapsed().as_millis());
-            let thread = session.server.thread(None, model).map_err(|_| provider_error())?;
+            let thread = session.server.thread(None, model).map_err(|cause| {
+                println!("empty thread failed: {cause:?}");
+                provider_error()
+            })?;
             println!("empty thread and queue verified in {} ms", started.elapsed().as_millis());
+            session.server.disabled_mcp_runtime(&thread.id).map_err(|_| provider_error())?;
             assert_eq!(session.admit(model, || false)?, identity);
             session.server.shutdown();
             let mut fresh = Session::launch(&grant.project)?;
