@@ -123,6 +123,21 @@ fn disabled_remote_control(params: &Value) -> bool {
     params["status"] == "disabled" && params["environmentId"].is_null()
 }
 
+fn subscription_routing_ready(params: &Value) -> bool {
+    params["authMode"] == "chatgpt" && params["reason"] == "workspaceRoutingReady"
+}
+
+fn host_skill_discovery_warning(params: &Value, thread: Option<&str>) -> bool {
+    const PREFIX: &str = concat!(
+        "Under-development features enabled: skip_host_skill_discovery. ",
+        "Under-development features are incomplete and may behave unpredictably. ",
+        "To suppress this warning, set `suppress_unstable_features_warning = true` in "
+    );
+    thread.is_some_and(|thread| params["threadId"] == thread)
+        && params["message"].as_str().and_then(|message| message.strip_prefix(PREFIX))
+            .is_some_and(|path| path.ends_with("config.toml."))
+}
+
 fn base_history_digest() -> [u8; 32] {
     Sha256::digest(b"DataForge Codex opaque thread text history v1").into()
 }
@@ -289,6 +304,8 @@ impl AppServer {
                     frame["id"].as_u64() == Some(id), frame["error"]["code"].as_i64(),
                     if tag == "remoteControl/status/changed" && disabled_remote_control(&frame["params"]) {
                         ", remote_control_disabled=true"
+                    } else if tag == "account/updated" && subscription_routing_ready(&frame["params"]) {
+                        ", subscription_routing_ready=true"
                     } else { "" });
             }
             if frame.get("id").is_some() { return rpc_result(frame, id); }
@@ -296,6 +313,13 @@ impl AppServer {
             match frame["method"].as_str() {
                 Some("account/rateLimits/updated" | "configWarning" | "deprecationNotice") => (),
                 Some("remoteControl/status/changed") if disabled_remote_control(params) => (),
+                // Codex emits this when routing discovery completes for the same owner.
+                // Account identity still comes from explicit admission reads.
+                Some("account/updated") if self.thread_id.is_none()
+                    && matches!(method, "model/list" | "account/read")
+                    && subscription_routing_ready(params) => (),
+                Some("warning") if host_skill_discovery_warning(params,
+                    self.thread_id.as_deref().or(self.announced_thread.as_deref())) => (),
                 Some("thread/started") if matches!(method, "thread/start" | "thread/resume") => {
                     let thread = valid_id(&params["thread"]["id"])?;
                     if self.announced_thread.as_deref().is_some_and(|id| id != thread) {
@@ -370,6 +394,23 @@ impl AppServer {
         })
     }
 
+    #[cfg(test)]
+    pub(crate) fn disabled_mcp_runtime(&mut self, thread_id: &str) -> Result<usize> {
+        let status = self.request("mcpServerStatus/list", json!({
+            "threadId":thread_id, "limit":100, "detail":"toolsAndAuthOnly"
+        }))?;
+        let entries = status["data"].as_array().ok_or(RpcError::Protocol)?;
+        let disabled = entries.iter().filter(|entry| {
+            entry["runtimeStatus"] == "disabled" && entry["serverCapabilities"].is_null()
+                && entry["tools"].as_object().is_some_and(|tools| tools.is_empty())
+        }).count();
+        println!("MCP runtime: {} entries, {disabled} disabled", entries.len());
+        if !status["nextCursor"].is_null() || disabled != entries.len() {
+            return Err(RpcError::Protocol);
+        }
+        Ok(disabled)
+    }
+
     pub(crate) fn shutdown(mut self) {
         self.close();
     }
@@ -428,6 +469,12 @@ mod tests {
                 phase = 'thread';
                 break;
             case 'account/read':
+                if (mode === 'routing-same-owner')
+                    notify('account/updated', {authMode:'chatgpt', reason:'workspaceRoutingReady'});
+                if (mode === 'routing-unknown-owner')
+                    notify('account/updated', {authMode:'chatgpt', reason:'unknown'});
+                if (mode === 'routing-api-key')
+                    notify('account/updated', {authMode:'apikey', reason:'workspaceRoutingReady'});
                 respond({account:{type:'chatgpt'}});
                 break;
             case 'thread/start':
@@ -464,6 +511,9 @@ mod tests {
             case 'thread/queue/list':
                 assert.equal(phase, 'queue');
                 assert.equal(params.threadId, threadId);
+                notify('warning', {threadId, message: mode === 'unknown-warning' ? 'Unknown warning' :
+                    'Under-development features enabled: skip_host_skill_discovery. Under-development features are incomplete and may behave unpredictably. To suppress this warning, set ' +
+                    '`suppress_unstable_features_warning = true` in synthetic/config.toml.'});
                 respond({data:mode === 'queued' ? [{id:'foreign',input:[]}] : [],nextCursor:null});
                 phase = 'ready';
                 break;
@@ -535,6 +585,16 @@ mod tests {
     const INPUT: &str = "Synthetic question";
     const ANSWER: &str = "Synthetic answer.";
 
+    #[test]
+    fn codex_rpc_accepts_only_same_owner_chatgpt_routing_discovery() {
+        let mut ready = fixture("routing-same-owner");
+        assert!(ready.request("account/read", json!({"refreshToken":false})).is_ok());
+        for mode in ["routing-unknown-owner", "routing-api-key"] {
+            let mut server = fixture(mode);
+            assert_eq!(server.request("account/read", json!({"refreshToken":false})), Err(RpcError::Protocol));
+        }
+    }
+
     fn fixture(mode: &str) -> AppServer {
         let mut command = Command::new("node.exe");
         command.args(["-e", FIXTURE, mode]).current_dir(std::env::temp_dir());
@@ -588,6 +648,8 @@ mod tests {
 
     #[test]
     fn codex_rpc_fails_closed_on_unexpected_effects_and_lost_turns() {
+        let mut warning = fixture("unknown-warning");
+        assert!(matches!(warning.thread(None, MODEL), Err(RpcError::Protocol)));
         for mode in ["approval", "tool", "remote-control", "foreign", "early-terminal", "changed-delta", "disconnect"] {
             let mut server = fixture(mode);
             let thread = server.thread(None, MODEL).unwrap();
