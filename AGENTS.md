@@ -8,6 +8,13 @@ Follow platform/security requirements, this file and applicable nested `AGENTS.m
 
 Before implementation, read relevant specs and inspect existing code. Planned features are not implemented features.
 
+## Skill responsibilities
+- **Impeccable** owns visual design, UX, hierarchy, spacing, and design critique. For that work, load `.agents/skills/impeccable/SKILL.md`.
+- **shadcn** owns component discovery, selection, composition, and implementation. For that work, load `.agents/skills/shadcn/SKILL.md` and use the configuration in `apps/desktop/components.json`.
+- **Matt Pocock's skills** own engineering and architecture. Use the relevant skill for the engineering work at hand.
+
+For UI changes, use Impeccable to guide the experience and shadcn to implement it within the repository's design system. Prefer suitable existing shadcn components and shared project adaptations before adding custom implementations. Keep Base UI, Tailwind v4, and the existing design tokens as the only component foundation. Add dependencies only when required, and preserve working custom components unless there is a concrete reason to replace them.
+
 ## Engineering standards
 - Prefer the simplest design satisfying a demonstrated requirement.
 - Avoid speculative abstractions and unnecessary dependencies.
