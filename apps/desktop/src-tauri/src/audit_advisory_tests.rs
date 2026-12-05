@@ -25,17 +25,31 @@ impl Fixture {
 
     fn review(&self, mode: &str, progress: impl FnMut(Progress)) -> Attempt {
         let approved = prepare(&self.project, &self.audit).unwrap();
+        run_with(&self.project, &self.audit, &approved.digest, progress, |input, cancelled, progress, diagnostics| {
+            self.review_with_subprocess(mode, SYNTHETIC_MODEL, input, cancelled, progress, diagnostics)
+        }).unwrap()
+    }
+
+    fn review_with_subprocess(&self, mode: &str, model: &str, input: &ReviewInput,
+        cancelled: &mut dyn FnMut() -> Result<bool>, progress: &mut dyn FnMut(Progress),
+        diagnostics: &mut stream::Diagnostics) -> Result<CompletedReview> {
         let cwd = Scratch::new().unwrap();
         fs::write(cwd.0.join("response-schema.json"), SCHEMA).unwrap();
         let probe = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../spikes/codex-audit-feasibility/probe.mjs");
         let mut command = Command::new("node.exe");
         command.current_dir(&cwd.0).arg(probe).arg("--synthetic-child").arg(mode)
-            .arg(&approved.digest).arg(evidence_id("CELL", &self.target));
+            .arg(&input.disclosure.digest).arg(evidence_id("CELL", &self.target));
         let timeout = Duration::from_secs(if mode == "timeout" { 2 } else { 10 });
-        run_with(&self.project, &self.audit, &approved.digest, progress, |input, cancelled, progress, diagnostics| {
-            stream::review(&mut command, input, SYNTHETIC_MODEL, timeout, cancelled, progress, diagnostics)
-        }).unwrap()
+        stream::review(&mut command, input, model, timeout, cancelled, progress, diagnostics)
     }
+
+    fn approve(&self, control: &ReviewControl) -> ReviewPreview {
+        prepare_review_with(control, &self.project, &self.audit, Some(SYNTHETIC_MODEL), || Ok(healthy_provider())).unwrap()
+    }
+}
+
+fn healthy_provider() -> Diagnostic {
+    codex::synthetic_diagnostic(Some("fixture-a@example.invalid"), "fixture-harness", SYNTHETIC_MODEL, None)
 }
 
 #[test]
@@ -56,7 +70,7 @@ fn streams_pinned_markdown_and_atomically_publishes_a_valid_advisory() {
         assert_eq!(current.status, "running");
         assert!(current.publication.is_none());
     });
-    assert_eq!(events, vec![Progress::Connected, Progress::Reviewing, Progress::ResponseReceived, Progress::Finishing]);
+    assert_eq!(events, vec![Progress::Claimed, Progress::Connected, Progress::Reviewing, Progress::ResponseReceived, Progress::Finishing]);
     assert_eq!(completed.status, "completed");
     let publication = completed.publication.unwrap();
     let cell_ref = evidence_id("CELL", &f.target);
@@ -163,8 +177,7 @@ fn cancellation_or_outdated_scope_wins_before_publication() {
 #[test]
 fn live_gate_and_unapproved_markdown_never_claim_an_attempt() {
     let f = Fixture::new();
-    let approved = prepare(&f.project, &f.audit).unwrap();
-    assert_eq!(run(&f.project, &f.audit, &approved.digest, "harness", "model", true, |_| {}).unwrap_err().code,
+    assert_eq!(run(|| unreachable!("release gate runs before opening an active project"), &f.audit, "synthetic-consent", true, |_| {}).unwrap_err().code,
         "audit_advisory_spending_disabled");
     assert_eq!(run_with(&f.project, &f.audit, "wrong digest", |_| {}, |_, _, _, _| unreachable!()).unwrap_err().code,
         "audit_advisory_disclosure_mismatch");
@@ -173,10 +186,129 @@ fn live_gate_and_unapproved_markdown_never_claim_an_attempt() {
 
 #[test]
 fn only_one_review_can_hold_the_process_slot() {
-    let first = ReviewSlot::acquire().unwrap();
-    assert_eq!(ReviewSlot::acquire().err().unwrap().code, "audit_provider_review_in_progress");
+    let control = ReviewControl::new();
+    let first = control.acquire().unwrap();
+    assert_eq!(control.acquire().err().unwrap().code, "audit_provider_review_in_progress");
     drop(first);
-    assert!(ReviewSlot::acquire().is_ok());
+    assert!(control.acquire().is_ok());
+}
+
+#[test]
+fn explicit_consent_rechecks_provider_then_claims_and_publishes_once() {
+    let f = Fixture::new();
+    let control = ReviewControl::new();
+    let preview = f.approve(&control);
+    assert_eq!(preview.blocking_reason, Some("audit_advisory_spending_disabled"));
+    let consent = preview.consent_id.unwrap();
+    let mut events = vec![];
+    let complete = run_authorized(control.acquire().unwrap(), &f.project, &f.audit, &consent, true, |event| {
+        events.push(event);
+        if event == Progress::Preflight {
+            assert!(get(&f.project, &f.audit).unwrap().is_none());
+        } else {
+            let attempt = get(&f.project, &f.audit).unwrap().unwrap();
+            assert_eq!(attempt.status, "running");
+            assert!(attempt.publication.is_none());
+            assert_eq!(control.switch_project().err().unwrap().code, "audit_provider_review_in_progress");
+        }
+    }, || Ok(healthy_provider()), |_, model, input, cancelled, progress, diagnostics| {
+        assert_eq!(model, SYNTHETIC_MODEL);
+        assert_eq!(input.disclosure.markdown, preview.disclosure.markdown);
+        f.review_with_subprocess("pinned-warnings", model, input, cancelled, progress, diagnostics)
+    }).unwrap();
+    assert_eq!(events, [Progress::Preflight, Progress::Claimed, Progress::Connected,
+        Progress::Reviewing, Progress::ResponseReceived, Progress::Finishing]);
+    assert_eq!(complete.status, "completed");
+    assert_eq!(complete.publication.unwrap().advisory.findings.len(), 1);
+    let replay = run_authorized(control.acquire().unwrap(), &f.project, &f.audit, &consent, true, |_| {},
+        || unreachable!("consent replay must fail before preflight"), |_, _, _, _, _, _| unreachable!());
+    assert_eq!(replay.unwrap_err().code, "audit_advisory_consent_required");
+    let duplicate = f.approve(&control);
+    assert_eq!(duplicate.blocking_reason, Some("audit_advisory_claimed"));
+    assert!(duplicate.consent_id.is_none());
+}
+
+#[test]
+fn preview_stays_readable_and_admission_rejects_changed_or_missing_approval_inputs() {
+    use codex::BlockReason::AllowanceLow;
+    let f = Fixture::new();
+    let control = ReviewControl::new();
+    let preview = prepare_review_with(&control, &f.project, &f.audit, None, || unreachable!()).unwrap();
+    assert!(preview.consent_id.is_none());
+    assert_eq!(preview.blocking_reason, Some("audit_provider_model_selection_required"));
+    let blocked = || Ok(codex::synthetic_diagnostic(Some("fixture-a@example.invalid"), "fixture-harness",
+        SYNTHETIC_MODEL, Some(AllowanceLow)));
+    let preview = prepare_review_with(&control, &f.project, &f.audit, Some(SYNTHETIC_MODEL), blocked).unwrap();
+    assert!(preview.consent_id.is_none());
+    assert_eq!(preview.blocking_reason, Some("audit_provider_allowance_low"));
+    assert_eq!(preview.disclosure.digest, prepare(&f.project, &f.audit).unwrap().digest);
+
+    let consent = f.approve(&control).consent_id.unwrap();
+    let evaluate = |consent: &str, confirmed, diagnostic: Diagnostic| {
+        run_authorized(control.acquire().unwrap(), &f.project, &f.audit, consent, confirmed, |_| {}, || Ok(diagnostic),
+            |_, _, _, _, _, _| unreachable!("blocked submissions do not reach the subprocess")).unwrap_err().code
+    };
+    let forged = Uuid::new_v4().to_string();
+    assert_eq!(evaluate(&forged, true, healthy_provider()), "audit_advisory_consent_required");
+    assert_eq!(evaluate(&consent, false, healthy_provider()), "audit_provider_reload_confirmation_required");
+    assert_eq!(evaluate(&consent, true, blocked().unwrap()), "audit_provider_allowance_low");
+    assert_eq!(evaluate(&consent, true, healthy_provider()), "audit_advisory_consent_required");
+
+    for (account, harness, model, reason) in [
+        (Some("other@example.invalid"), "fixture-harness", SYNTHETIC_MODEL, "audit_advisory_account_changed"),
+        (None, "fixture-harness", SYNTHETIC_MODEL, "audit_provider_account_unavailable"),
+        (Some("fixture-a@example.invalid"), "other-harness", SYNTHETIC_MODEL, "audit_advisory_disclosure_mismatch"),
+        (Some("fixture-a@example.invalid"), "fixture-harness", "other-model", "audit_provider_model_selection_required"),
+    ] {
+        let consent = f.approve(&control).consent_id.unwrap();
+        assert_eq!(evaluate(&consent, true, codex::synthetic_diagnostic(account, harness, model, None)), reason);
+    }
+
+    let consent = f.approve(&control).consent_id.unwrap();
+    control.consent.lock().unwrap().as_mut().unwrap().expires = Instant::now();
+    assert_eq!(evaluate(&consent, true, healthy_provider()), "audit_advisory_consent_required");
+    let consent = f.approve(&control).consent_id.unwrap();
+    drop(control.switch_project().unwrap());
+    assert_eq!(evaluate(&consent, true, healthy_provider()), "audit_advisory_consent_required");
+    assert!(get(&f.project, &f.audit).unwrap().is_none());
+}
+
+#[test]
+fn changed_scope_after_preview_cannot_claim_or_reuse_consent() {
+    let f = Fixture::new();
+    let control = ReviewControl::new();
+    let consent = f.approve(&control).consent_id.unwrap();
+    let wrong_audit = run_authorized(control.acquire().unwrap(), &f.project, "other-audit", &consent, true, |_| {},
+        || unreachable!("approval never crosses audit boundaries"), |_, _, _, _, _, _| unreachable!());
+    assert_eq!(wrong_audit.unwrap_err().code, "audit_advisory_consent_required");
+    let changed = run_authorized(control.acquire().unwrap(), &f.project, &f.audit, &consent, true, |_| {}, || {
+        crate::notebook::update_block_inner(&f.project, &f.target, "SELECT 2", None).unwrap();
+        Ok(healthy_provider())
+    }, |_, _, _, _, _, _| unreachable!("changed disclosures cannot reach the subprocess"));
+    assert_eq!(changed.unwrap_err().code, "audit_advisory_outdated");
+    assert!(get(&f.project, &f.audit).unwrap().is_none());
+    let replay = run_authorized(control.acquire().unwrap(), &f.project, &f.audit, &consent, true, |_| {},
+        || unreachable!("an admission failure consumes matching consent"), |_, _, _, _, _, _| unreachable!());
+    assert_eq!(replay.unwrap_err().code, "audit_advisory_consent_required");
+}
+
+#[test]
+fn authorized_review_cancels_after_claim_or_during_the_subprocess() {
+    for cancel_at in [Progress::Claimed, Progress::Reviewing] {
+        let f = Fixture::new();
+        let control = ReviewControl::new();
+        let consent = f.approve(&control).consent_id.unwrap();
+        let cancelled = run_authorized(control.acquire().unwrap(), &f.project, &f.audit, &consent, true, |event| {
+            if event == cancel_at {
+                assert_eq!(cancel(&f.project, &f.audit).unwrap().unwrap().status, "cancel_requested");
+            }
+        }, || Ok(healthy_provider()), |_, model, input, cancelled, progress, diagnostics| {
+            assert_eq!(cancel_at, Progress::Reviewing, "a cancelled claim must not launch the transport");
+            f.review_with_subprocess("cancel", model, input, cancelled, progress, diagnostics)
+        }).unwrap();
+        assert_eq!(cancelled.status, "cancelled");
+        assert!(cancelled.publication.is_none());
+    }
 }
 
 #[test]

@@ -5,19 +5,13 @@ import { Badge } from './components/ui/badge';
 import { Button, IconButton } from './components/ui/button';
 import { Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader, DialogTitle } from './components/ui/dialog';
 import { Select } from './components/ui/select';
-import { admissionMessage, codexStatus, selectedModel, usageWindowLabel, type CodexDiagnostic } from './aiProvidersStatus';
-
-const MODEL_KEY = 'dataforge:codex-audit-model';
-
-function storedModel(): string {
-  try { return window.localStorage.getItem(MODEL_KEY) ?? ''; } catch { return ''; }
-}
+import { admissionMessage, codexStatus, selectedModel, storedAuditModel, AUDIT_MODEL_KEY, usageWindowLabel, type CodexDiagnostic } from './aiProvidersStatus';
 
 export default function AIProvidersSettings({ onClose }: { onClose: () => void }) {
   const [diagnostic, setDiagnostic] = useState<CodexDiagnostic | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [preference, setPreference] = useState(storedModel);
+  const [preference, setPreference] = useState(storedAuditModel);
   const [reloadConfirmed, setReloadConfirmed] = useState(false);
   const request = useRef(0);
 
@@ -43,7 +37,7 @@ export default function AIProvidersSettings({ onClose }: { onClose: () => void }
   const statusVariant = status === 'ChatGPT connected' ? 'ready' : status === 'Not installed' || status === 'Signed out' ? 'changed' : 'missing';
   function chooseModel(value: string) {
     setPreference(value);
-    try { window.localStorage.setItem(MODEL_KEY, value); } catch { /* Selection remains available for this session. */ }
+    try { window.localStorage.setItem(AUDIT_MODEL_KEY, value); } catch { /* Selection remains available for this session. */ }
   }
 
   return <Dialog open onOpenChange={next => { if (!next) onClose(); }}>

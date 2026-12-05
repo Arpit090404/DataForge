@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { invoke } from '@tauri-apps/api/core';
+import { Channel, invoke } from '@tauri-apps/api/core';
 import { ArrowLeft, ArrowUpRight, ChevronDown, Circle, ClipboardCheck, FileSearch, History, ListChecks, RefreshCw, Settings2, ShieldAlert, Sparkles, TriangleAlert, type LucideIcon } from 'lucide-react';
 import { Button, IconButton } from './components/ui/button';
 import { Badge } from './components/ui/badge';
@@ -8,13 +8,23 @@ import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from './
 import { Combobox, ComboboxContent, ComboboxEmpty, ComboboxInput, ComboboxItem, ComboboxList, ComboboxTrigger } from './components/ui/combobox';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from './components/ui/table';
 import { auditTitle, presentAdvisory, presentAudit, resolveAdvisoryEvidence } from './auditPresentation';
-import type { AdvisoryAttempt, AuditBlock, AuditFinding, AuditOutcome, AuditPackage, AuditReport, AuditRun, AuditStatus } from './notebookAudit';
+import { advisoryError } from './aiProvidersStatus';
+import { NotebookAdvisoryDialog } from './NotebookAdvisoryDialog';
+import type { AdvisoryAttempt, AdvisoryProgress, AuditBlock, AuditFinding, AuditOutcome, AuditPackage, AuditReport, AuditRun, AuditStatus } from './notebookAudit';
 
 const statusLabel: Record<AuditStatus, string> = {
   draft: 'Draft', ready: 'Ready', running: 'Running', cancel_requested: 'Cancelling',
   completed: 'Completed', failed: 'Run failed', cancelled: 'Cancelled', interrupted: 'Interrupted',
 };
 const outcomeLabel: Record<AuditOutcome, string> = { failed: 'Failed', inconclusive: 'Inconclusive', passed: 'Passed' };
+const advisoryProgressText: Record<AdvisoryProgress, string> = {
+  preflight: 'Rechecking Codex account and subscription safeguards…',
+  claimed: 'Starting the approved Codex review…',
+  connected: 'Connected to the Codex harness.',
+  reviewing: 'Codex is reviewing the approved context.',
+  response_received: 'Response received. Waiting for the review to finish.',
+  finishing: 'Validating the response and its evidence…',
+};
 const ruleLabel: Record<string, string> = {
   missing_values: 'Missing values', duplicate_records: 'Duplicate records', candidate_key: 'Candidate key',
   output_schema: 'Output schema', data_types: 'Data types', pinned_source_schema: 'Pinned source schema',
@@ -89,11 +99,17 @@ export function NotebookAuditResults({ notebookId, blocks, active, inspectorTarg
   const [reportState, setReportState] = useState<{ id: string; value?: AuditReport | null; error?: string }>();
   const [scopeState, setScopeState] = useState<{ id: string; value?: AuditPackage; error?: string }>();
   const [advisoryState, setAdvisoryState] = useState<{ id: string; value?: AdvisoryAttempt | null; error?: true }>();
+  const [disclosingId, setDisclosingId] = useState('');
+  const [advisoryProgress, setAdvisoryProgress] = useState<{ id: string; phase: AdvisoryProgress }>();
+  const [advisoryIssue, setAdvisoryIssue] = useState<{ id: string; message: string }>();
+  const [advisoryCancelId, setAdvisoryCancelId] = useState('');
+  const submittingAdvisory = useRef('');
   const heading = useRef<HTMLHeadingElement>(null);
   const visible = !!inspectorTarget || (active && reportOpen);
   const current = history.find(run => run.id === selectedId) ?? history[0];
   const currentId = current?.id;
   const status = current?.status;
+  const submittingId = advisoryProgress?.id;
   const live = !!pending || history.some(run => run.status === 'running' || run.status === 'cancel_requested');
 
   useEffect(() => {
@@ -187,10 +203,50 @@ export function NotebookAuditResults({ notebookId, blocks, active, inspectorTarg
     }
   }
 
+  async function startAdvisory(id: string, consentId: string, reloadOff: boolean) {
+    if (submittingAdvisory.current) return;
+    submittingAdvisory.current = id;
+    setDisclosingId('');
+    setAdvisoryIssue(undefined);
+    setAdvisoryProgress({ id, phase: 'preflight' });
+    try {
+      const progress = new Channel<AdvisoryProgress>(phase => {
+        if (submittingAdvisory.current === id) setAdvisoryProgress({ id, phase });
+      });
+      const value = await invoke<AdvisoryAttempt>('run_audit_advisory_v1', {
+        id, consentId, automaticReloadDisabledConfirmed: reloadOff, progress,
+      });
+      if (selectedAudit.current === id) setAdvisoryState({ id, value });
+    } catch (failure) {
+      setAdvisoryIssue({ id, message: advisoryError(failure) });
+    } finally {
+      submittingAdvisory.current = '';
+      setAdvisoryProgress(undefined);
+      setRefresh(value => value + 1);
+    }
+  }
+
+  async function cancelAdvisory(id: string) {
+    if (advisoryCancelId) return;
+    setAdvisoryCancelId(id);
+    setAdvisoryIssue(undefined);
+    try {
+      await invoke<AdvisoryAttempt | null>('cancel_audit_advisory_v1', { id });
+    } catch (failure) {
+      setAdvisoryIssue({ id, message: advisoryError(failure) });
+    } finally {
+      setAdvisoryCancelId('');
+      setRefresh(value => value + 1);
+    }
+  }
+
   const report = currentId === reportState?.id ? reportState : undefined;
   const scope = currentId === scopeState?.id ? scopeState : undefined;
   const advisoryRead = currentId === advisoryState?.id ? advisoryState : undefined;
   const attempt = advisoryRead?.value ?? null;
+  const livePhase = advisoryProgress?.id === currentId ? advisoryProgress?.phase : undefined;
+  const selectedAudit = useRef(currentId);
+  selectedAudit.current = currentId;
   const advisory = presentAdvisory(attempt);
   const publication = attempt?.publication;
   const technical = publication?.technical;
@@ -228,7 +284,7 @@ export function NotebookAuditResults({ notebookId, blocks, active, inspectorTarg
     return <Combobox items={options} value={options.find(option => option.id === currentId) ?? null}
       isItemEqualToValue={(option, selected) => option.id === selected.id}
       itemToStringLabel={option => `${option.title} ${option.meta}`}
-      onValueChange={option => { if (option) { setSelectedId(option.id); setActionError(''); } }}>
+      onValueChange={option => { if (option) { setDisclosingId(''); setSelectedId(option.id); setActionError(''); } }}>
       <ComboboxTrigger aria-label="Audit history" render={<Button variant="ghost" size="xs"/>}>
         <History aria-hidden="true"/> History<ChevronDown aria-hidden="true"/>
       </ComboboxTrigger>
@@ -265,8 +321,28 @@ export function NotebookAuditResults({ notebookId, blocks, active, inspectorTarg
   const inconclusiveCount = outcomes.inconclusive.length;
   const reportMessage = status !== 'completed' ? 'Findings appear when validation completes.'
     : !report ? 'Loading findings…' : !report.value ? 'No validation report was saved for this audit.' : null;
-  const advisoryLabel = advisoryLoading ? 'Loading…' : advisoryRead?.error ? 'Unavailable' : advisory.label;
-  const advisoryStatus = advisoryLoading ? 'loading' : advisoryRead?.error ? 'unavailable' : advisory.status;
+  const advisoryStatus = attempt?.status === 'cancel_requested' ? 'cancel_requested' : livePhase ? 'running'
+    : advisoryLoading ? 'loading' : advisoryRead?.error ? 'unavailable' : advisory.status;
+  const advisoryLabel = advisoryStatus === 'loading' ? 'Loading…' : advisoryStatus === 'unavailable' ? 'Unavailable'
+    : livePhase && advisoryStatus === 'running' ? 'Running' : advisory.label;
+  const phaseText = livePhase && advisoryStatus === 'running' ? advisoryProgressText[livePhase] : undefined;
+  const failedText = attempt?.status === 'failed' && attempt.failure_code ? advisoryError({ code: attempt.failure_code }) : undefined;
+  const issue = advisoryIssue?.id === currentId ? advisoryIssue?.message : undefined;
+
+  function advisoryActions() {
+    if (!currentId) return null;
+    if ((attempt?.status === 'running' || (livePhase && livePhase !== 'preflight')) && attempt?.status !== 'cancel_requested') {
+      return <Button size="xs" variant="secondary" loading={advisoryCancelId === currentId}
+        onClick={() => void cancelAdvisory(currentId)}>Cancel AI review</Button>;
+    }
+    if (!submittingId && status === 'completed' && current?.freshness === 'current' && advisoryRead?.value === null) {
+      return <Button size="xs" variant="secondary" onClick={() => { setAdvisoryIssue(undefined); setDisclosingId(currentId); }}>
+        <Sparkles aria-hidden="true"/>Run AI review
+      </Button>;
+    }
+    return null;
+  }
+  const advisoryControls = advisoryActions();
 
   function localStatus(run: AuditRun) {
     return run.freshness === 'outdated' ? <ReviewStatus status="outdated">Outdated · {statusLabel[run.status]}</ReviewStatus>
@@ -347,8 +423,10 @@ export function NotebookAuditResults({ notebookId, blocks, active, inspectorTarg
             <strong className="audit-section-label"><Sparkles aria-hidden="true"/>AI review</strong>
             <ReviewStatus status={advisoryStatus}>{advisoryLabel}</ReviewStatus>
           </div>
-          {!advisoryLoading && <p>{advisoryRead?.error ? 'Refresh audit history to try again.' :
-            advisory.status === 'outdated' && publication ? `${advisory.headline} from an earlier scope.` : advisory.message}</p>}
+          {(!advisoryLoading || phaseText) && <p>{!phaseText && advisoryRead?.error ? 'Refresh audit history to try again.' :
+            phaseText ?? failedText ?? (advisory.status === 'outdated' && publication ? `${advisory.headline} from an earlier scope.` : advisory.message)}</p>}
+          {issue && <p className="inline-error" role="alert">{issue}</p>}
+          {advisoryControls}
         </div>
         <Button className="audit-open-report" size="small" variant="secondary" onClick={onExpand}>Open full report</Button>
       </>}
@@ -413,10 +491,12 @@ export function NotebookAuditResults({ notebookId, blocks, active, inspectorTarg
             <h2 className="audit-section-label"><Sparkles aria-hidden="true"/>{advisory.findings.length ? 'AI advisory findings' : 'AI review'}</h2>
             <ReviewStatus status={advisoryStatus}>{advisoryLabel}</ReviewStatus>
           </div>
-          {advisoryLoading ? <p role="status">Loading AI review…</p> :
+          {phaseText ? <p role="status">{phaseText}</p> : advisoryLoading ? <p role="status">Loading AI review…</p> :
             advisoryRead?.error ? <p role="status">The saved AI review could not be loaded. Refresh audit history to try again.</p> :
             (advisory.status !== 'completed' || !advisory.findings.length) &&
-              <p role="status">{advisory.message}</p>}
+              <p role="status">{failedText ?? advisory.message}</p>}
+          {issue && <p className="inline-error" role="alert">{issue}</p>}
+          {advisoryControls && <div className="audit-actions">{advisoryControls}</div>}
           {publication && advisory.findings.map((finding, i) => {
             const references = resolveAdvisoryEvidence(publication, finding.evidence_ids, scope?.value, report?.value);
             const destinations = [...new Set(references.flatMap(reference => reference.cellIds))];
@@ -507,5 +587,8 @@ export function NotebookAuditResults({ notebookId, blocks, active, inspectorTarg
         {publication && <p className="audit-advisory-note">AI findings are advisory interpretations. Verify them against the evidence.</p>}
       </div>}
     </section>}
+    {visible && current?.freshness === 'current' && current.id === disclosingId &&
+      <NotebookAdvisoryDialog key={current.id} auditId={current.id} onClose={() => setDisclosingId('')}
+        onAuthorize={(consentId, reloadOff) => void startAdvisory(current.id, consentId, reloadOff)}/>}
   </>;
 }

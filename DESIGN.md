@@ -198,6 +198,8 @@ The title bar opens a compact AI Providers dialog. A narrow selected Codex row e
 
 The executive report keeps its existing title, history, and reading column. When a saved AI review contains findings, its count leads the summary and a bordered panel groups the deterministic observations. Advisory interpretations follow in flat rows separated by thin rules. Each row presents an explanation, a recommendation when available, and quiet actions for cell navigation and supporting evidence. The Audit sidebar uses one short review status and finding count. Older findings remain visible with an outdated label. Technical details start collapsed and show only recorded provider, model, duration, and usage data.
 
+After completed local checks, Run AI review opens a consent dialog for the selected audit. Show the model, recipient, and exact outbound Markdown in a scrollable preview. Keep the cloud and harness disclosure, residual spending risk, and credit reload confirmation next to the authorization controls. Render provider blockers in the dialog while the local report remains available. Announce progress and cancellation within the existing AI review section and sidebar.
+
 ### Buttons
 
 The shared Button and IconButton are compact and tactile but quiet. Primary, secondary, ghost, destructive, and icon variants use semantic colors. Heights are 28, 36, and 44 px; icon buttons are 28 px square. Hover changes color, active darkens, focus shows the shared outline, and disabled/loading states remain distinct. Icon-only controls have accessible names and a tooltip.

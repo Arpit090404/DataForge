@@ -4,7 +4,7 @@ import '@fontsource-variable/inter';
 import '../src/tailwind.css';
 import '../src/styles.css';
 import { NotebookAuditResults } from '../src/NotebookAuditResults';
-import type { AdvisoryAttempt, AuditBlock, AuditPackage, AuditReport, AuditRun } from '../src/notebookAudit';
+import type { AdvisoryAttempt, AdvisoryProgress, AuditBlock, AuditPackage, AuditReport, AuditRun } from '../src/notebookAudit';
 
 const params = new URLSearchParams(location.search);
 const state = params.get('state') ?? 'completed';
@@ -28,10 +28,8 @@ const report: AuditReport = {
   findings: [{ rule: 'output_truncation', rule_version: 1, outcome: 'inconclusive', parameters: {}, observation: {},
     evidence: { cell_id: 'sql' }, limitations: ['saved_output_missing'] }],
 };
-const attempt: AdvisoryAttempt | null = state === 'pending' ? null : {
-  id: 'synthetic-attempt', status: (state === 'outdated' ? 'completed' : state) as AdvisoryAttempt['status'],
-  updated_at: saved, failure_code: state === 'failed' ? 'audit_advisory_invalid_response' : null, outdated: state === 'outdated',
-  publication: (state === 'completed' || state === 'outdated') ? {
+const flow = params.get('flow');
+const completed: NonNullable<AdvisoryAttempt['publication']> = {
     advisory: { version: 1, findings: [
       { statement: 'Customer eligibility', explanation: 'The query includes spend from a customer with an unknown order amount.',
         suggested_correction: 'Review the eligibility filter before aggregating customer totals.', evidence_ids: ['EV-CELL-SQL', 'EV-CELL-METRIC'],
@@ -43,16 +41,72 @@ const attempt: AdvisoryAttempt | null = state === 'pending' ? null : {
     evidence: { 'EV-CELL-SQL': { kind: 'cell', cell_id: 'sql' }, 'EV-CELL-METRIC': { kind: 'cell', cell_id: 'metric' } },
     technical: params.has('legacy') ? undefined : { provider: 'codex', model: 'gpt-6.2-sol', duration_ms: 13947,
       token_usage: { input_tokens: 14395, output_tokens: 499, cached_input_tokens: 0, reasoning_output_tokens: 0 } },
-  } : null,
+};
+let attempt: AdvisoryAttempt | null = state === 'pending' || flow ? null : {
+  id: 'synthetic-attempt', status: (state === 'outdated' ? 'completed' : state) as AdvisoryAttempt['status'],
+  updated_at: saved, failure_code: state === 'failed' ? 'audit_advisory_invalid_response' : null, outdated: state === 'outdated',
+  publication: (state === 'completed' || state === 'outdated') ? completed : null,
 };
 
+const callbacks = new Map<number, (message: unknown) => void>();
+let nextCallback = 0;
+let validConsent = '';
+let attempts = 0;
+const wait = (ms: number) => new Promise(resolve => window.setTimeout(resolve, ms));
 Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
-  invoke: async (command: string) => {
+  transformCallback: (callback: (message: unknown) => void) => {
+    callbacks.set(++nextCallback, callback);
+    return nextCallback;
+  },
+  unregisterCallback: (id: number) => callbacks.delete(id),
+  invoke: async (command: string, args: { id: string; consentId?: string; selectedModel?: string; automaticReloadDisabledConfirmed?: boolean; progress?: { id: number } }) => {
     switch (command) {
       case 'list_audits_for_notebook_v1': return [run];
       case 'get_audit_validation_v1': return report;
       case 'get_audit_context_v1': return scope;
       case 'get_audit_advisory_v1': return attempt;
+      case 'probe_audit_codex_v1': return {
+        installed: true, version: '0.172.0', authentication: 'chatgpt', route: 'native_chatgpt',
+        usage_safeguards_passed: flow !== 'blocked', blocking_reasons: flow === 'blocked' ? ['allowance_low'] : [],
+        models: [{ model: 'gpt-6.2-sol', display_name: 'GPT-6.2-Sol', is_default: true }], harness_id: 'fixture',
+      };
+      case 'prepare_audit_advisory_v1': {
+        const markdown = '# Revenue consistency\n\n> SELECT SUM(amount) / COUNT(*) FROM orders\n';
+        validConsent = flow === 'blocked' ? '' : crypto.randomUUID();
+        return { markdown, conservative_token_budget: new TextEncoder().encode(markdown).length,
+          recipient: 'OpenAI ChatGPT through the installed Codex CLI', trust_notice: 'The local harness may read files available to your Windows account.',
+          consent_id: validConsent || null, expires_in_seconds: validConsent ? 300 : null, selected_model: args.selectedModel,
+          blocking_reason: flow === 'blocked' ? 'audit_provider_allowance_low' : null };
+      }
+      case 'run_audit_advisory_v1': {
+        if (attempts++ || !validConsent || args.consentId !== validConsent || !args.automaticReloadDisabledConfirmed) {
+          throw new Error('Fixture rejected invalid or duplicate authorization');
+        }
+        validConsent = '';
+        const channel = callbacks.get(args.progress?.id ?? -1);
+        let index = 0;
+        const emit = (message: AdvisoryProgress) => channel?.({ index: index++, message });
+        emit('preflight');
+        await wait(350);
+        if (flow === 'admission') throw { code: 'audit_provider_allowance_low' };
+        attempt = { id: 'synthetic-attempt', status: 'running', updated_at: saved, failure_code: null, outdated: false, publication: null };
+        emit('claimed');
+        emit('connected');
+        emit('reviewing');
+        await wait(flow === 'cancel' ? 7500 : 1400);
+        if (attempt.status === 'cancel_requested') attempt = { ...attempt, status: 'cancelled' };
+        else if (flow === 'failure') attempt = { ...attempt, status: 'failed', failure_code: 'audit_advisory_invalid_response' };
+        else {
+          emit('response_received');
+          emit('finishing');
+          attempt = { ...attempt, status: 'completed', publication: completed };
+        }
+        channel?.({ index, end: true });
+        return attempt;
+      }
+      case 'cancel_audit_advisory_v1':
+        if (attempt?.status === 'running') attempt = { ...attempt, status: 'cancel_requested' };
+        return attempt;
       default: throw new Error(`Unsupported fixture command: ${command}`);
     }
   },

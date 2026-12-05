@@ -30,6 +30,11 @@ export type AdvisoryFinding = {
   statement: string; explanation: string; evidence_ids: string[];
   limitations: string[]; suggested_correction: string | null;
 };
+export type AdvisoryDisclosure = {
+  markdown: string; digest: string; conservative_token_budget: number; recipient: string; trust_notice: string;
+  consent_id: string | null; selected_model: string | null; expires_in_seconds: number | null; blocking_reason: string | null;
+};
+export type AdvisoryProgress = 'preflight' | 'claimed' | 'connected' | 'reviewing' | 'response_received' | 'finishing';
 export type AdvisoryEvidence =
   | { kind: 'cell'; cell_id: string }
   | { kind: 'record'; evidence_id: string }

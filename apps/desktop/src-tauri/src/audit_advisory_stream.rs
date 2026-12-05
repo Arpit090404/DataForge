@@ -13,7 +13,7 @@ const POLL: Duration = Duration::from_millis(25);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum Progress { Connected, Reviewing, ResponseReceived, Finishing }
+pub(crate) enum Progress { Preflight, Claimed, Connected, Reviewing, ResponseReceived, Finishing }
 
 #[derive(Deserialize)]
 #[serde(tag = "type")]
