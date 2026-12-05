@@ -18,11 +18,12 @@ for (const extension of ['.ts', '.tsx']) {
 const ui = path.resolve(__dirname, '../src/components/ui');
 const { Input } = require(path.join(ui, 'input.tsx'));
 const { Textarea } = require(path.join(ui, 'textarea.tsx'));
-const { Select, SelectRoot, SelectTrigger, SelectValue } = require(path.join(ui, 'select.tsx'));
+const { ChoiceSelect, Select, SelectRoot, SelectTrigger, SelectValue } = require(path.join(ui, 'select.tsx'));
 const { Badge } = require(path.join(ui, 'badge.tsx'));
 const { Button } = require(path.join(ui, 'button.tsx'));
 const { Accordion, AccordionItem, AccordionTrigger, AccordionContent } = require(path.join(ui, 'accordion.tsx'));
-const { Combobox, ComboboxTrigger } = require(path.join(ui, 'combobox.tsx'));
+const { Combobox, ComboboxInput, ComboboxTrigger } = require(path.join(ui, 'combobox.tsx'));
+const { SearchInputGroup } = require(path.join(ui, 'input-group.tsx'));
 const h = React.createElement;
 
 const compactButton = renderToStaticMarkup(h(Button, { size: 'xs', variant: 'primary', loading: true }, 'Creating project'));
@@ -30,6 +31,8 @@ assert.match(compactButton, /data-slot="button"/);
 assert.match(compactButton, /h-\[var\(--control-height-xs\)\]/);
 assert.match(compactButton, /aria-busy="true"/);
 assert.match(compactButton, /disabled=""/);
+assert.match(compactButton, /items-center justify-center/);
+assert.match(compactButton, /\bpy-0 text-center\b/);
 
 const auditAccordion = h(Accordion, { multiple: true },
   h(AccordionItem, { value: 'scope' }, h(AccordionTrigger, null, 'Reviewed scope'), h(AccordionContent, null, 'Pinned revision')),
@@ -48,6 +51,12 @@ assert.match(auditCombobox, /aria-label="Audit history"/);
 assert.match(auditCombobox, /role="combobox"/);
 assert.match(auditCombobox, /aria-haspopup="dialog"/);
 assert.match(auditCombobox, /aria-expanded="false"/);
+const historySearch = renderToStaticMarkup(h(Combobox, { items: [] },
+  h(SearchInputGroup, { borderless: true }, h(ComboboxInput, { 'aria-label': 'Search audit history' }))));
+assert.match(historySearch, /aria-label="Search audit history"/);
+assert.match(historySearch, /data-borderless="true"/);
+assert.match(historySearch, /input-group-input/);
+assert.match(historySearch, /input-group-addon/);
 
 const input = renderToStaticMarkup(h(Input, { defaultValue: 'draft', required: true, 'aria-invalid': true, 'aria-describedby': 'name-error' }));
 assert.match(input, /<input\b[^>]*value="draft"/);
@@ -72,8 +81,19 @@ const history = renderToStaticMarkup(h(SelectRoot, { items: [{ label: 'Revenue r
   h(SelectTrigger, { 'aria-label': 'Audit history' }, h(SelectValue))));
 assert.match(history, /aria-label="Audit history"/);
 assert.match(history, /Revenue review/);
+const choices = [{ label: 'Python', value: 'python' }, { label: 'SQL', value: 'sql' }];
+const labeledChoice = renderToStaticMarkup(h(ChoiceSelect, { size: 'small', items: choices, value: 'sql', 'aria-label': 'Code language', onValueChange: () => {} }));
+assert.match(labeledChoice, /role="combobox"/);
+assert.match(labeledChoice, /aria-label="Code language"/);
+assert.match(labeledChoice, />SQL<\/span>/);
+assert.match(labeledChoice, /h-\[var\(--control-height-small\)\]/);
+const unavailableChoice = renderToStaticMarkup(h(ChoiceSelect, { disabled: true, items: [], value: '', placeholder: 'Unavailable', onValueChange: () => {} }));
+assert.match(unavailableChoice, /disabled=""/);
+assert.match(unavailableChoice, />Unavailable<\/span>/);
 const badge = renderToStaticMarkup(h(Badge, { variant: 'changed' }, 'Outdated'));
 assert.match(badge, /data-slot="badge".*data-variant="changed".*>Outdated<\/span>/);
+const markedBadge = renderToStaticMarkup(h(Badge, { marker: true, variant: 'ready' }, 'Completed'));
+assert.match(markedBadge, /data-slot="status-marker" aria-hidden="true"[^>]*><\/span>Completed/);
 const sources = path.resolve(ui, '../..');
 for (const file of fs.readdirSync(sources, { recursive: true }).filter(name => /\.tsx?$/.test(name))) {
   assert.doesNotMatch(fs.readFileSync(path.join(sources, file), 'utf8'), /<button\b/, `${file} must use the shared Button for action buttons`);

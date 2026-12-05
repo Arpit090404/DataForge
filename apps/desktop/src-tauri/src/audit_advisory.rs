@@ -1,4 +1,4 @@
-//! Trusted BYOH. The spending gate precedes all inference and has no runtime override.
+//! Trusted BYOH. Each launch requires host-bound consent and a fresh subscription preflight.
 #[path = "audit_advisory_codex.rs"]
 mod codex;
 #[path = "audit_advisory_process.rs"]
@@ -19,7 +19,6 @@ use super::{context, validation};
 pub(crate) use codex::Diagnostic;
 pub(crate) use stream::Progress;
 
-const LIVE_INFERENCE: bool = false;
 const MARKDOWN_BYTES: usize = 48 * 1024;
 const SCHEMA: &str = include_str!("audit_advisory_schema.json");
 const RECIPIENT: &str = "OpenAI ChatGPT through the installed Codex CLI";
@@ -305,11 +304,7 @@ fn prepare(project: &Path, id: &str) -> Result<Disclosure> {
     Ok(prepare_on(&tx, project, id)?.disclosure)
 }
 
-pub(crate) fn probe() -> Result<Diagnostic> {
-    let mut diagnostic = codex::probe()?;
-    if !LIVE_INFERENCE { diagnostic.block_live_inference(); }
-    Ok(diagnostic)
-}
+pub(crate) fn probe() -> Result<Diagnostic> { codex::probe() }
 
 pub(crate) fn prepare_review(project: &Path, id: &str, selected_model: Option<&str>) -> Result<ReviewPreview> {
     prepare_review_with(&REVIEWS, project, id, selected_model, probe)
@@ -348,7 +343,6 @@ fn prepare_review_with(control: &ReviewControl, project: &Path, id: &str,
             preview.harness_id = Some(grant.harness_id.clone());
             preview.selected_model = Some(grant.selected_model.clone());
             preview.expires_in_seconds = Some(CONSENT_TTL.as_secs());
-            preview.blocking_reason = (!LIVE_INFERENCE).then(|| codex::BlockReason::LiveInferenceDisabled.code());
             *control.consent.lock().map_err(|_| storage_error())? = Some(grant);
         }
         Err(failure) => preview.blocking_reason = Some(failure.code),
@@ -397,9 +391,6 @@ impl Drop for Scratch {
 
 pub(crate) fn run(active_project: impl FnOnce() -> Result<PathBuf>, id: &str, consent_id: &str,
     automatic_reload_disabled_confirmed: bool, progress: impl FnMut(Progress)) -> Result<Attempt> {
-    if !LIVE_INFERENCE {
-        return Err(error("audit_advisory_spending_disabled", "Live Codex advisory review is disabled pending the purchased-credit policy decision."));
-    }
     let slot = REVIEWS.acquire()?;
     let project = active_project()?;
     run_authorized(slot, &project, id, consent_id, automatic_reload_disabled_confirmed, progress, probe,

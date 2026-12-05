@@ -6,7 +6,7 @@ import { menuItemClass, menuPopupClass } from './dropdown-menu';
 export const ContextMenu = Primitive.Root;
 export function ContextMenuTrigger({ onContextMenu, ...props }: ComponentPropsWithRef<typeof Primitive.Trigger>) {
   return <Primitive.Trigger data-slot="context-menu-trigger" {...props} onContextMenu={event => {
-    if (event.target instanceof Element && event.target.closest('input, textarea, select, [contenteditable="true"]')) {
+    if (event.target instanceof Element && event.target.closest('input, textarea, select, [data-slot="select-trigger"], [contenteditable="true"]')) {
       event.preventBaseUIHandler();
       event.stopPropagation();
       return;
@@ -18,7 +18,7 @@ export function ContextMenuTrigger({ onContextMenu, ...props }: ComponentPropsWi
 export function ContextMenuContent({ children }: { children: ReactNode }) {
   return <Primitive.Portal>
     <Primitive.Positioner className="z-50">
-      <Primitive.Popup data-slot="context-menu-content" className={menuPopupClass} onClick={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()}>{children}</Primitive.Popup>
+      <Primitive.Popup data-slot="context-menu-content" className={menuPopupClass} onClick={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()}><Primitive.Group>{children}</Primitive.Group></Primitive.Popup>
     </Primitive.Positioner>
   </Primitive.Portal>;
 }

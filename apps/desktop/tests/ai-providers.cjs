@@ -10,7 +10,7 @@ new Function('module', 'exports', compiled)(status, status.exports);
 const { codexStatus, admissionMessage, selectedModel, usageWindowLabel } = status.exports;
 
 const connected = { installed: true, authentication: 'chatgpt', route: 'native_chatgpt',
-  models: [{ model: 'codex-low', display_name: 'Codex Low', is_default: true }], blocking_reasons: ['live_inference_disabled'] };
+  models: [{ model: 'codex-low', display_name: 'Codex Low', is_default: true }], blocking_reasons: [] };
 assert.equal(codexStatus(connected), 'ChatGPT connected');
 assert.equal(selectedModel(connected, ''), 'codex-low');
 assert.equal(selectedModel(connected, 'retired'), 'codex-low');

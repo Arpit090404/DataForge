@@ -11,7 +11,7 @@ export function DropdownMenuContent({ children, className, align = 'end' }: { ch
   return <Menu.Portal>
     <Menu.Positioner align={align} sideOffset={4} positionMethod="fixed" className="z-50">
       <Menu.Popup data-slot="menu-content" onClick={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()} className={cn(menuPopupClass, className)}>
-        {children}
+        <Menu.Group>{children}</Menu.Group>
       </Menu.Popup>
     </Menu.Positioner>
   </Menu.Portal>;
@@ -22,5 +22,5 @@ export function DropdownMenuItem({ className, destructive, ...props }: Component
 }
 
 export function DropdownMenuSeparator() {
-  return <div role="separator" className="my-[var(--space-1)] h-px bg-[var(--color-border)]" />;
+  return <Menu.Separator className="my-[var(--space-1)] h-px bg-[var(--color-border)]" />;
 }

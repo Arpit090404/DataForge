@@ -5,12 +5,12 @@ import { forwardRef } from 'react';
 import { Tooltip, TooltipContent, TooltipTrigger } from './tooltip';
 
 const buttonVariants = cva(
-  'ui-button inline-flex shrink-0 items-center justify-center gap-[var(--space-2)] whitespace-nowrap rounded-[var(--radius-default)] border border-transparent px-[var(--space-control-x)] text-[length:var(--font-size-secondary)] font-[var(--font-weight-semibold)] leading-none cursor-pointer motion-safe:transition-colors focus-visible:outline-2 focus-visible:outline-[var(--color-focus-ring)] focus-visible:outline-offset-2 enabled:active:brightness-90 disabled:cursor-not-allowed disabled:opacity-50 aria-busy:cursor-progress aria-busy:opacity-70 [&_svg]:size-[var(--icon-size-default)] [&_svg]:shrink-0 [&_svg]:stroke-[length:var(--icon-stroke)]',
+  'ui-button box-border inline-flex shrink-0 items-center justify-center gap-[var(--space-2)] whitespace-nowrap rounded-[var(--radius-default)] border border-transparent px-[var(--space-control-x)] py-0 text-center align-middle text-[length:var(--font-size-secondary)] font-[var(--font-weight-semibold)] leading-none cursor-pointer motion-safe:transition-colors focus-visible:outline-2 focus-visible:outline-[var(--color-focus-ring)] focus-visible:outline-offset-2 enabled:active:brightness-90 disabled:cursor-not-allowed disabled:opacity-50 aria-busy:cursor-progress aria-busy:opacity-70 [&_svg]:size-[var(--icon-size-default)] [&_svg]:shrink-0 [&_svg]:stroke-[length:var(--icon-stroke)]',
   {
     variants: {
       variant: {
         primary: 'bg-[var(--color-action)] text-[var(--color-action-text)] enabled:hover:underline',
-        secondary: 'border-[var(--color-input-border)] bg-[var(--color-surface-elevated)] text-[var(--color-text-secondary)] enabled:hover:text-[var(--color-text)]',
+        secondary: 'border-[var(--color-input-border)] bg-[var(--color-surface-elevated)] text-[var(--color-text-secondary)] enabled:hover:bg-[var(--color-hover)] enabled:hover:text-[var(--color-text)]',
         ghost: 'bg-transparent text-[var(--color-text-muted)] enabled:hover:text-[var(--color-text)]',
         destructive: 'border-[var(--color-error-border)] bg-[var(--color-error-surface)] text-[var(--color-destructive)] enabled:hover:underline',
         icon: 'ui-button--icon border-0 bg-transparent text-[var(--color-text-muted)] enabled:hover:text-[var(--color-text)]',

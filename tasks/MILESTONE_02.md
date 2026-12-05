@@ -1,6 +1,6 @@
 # Milestone 2 — Local Analytical Audit
 
-**Status:** Planned, revised 2026-12-01. Replaces the former Codex integration milestone.
+**Status:** Implemented. See [progress.md](../progress.md) for verification.
 
 ## Goal
 

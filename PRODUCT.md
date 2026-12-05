@@ -14,7 +14,7 @@ Analysts, students, and researchers who author analyses and need to inspect thei
 
 ## Product Purpose
 
-DataForge is an analyst-controlled analytical workspace. Analysts author and run Notebook analyses, inspect sources and results, and manually request an Analytical Audit of selected cells. The planned Analytical Audit Layer combines deterministic validation with AI advisory reasoning to surface evidence-linked findings, uncertainties, and suggested corrections. An audit never certifies correctness.
+DataForge is an analyst-controlled analytical workspace. Analysts author and run Notebook analyses, inspect sources and results, and manually request an Analytical Audit of selected cells. Analytical Audit combines local deterministic validation with optional, explicitly authorized AI advisory review to surface evidence-linked findings, uncertainties, and suggested corrections. An audit never certifies correctness.
 
 Conversational data investigation is a separate planned feature for discussing questions and evidence. A conversation does not initiate an audit, authorize execution, change cells, or expand an audit's scope.
 

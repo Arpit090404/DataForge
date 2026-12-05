@@ -1,5 +1,29 @@
 # DataForge progress
 
+## Desktop control consistency (2026-12-05)
+
+The welcome screen's Create project button now uses the same secondary variant and hover behavior as Open project. `npm.cmd run build` and `npm.cmd run tauri:build` passed, and Impeccable reported no findings on changed files. The standard Windows executable includes the fix.
+
+Notebook Home and Audit History now use the Sources search Input Group. History keeps the popup frame and omits the inner search border. Notebook Home centers the sort value in the shared Select and uses the Open project secondary variant for New Notebook. The toolbar Audit action uses the white primary variant at the same 28 px height as Run All. Form controls, Notebook Home, sidebar search, and TypeScript checks passed. Impeccable reported no changed-file findings. Native interaction remains for manual verification.
+
+`npm.cmd run tauri:build` passed and updated the standard Windows executable with these follow-up fixes.
+
+Shared action buttons center their labels. Audit, provider, and source status markers share the Badge treatment. Notebook language, audit supporting context, and Codex model pickers use the existing shadcn Base UI Select, with the same option treatment as the other menus.
+
+All desktop frontend Node test scripts passed except the standalone Python kernel integration script, which requires an explicitly configured Python environment and was outside this UI check. Impeccable's changed-file scan reported no findings. Native interaction remains a manual check.
+
+`npm.cmd run build` passed. The Windows release build emitted a fresh executable. Once the usual output path was available, the verified binary replaced `apps/desktop/src-tauri/target/release/dataforge.exe`. Its SHA-256 matched the emitted binary, and the temporary `dataforge-ui.exe` was removed.
+
+## Guarded Analytical Audit release (2026-12-05)
+
+ADR 0003 adopts the native ChatGPT subscription route with guarded, user-managed spending controls. Settings and the authorization dialog explain that the safeguards reduce spending risk and cannot guarantee zero additional charges. Production review uses the existing host-bound, single-use grant and fresh provider admission. The host still requires the separate automatic reload confirmation, checks the local package and account, and permits a single running attempt with no automatic retries. Chat remains separate from audit reviews.
+
+`cargo test --locked --offline --manifest-path apps/desktop/src-tauri/Cargo.toml --lib` passed all 100 tests, including early rejection of missing reload confirmation and forged consent at the production entry point. `node spikes/codex-audit-feasibility/probe.mjs` passed the offline protocol proof. `npm.cmd run tauri:build` passed the frontend checks, TypeScript, Vite, and the optimized Rust build. The standalone release executable was verified on disk. This pass did not initiate live inference.
+
+**Windows production-adapter acceptance.** A disposable Rust test exercised the public preview and launch functions against a no-network Codex substitute and a copied synthetic project. A fresh purchased-credit check blocked an already-consented request before launch. Three subsequent fixture requests completed, failed, and cancelled in 5.42 s, 5.35 s, and 0.38 s. The completed review published one validated finding with a pinned cell citation. The failed and cancelled reviews published nothing. Reopening preserved all three outcomes, and changing the cited target marked the completed review outdated while retaining its finding. A consumed grant could not be replayed. The temporary test was removed after verification.
+
+**Native UI acceptance remains open for manual testing.** The standalone app opened the AI Providers dialog and displayed the synthetic connection, native subscription route, low-effort model, two usage windows, and spending disclosure. Further desktop automation stopped at the user's request. Target and context selection, the deterministic run and executive report, per-audit disclosure, review controls, evidence navigation, history and reopening, and operation without Codex still need native sign-off. The offline Rust and frontend checks cover parts of those paths independently. The release executable contains the production build.
+
 ## Analytical Audit AI review workflow
 
 After current local checks complete, the executive report and sidebar can open the AI review disclosure. The dialog shows the exact bounded Markdown, selected Codex model, cloud recipient, trusted harness filesystem permissions, and residual spending risk. The analyst authorizes that disclosure and independently confirms that automatic credit reload is off. Existing local checks and saved reports remain available when Codex is blocked or unavailable.
@@ -9,6 +33,8 @@ The Rust host issues a five-minute, single-use consent handle bound to the proje
 `cargo test --locked --offline --manifest-path apps/desktop/src-tauri/Cargo.toml --lib` passed all 100 tests. Synthetic subprocess tests covered exact Markdown delivery, progress, cancellation, evidence validation, publication, and rejection of expired, replayed, or mismatched consent. `npm.cmd run build` passed the frontend checks, TypeScript, and Vite. Rendered browser fixtures exercised disclosure, successful publication, fresh admission failure, execution failure, an unavailable launch, and sidebar cancellation. The dialog fit the 695 px viewport with its exact preview available. The browser fixtures mocked Tauri IPC. Impeccable's changed-file scan flagged one existing accent border outside this change.
 
 Production inference remains disabled under ADR 0003 pending the separate spending-policy decision. No live inference or native-window check was performed in this verification.
+
+**Local release.** `npm.cmd run tauri:build` passed and rebuilt `apps/desktop/src-tauri/target/release/dataforge.exe` with the AI review workflow. Verified the new executable on disk. Production inference remains disabled.
 
 ## Audit navigation cues and Notebook chrome (2026-12-05)
 

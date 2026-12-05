@@ -110,7 +110,7 @@ pub(crate) enum BlockReason {
     CliUnavailable, AuthenticationRequired, SubscriptionRouteRequired, ConfigurationUnsupported,
     AccountUnavailable, UsageMissing, UsageStale, AllowanceLow, PurchasedCreditsAvailable,
     ModelCatalogUnavailable, ModelSelectionRequired, AutomaticReloadConfirmationRequired,
-    ReviewInProgress, LiveInferenceDisabled,
+    ReviewInProgress,
 }
 
 impl BlockReason {
@@ -129,16 +129,11 @@ impl BlockReason {
             Self::ModelSelectionRequired => "audit_provider_model_selection_required",
             Self::AutomaticReloadConfirmationRequired => "audit_provider_reload_confirmation_required",
             Self::ReviewInProgress => "audit_provider_review_in_progress",
-            Self::LiveInferenceDisabled => "audit_advisory_spending_disabled",
         }
     }
 }
 
 impl Diagnostic {
-    pub(super) fn block_live_inference(&mut self) {
-        self.blocking_reasons.push(BlockReason::LiveInferenceDisabled);
-    }
-
     pub(super) fn harness_id(&self) -> Option<&str> {
         self.harness_id.as_deref()
     }
@@ -146,7 +141,7 @@ impl Diagnostic {
     pub(super) fn account_identity(&self) -> Option<[u8; 32]> { self.account_identity }
 
     pub(super) fn admission_block(&self) -> Option<BlockReason> {
-        self.blocking_reasons.iter().copied().find(|reason| *reason != BlockReason::LiveInferenceDisabled)
+        self.blocking_reasons.first().copied()
     }
 
     pub(super) fn supports_model(&self, selected: &str) -> bool {
@@ -773,7 +768,7 @@ mod tests {
             installed: true, version: Some("0.172.0".into()), authentication: Authentication::Chatgpt,
             route: Route::NativeChatgpt, restrictive_options_verified: true,
             global_instructions_present: false, usage_safeguards_passed: true,
-            blocking_reasons: vec![BlockReason::LiveInferenceDisabled], usage_windows: vec![],
+            blocking_reasons: vec![], usage_windows: vec![],
             models: vec![ModelChoice { model: "codex-low".into(), display_name: "Codex Low".into(), is_default: true }],
             harness_id: Some("synthetic-harness".into()), account_identity: None, executable: Some(PathBuf::from("codex.exe")),
             auth_store: None, environment: vec![("CODEX_HOME".into(), scratch.0.as_os_str().into())],

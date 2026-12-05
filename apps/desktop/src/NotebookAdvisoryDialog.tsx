@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { Button } from './components/ui/button';
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from './components/ui/dialog';
-import { Select } from './components/ui/select';
+import { ChoiceSelect } from './components/ui/select';
 import { admissionMessage, advisoryError, selectedModel, storedAuditModel, type CodexDiagnostic } from './aiProvidersStatus';
 import type { AdvisoryDisclosure } from './notebookAudit';
 
@@ -70,14 +70,12 @@ export function NotebookAdvisoryDialog({ auditId, onClose, onAuthorize }: {
         <DialogDescription>Inspect exactly what this audit will send before authorizing one cloud review.</DialogDescription>
         <div className="audit-disclosure-model">
           <label htmlFor="audit-review-model">Codex model</label>
-          <Select id="audit-review-model" value={provider?.model ?? ''} disabled={!provider?.diagnostic?.models.length}
-            onChange={event => {
+          <ChoiceSelect id="audit-review-model" value={provider?.model ?? ''} disabled={!provider?.diagnostic?.models.length}
+            items={provider?.diagnostic?.models.map(model => ({ value: model.model, label: model.display_name })) ?? []}
+            placeholder="Unavailable" onValueChange={model => {
               clearApproval();
-              if (provider) setProvider({ ...provider, model: event.target.value });
-            }}>
-            {!provider?.diagnostic?.models.length && <option value="">Unavailable</option>}
-            {provider?.diagnostic?.models.map(model => <option key={model.model} value={model.model}>{model.display_name}</option>)}
-          </Select>
+              if (provider) setProvider({ ...provider, model });
+            }}/>
         </div>
         {provider && (provider.diagnostic ? blockers.length > 0 && <ul className="audit-disclosure-blockers">
           {blockers.map(reason => <li key={reason}>{reason}</li>)}
@@ -92,7 +90,7 @@ export function NotebookAdvisoryDialog({ auditId, onClose, onAuthorize }: {
         <fieldset className="audit-disclosure-consent" disabled={!consent}>
           <legend>Authorization for this review</legend>
           <p>{disclosure?.trust_notice ?? 'The selected context goes to OpenAI cloud inference through the installed Codex CLI. The harness may read files available to your Windows account.'}</p>
-          <p>DataForge checks subscription allowance and purchased credits again at launch. These checks reduce spending risk but cannot guarantee that only included allowance is used.</p>
+          <p>DataForge checks subscription allowance and purchased credits again at launch. These safeguards reduce spending risk and cannot guarantee zero additional charges.</p>
           <label className="ai-provider-confirm"><input type="checkbox" checked={accepted} onChange={event => setAccepted(event.target.checked)}/>
             <span>I approve this exact disclosure and accept the harness permissions and residual spending risk.</span></label>
           <label className="ai-provider-confirm"><input type="checkbox" checked={reloadOff} onChange={event => setReloadOff(event.target.checked)}/>

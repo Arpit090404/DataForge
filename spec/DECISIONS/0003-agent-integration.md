@@ -1,8 +1,8 @@
 # ADR 0003: Trusted Bring Your Own Harness
 
-- Status: Adopt the trusted, analyst-owned Codex harness for standalone Analytical Audit. Offline feasibility is verified. Live inference remains blocked on the purchased-credit policy. App Server remains a separate conversation candidate. Custom OAuth, ACP, and strict OS isolation are deferred.
+- Status: Adopt the trusted, analyst-owned Codex harness and native ChatGPT subscription routing for standalone Analytical Audit, with guarded, user-managed spending controls. App Server remains a separate conversation candidate. Custom OAuth, ACP, and strict OS isolation are deferred.
 - Date: 2026-11-12
-- Revised: 2026-12-04
+- Revised: 2026-12-05
 
 ## Current decision
 
@@ -16,15 +16,15 @@ T3 Code supports a manually configured authenticated Codex installation and a di
 
 ## Authentication and routing
 
-Leave credential storage and refresh with Codex. Before any live run, verify official ChatGPT authentication and native subscription routing for the same binary and effective configuration as the invocation. Reject API-key auth, inherited key overrides, custom endpoints, and any paid fallback. DataForge does not copy credentials or call internal endpoints. Sign-in and native routing alone do not establish included-plan-only usage. Purchased credits and automatic reload remain unresolved. The spending policy must be resolved before live inference. [Codex authentication](https://learn.chatgpt.com/docs/auth) · [Paid credits and reload](https://help.openai.com/en/articles/12642688)
+Leave credential storage and refresh with Codex. Before any live run, verify official ChatGPT authentication and native subscription routing for the same binary and effective configuration as the invocation. Reject API-key auth, inherited key overrides, custom endpoints, and separately billed fallbacks. DataForge leaves credit purchases, automatic reload, and paid resets under the analyst's control. [Codex authentication](https://learn.chatgpt.com/docs/auth) · [Paid credits and reload](https://help.openai.com/en/articles/12642688)
 
 The previous no-go applied to a package-only execution boundary. The trusted-harness decision revises that requirement and retains the prior read-isolation finding. The direct OAuth assessment remains historical and supplies no spending guarantee for `codex exec`.
 
 ## Subscription usage safeguards (2026-12-04)
 
-Before each intended audit request, the Rust host starts a fresh read-only Codex App Server diagnostic for the selected binary. It checks ChatGPT authentication, native subscription routing, restrictive effective configuration, and `account/rateLimits/read`. Admission requires `ordinaryUsageAllowed`, current usage windows with at least 15% remaining in every reported applicable bucket, and explicit metadata showing no purchased-credit balance or availability. Missing, malformed, expired, or unavailable account/usage information blocks. The analyst must separately confirm that automatic credit reload is disabled. One active advisory review is permitted; submissions use the existing 48 KiB context limit, low reasoning effort, standard service tier, and no automatic retry. Typed block reasons are returned for a later settings UI.
+Before each audit request, the Rust host checks a single-use consent grant for the exact Markdown, recipient, model, verified account, and trusted harness. The analyst separately confirms that automatic credit reload is disabled. The host starts a fresh read-only Codex App Server diagnostic for the selected binary. It checks ChatGPT authentication, native subscription routing, restrictive effective configuration, and `account/rateLimits/read`. Admission requires `ordinaryUsageAllowed`, current usage windows with at least 15% remaining in every reported applicable bucket, and explicit metadata showing no purchased-credit balance or availability. Missing, malformed, expired, or unavailable account or usage information blocks admission. One active advisory review is permitted. Submissions use the existing 48 KiB context limit, low reasoning effort, standard service tier, and no automatic retry. Provider settings and the disclosure show typed block reasons.
 
-These checks reduce risk but are not a provider-enforced included-allowance-only spending limit. Account status and credit settings can change after the read; Codex does not provide DataForge with a request-level refusal of purchased credits. Live inference remains disabled pending a separately reviewed spending decision. [Codex 0.172 account protocol](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/app-server-protocol/src/protocol/v2/account.rs)
+These safeguards reduce spending risk and cannot guarantee zero additional charges. Account status and credit settings can change after the check, and Codex provides no request-level refusal of purchased credits. The disclosure explains the residual risk before the analyst authorizes the review. Production reviews are enabled only through the consent and fresh admission gates. Development and acceptance tests require separate authorization for any live inference. [Codex 0.172 account protocol](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/app-server-protocol/src/protocol/v2/account.rs)
 
 ## Historical ACP decision
 
