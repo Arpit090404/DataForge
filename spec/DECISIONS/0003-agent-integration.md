@@ -26,6 +26,10 @@ Before each audit request, the Rust host checks a single-use consent grant for t
 
 These safeguards reduce spending risk and cannot guarantee zero additional charges. Account status and credit settings can change after the check, and Codex provides no request-level refusal of purchased credits. The disclosure explains the residual risk before the analyst authorizes the review. Production reviews are enabled only through the consent and fresh admission gates. Development and acceptance tests require separate authorization for any live inference. [Codex 0.172 account protocol](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/app-server-protocol/src/protocol/v2/account.rs)
 
+## Conversational milestone relationship (2026-12-05)
+
+[ADR 0013](0013-conversational-investigation.md) proposes installed Codex App Server for persistent conversation turns. This does not replace the implemented one-shot `codex exec` audit transport or weaken subscription-only routing and guarded spending admission. Each conversation send and provider-bound tool result needs its own disclosure and fresh route/usage check. App Server thread support and effective restrictions must be proven on a pinned installed version before release; T3 Code's broader orchestration and managed OAuth are not DataForge requirements.
+
 ## Historical ACP decision
 
 The original choice used Codex through ACP and proposed MCP for application-owned analytics. The pinned spike demonstrated streaming, turn cancellation, and same-process reload against a mock. Live subscription authentication, shell denial, project-file isolation, and process-tree cancellation remain unproved. ACP adds an adapter without removing Codex's local capabilities. The [feasibility record](0012-investigation-lifecycle.md#phase-4-feasibility-record-2026-12-01-paused-not-the-active-roadmap) remains historical. [Spike report](../../spikes/acp-feasibility/README.md)

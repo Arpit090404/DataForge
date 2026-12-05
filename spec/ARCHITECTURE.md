@@ -1,6 +1,6 @@
 # System architecture
 
-**Status:** Revised 2026-12-01. Local Notebook/analytics and investigation Phases 1–3 are implemented. Analytical Audit is proposed; ACP feasibility is paused. Full worker, storage ownership, and recovery gates remain open.
+**Status:** Revised 2026-12-05. Notebook, investigation Phases 1–3, Analytical Audit, and guarded Codex advisory review are implemented. Conversation is planned under ADR 0013; ACP feasibility is paused. Full worker, storage ownership, and recovery gates remain open.
 
 ## Goals
 
@@ -9,11 +9,11 @@ Support analyst-authored work, manually initiated audit, and a separate conversa
 ## Modules and ownership
 
 - **React/TypeScript frontend:** Notebook authoring, transient target/context selection, scope and disclosure confirmation, accessible review progress and findings. It supplies identities and choices, not authoritative evidence bodies.
-- **Tauri/Rust host:** project SQLite, Notebook records, named results, evidence, investigations, existing analytical authorization and embedded typed DuckDB operations. The planned audit module assembles and pins review material, validates scope/disclosure, runs deterministic checks, validates citations, and derives freshness behind a small prepare/confirm/start/read/cancel interface.
-- **Advisory provider adapter (planned):** sends only the confirmed bounded package and returns structured advice. No cell-edit, execution, shell, filesystem, SQL, Python, or arbitrary tool interface is exposed to the model. Transport remains undecided; ACP is not required.
+- **Tauri/Rust host:** project SQLite, Notebook records, named results, evidence, investigations, analytical authorization, embedded typed DuckDB operations, and the implemented audit module. Audit assembles pinned material, validates scope/disclosure and citations, runs deterministic checks, and derives freshness.
+- **Audit provider adapter (implemented):** sends one approved bounded package through trusted installed `codex exec` and publishes validated advisory findings after guarded subscription admission. It offers no DataForge edit or execution tools.
 - **Trusted Notebook execution (implemented):** explicit analyst Run actions use existing SQL child/Python kernel paths. Python retains ordinary user privileges; neither path is an autonomous-agent sandbox.
-- **Persistence:** existing SQLite metadata, DuckDB representations, and content-addressed result/output storage. Audit snapshots/references require a future migration and reuse retention rules; there is no second evidence or execution store.
-- **Conversational investigation (separate, planned):** user-directed dialogue with separate history and disclosure scope. Explicit evidence links may be shared; conversation cannot trigger audits or inherit their grants.
+- **Persistence:** existing SQLite schema 15 metadata, DuckDB representations, content-addressed result/output storage, and audit records. Conversation needs a future schema migration; it must not create a second evidence, result, or execution store.
+- **Conversational investigation (separate, planned):** durable project-owned turns, grants, and answers with installed Codex App Server as initial candidate. A replaceable provider thread supplies continuity; Rust owns records, disclosure, citations, authorization, and publication. See [ADR 0013](DECISIONS/0013-conversational-investigation.md).
 
 ## Audit event flow
 
@@ -29,7 +29,7 @@ Frontend-host contracts remain typed/versioned, with correlation IDs, bounds, er
 
 ## Recovery and trust limits
 
-Existing project reopen marks unfinished analytical executions interrupted and reconciles linked steps. Audit recovery must similarly retain completed reviews, mark unfinished requests interrupted, reject late responses, and require manual confirmation before retry. Provider history is supplementary; it cannot rewrite evidence. Completion and freshness are independent.
+Existing project reopen marks unfinished analytical executions interrupted and reconciles linked steps. Audit recovery retains completed reviews, marks unfinished requests interrupted, rejects late responses, and requires manual confirmation before retry. Conversation must persist app turns before provider effects, mark uncertain interrupted work, and require reconciliation or a fresh authorized turn; provider history is supplementary and cannot rewrite evidence. Completion and freshness are independent.
 
 Exclusive project ownership, cross-store orphan reconciliation, full worker fencing, and tested Windows isolation remain unresolved under ADR 0009. Existing notebooks may contain untracked Python input or mutable kernel state; saved output does not prove reproducibility. Audit advice never certifies correctness.
 

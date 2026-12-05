@@ -1,6 +1,6 @@
 # DataForge roadmap
 
-**Status:** Revised 2026-12-05. Local Analytical Audit and guarded Codex advisory review are implemented. Release acceptance is tracked in [progress.md](../progress.md). ACP feasibility is paused.
+**Status:** Revised 2026-12-05. Local Analytical Audit and guarded Codex advisory review are implemented; the analyst reports completed manual acceptance. Conversational Data Investigation is the next planned milestone. ACP feasibility is paused.
 
 ## Existing foundation
 
@@ -16,9 +16,16 @@ Milestone 1 retains its historical foundation criteria. Trusted Notebook executi
 
 [MILESTONE_03.md](MILESTONE_03.md) defines acceptance. The implementation uses exact scope and disclosure confirmations, the bounded Codex CLI transport, structured evidence-linked findings, cancellation, and failure and reopening behavior. Deterministic checks work independently of Codex. [ADR 0003](../spec/DECISIONS/0003-agent-integration.md) defines the trust, routing, and spending controls.
 
-## Later — Conversational data investigation
+## Milestone 4 — Conversational Data Investigation
 
-Design a distinct user-directed conversation workflow after the audit foundation. Reuse project identities and explicit evidence links, but keep conversation history, initiation, disclosure grants, and answers separate from audit scope and findings. No automatic audits or autonomous analytical execution. Any future typed analytical action must reuse host authorization and execution infrastructure under a separately reviewed scope.
+[The conversation specification](../spec/CONVERSATIONAL_INVESTIGATION.md) and [ADR 0013](../spec/DECISIONS/0013-conversational-investigation.md) define a project-owned workflow with installed Codex App Server as the initial provider candidate. Reuse investigations, typed DuckDB execution, stable evidence, and ADR 0003 subscription admission. Keep conversation turns, grants, and answers separate from audit scope, grants, and findings. No automatic audits, Notebook execution, or autonomous analytical execution.
+
+1. **Durable local conversation:** migrate project SQLite for conversations, ordered messages/turns, statuses, and explicit evidence references; build Chats list, composer shell, saved-history/reopen, and offline reading. No provider send yet.
+2. **Guarded App Server turns:** pin and prove a supported Windows Codex version; implement host-owned exact disclosure and per-turn subscription admission, thread start/resume, bounded streaming, terminal publication, stop, account/project switching, and recovery. Use synthetic data for authorized live proof.
+3. **Read-only evidence:** expose bounded, grant-checked project evidence/result reads; validate assistant citations and show links, limitations, and unavailable records in Chat and inspector. Preserve Notebook navigation and state.
+4. **Approved typed analysis:** add one narrow model proposal for the existing rows/group request, explicit analyst approval, host claim/execution, bounded result delivery, cancellation, and evidence linkage. Keep free-form SQL/Python and Notebook mutation unavailable to the model.
+
+Advance each phase only after migrations, negative permission tests, interruption/reopen behavior, and native UI acceptance for that phase. Do not import T3 Code's orchestration framework or build a custom harness.
 
 ## Advancement gates
 

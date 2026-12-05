@@ -1,5 +1,15 @@
 # DataForge progress
 
+## Conversational investigation handoff (2026-12-05)
+
+Documentation now identifies Analytical Audit and guarded Codex advisory review as implemented, and conversational investigation as the next separate milestone. Chat currently has an inactive Chats list and composer, with no conversation persistence or provider turn implementation. Existing project investigations, evidence links, bounded analytics, and Codex diagnostics offer reusable host infrastructure, but audit grants, payloads, findings, and `codex exec` runs do not grant conversation authority. No application code or tests changed in that documentation pass.
+
+## Analytical Audit manual acceptance and conversation planning (2026-12-05)
+
+The analyst reports PASS for all manual acceptance items: multi-cell target marking; suggested supporting context and scope confirmation; local checks and findings; report readability and spacing; navigation to cited cells; evidence, limitations, and technical details; Notebook state on return; AI Providers refresh, model choice, and subscription indicators; disclosure preview; one authorized non-sensitive review; advisory findings and evidence links; outdated status after cell edit; history after project reopen; and local audits without an available provider. These are analyst-reported native acceptance outcomes, not checks repeated in this documentation pass. The earlier open-native-sign-off note below is historical and superseded by this report. The live review's exact Codex version, usage snapshot, and charge outcome were not recorded with this checklist; do not infer a spending guarantee from PASS.
+
+Planned [Conversational Data Investigation](spec/CONVERSATIONAL_INVESTIGATION.md) and [ADR 0013](spec/DECISIONS/0013-conversational-investigation.md) use project-owned conversations and installed Codex App Server as the initial provider candidate. They specify separate per-turn consent and guarded admission, host-approved typed operations, evidence-backed answers, cancellation/reopen, Notebook navigation, and four small phases in [the roadmap](tasks/ROADMAP.md). No application code, schema migration, App Server compatibility probe, live conversation, or native conversation test was performed in this planning pass.
+
 ## AI review progress trace (2026-12-05)
 
 The full report trace uses 80% opacity while running and after completion.

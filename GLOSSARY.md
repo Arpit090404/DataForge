@@ -63,5 +63,14 @@ An advisory change with rationale that the analyst may choose to apply and run m
 **Conversational data investigation**:
 A separate user-directed dialogue about data questions and evidence. Its messages do not initiate **Audit runs** or confer editing, execution, or disclosure authority.
 
-**Agent session**:
-A provider conversation associated with an **Investigation**, independent of its durable analytical record. Agent sessions are outside the active audit workflow.
+**Conversation**:
+A durable, project-owned dialogue linked to one **Investigation**. Its messages and evidence links remain available independently of a provider session.
+
+**Conversation turn**:
+One analyst message and its attempted response, with an outcome that may be completed, cancelled, failed, or uncertain after interruption.
+
+**Provider session**:
+A provider-owned continuity handle associated with a **Conversation**. It is replaceable and does not define the durable analytical record.
+
+**Analytical proposal**:
+A suggested, typed operation awaiting the analyst's explicit approval. A proposal alone cannot create an **Execution**.
