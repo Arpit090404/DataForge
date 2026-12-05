@@ -14,20 +14,32 @@ export const Select = forwardRef<HTMLSelectElement, SelectHTMLAttributes<HTMLSel
 export const SelectRoot = SelectPrimitive.Root;
 export const SelectValue = SelectPrimitive.Value;
 
-export function SelectTrigger({ className, children, ...props }: ComponentProps<typeof SelectPrimitive.Trigger>) {
-  return <SelectPrimitive.Trigger {...props} render={<Button variant="secondary"/>} className={cn(fieldStyles, 'base-select-trigger ui-select', className)}>
+export function SelectTrigger({ className, children, size = 'default', ...props }: ComponentProps<typeof SelectPrimitive.Trigger> & { size?: 'default' | 'small' }) {
+  return <SelectPrimitive.Trigger {...props} data-slot="select-trigger" render={<Button variant="secondary" size={size}/>} className={cn(fieldStyles, 'base-select-trigger ui-select', className)}>
     {children}<SelectPrimitive.Icon><ChevronDown aria-hidden="true"/></SelectPrimitive.Icon>
   </SelectPrimitive.Trigger>;
 }
 
 export function SelectContent({ children }: { children: React.ReactNode }) {
   return <SelectPrimitive.Portal>
-    <SelectPrimitive.Positioner align="start" alignItemWithTrigger={false} sideOffset={4} className="z-50">
-      <SelectPrimitive.Popup className={cn(menuPopupClass, 'base-select-popup')}>
-        <SelectPrimitive.List>{children}</SelectPrimitive.List>
+    <SelectPrimitive.Positioner align="start" alignItemWithTrigger={false} sideOffset={4} className="z-[70]">
+      <SelectPrimitive.Popup className={cn(menuPopupClass, 'base-select-popup')} onClick={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()}>
+        <SelectPrimitive.List><SelectPrimitive.Group>{children}</SelectPrimitive.Group></SelectPrimitive.List>
       </SelectPrimitive.Popup>
     </SelectPrimitive.Positioner>
   </SelectPrimitive.Portal>;
+}
+
+type Choice = { value: string; label: string; disabled?: boolean };
+
+export function ChoiceSelect({ items, value, onValueChange, disabled, placeholder, ...trigger }:
+  Pick<ComponentProps<typeof SelectTrigger>, 'id' | 'aria-label' | 'className' | 'size'> & {
+    items: Choice[]; value: string; onValueChange: (value: string) => void; disabled?: boolean; placeholder?: string;
+  }) {
+  return <SelectRoot items={items} value={value || null} disabled={disabled} onValueChange={next => { if (next !== null) onValueChange(next); }}>
+    <SelectTrigger {...trigger}><SelectValue placeholder={placeholder}/></SelectTrigger>
+    <SelectContent>{items.map(item => <SelectItem key={item.value} value={item.value} disabled={item.disabled}>{item.label}</SelectItem>)}</SelectContent>
+  </SelectRoot>;
 }
 
 export function SelectItem({ children, ...props }: ComponentProps<typeof SelectPrimitive.Item>) {

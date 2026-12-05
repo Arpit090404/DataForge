@@ -15,8 +15,16 @@ const badgeVariants = cva('inline-flex items-center rounded-[var(--radius-small)
   defaultVariants: { variant: 'outline' },
 });
 
-type BadgeProps = ComponentPropsWithRef<'span'> & VariantProps<typeof badgeVariants>;
+type BadgeProps = ComponentPropsWithRef<'span'> & VariantProps<typeof badgeVariants> & { marker?: boolean };
 
-export const Badge = forwardRef<HTMLSpanElement, BadgeProps>(function Badge({ variant, className, ...props }, ref) {
-  return <span ref={ref} data-slot="badge" data-variant={variant ?? 'outline'} className={cn(badgeVariants({ variant }), className)} {...props}/>;
+const markerColors = { ready: 'text-[var(--color-success)]', changed: 'text-[var(--color-warning)]', missing: 'text-[var(--color-error)]' };
+
+export function StatusMarker({ status }: { status?: keyof typeof markerColors }) {
+  return <span data-slot="status-marker" aria-hidden="true" className={cn('inline-block size-[var(--space-2)] shrink-0 rounded-full bg-current', status && markerColors[status])}/>;
+}
+
+export const Badge = forwardRef<HTMLSpanElement, BadgeProps>(function Badge({ variant, className, marker, children, ...props }, ref) {
+  return <span ref={ref} data-slot="badge" data-variant={variant ?? 'outline'} className={cn(badgeVariants({ variant }), marker && 'gap-[var(--space-1)]', className)} {...props}>
+    {marker && <StatusMarker/>}{children}
+  </span>;
 });

@@ -3,7 +3,7 @@ import { Check } from 'lucide-react';
 import { cn } from 'cn';
 import type { ComponentProps, ReactNode } from 'react';
 import { menuItemClass, menuPopupClass } from './dropdown-menu';
-import { fieldStyles } from './field-styles';
+import { InputGroupInput } from './input-group';
 
 export const Combobox = Primitive.Root;
 export const ComboboxTrigger = Primitive.Trigger;
@@ -20,8 +20,8 @@ export function ComboboxContent({ children, className }: { children: ReactNode; 
   </Primitive.Portal>;
 }
 
-export function ComboboxInput({ className, ...props }: ComponentProps<typeof Primitive.Input>) {
-  return <Primitive.Input {...props} className={cn(fieldStyles, 'h-[var(--control-height-small)] px-[var(--space-2)]', className)}/>;
+export function ComboboxInput(props: Omit<ComponentProps<typeof Primitive.Input>, 'render'>) {
+  return <Primitive.Input {...props} render={<InputGroupInput/>}/>;
 }
 
 export function ComboboxItem({ children, className, ...props }: ComponentProps<typeof Primitive.Item>) {

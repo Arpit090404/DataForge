@@ -11,9 +11,10 @@ import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator,
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from './components/ui/dropdown-menu';
 import { ConfirmationDialog } from './components/ui/dialog';
 import { Input } from './components/ui/input';
+import { InputGroupInput, SearchInputGroup } from './components/ui/input-group';
 import { Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator } from './components/ui/breadcrumb';
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from './components/ui/popover';
-import { Select } from './components/ui/select';
+import { ChoiceSelect, Select } from './components/ui/select';
 import { Textarea } from './components/ui/textarea';
 import { Tooltip, TooltipContent, TooltipTrigger } from './components/ui/tooltip';
 import { Markdown } from './Markdown';
@@ -31,7 +32,7 @@ import { buildNotebookRequest, configurationFromExecution, defaultConfiguration 
 import type { Column, Configuration } from './notebookAnalysis';
 import { nextResultPage, previousResultPage, resultRowRange, savedResultPage } from './notebookResultPage';
 import type { ResultPage } from './notebookResultPage';
-import { BookOpen, BookmarkCheck, Check, ChevronDown, CircleCheck, CircleX, Clock3, Code2, Cpu, Ellipsis, ListVideo, LoaderCircle, Play, Plus, RotateCcw, Search, Square, Type } from 'lucide-react';
+import { BookOpen, BookmarkCheck, Check, ChevronDown, CircleCheck, CircleX, Clock3, Code2, Cpu, Ellipsis, ListVideo, LoaderCircle, Play, Plus, RotateCcw, Square, Type } from 'lucide-react';
 
 type Execution = { id: string; dataset_id: string; operation_type: string; parameters: string; started_at: string; completed_at: string | null; status: string; result_row_count: number | null; error_summary: string | null; duckdb_version: string | null; source_fingerprint: string };
 type Result = { execution: Execution; columns: { name: string; data_type: string }[]; rows: (string | null)[][]; total_rows: number | null; has_more: boolean; restored?: boolean };
@@ -729,9 +730,18 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
   const saveStatus = savingNotebook ? 'Saving…' : dirty ? 'Unsaved changes' : 'Saved';
   return <><div ref={notebook ? undefined : notebookViewport} hidden={auditReportOpen} className={`notebook-workspace ${notebook ? 'notebook-editor' : 'notebook-home'}`} onKeyDown={onKeyDown}>
     {!notebook ? <>
-      <div className="notebook-heading"><span className="eyebrow">{projectName ?? 'Current project'}</span><div className="notebook-heading-title"><h1>Notebooks</h1><Button variant="primary" size="small" disabled={busy || listStatus !== 'ready'} onClick={() => void action(async () => { await saveHomeRename(); const next = await invoke<Notebook>('create_notebook', { title: 'Untitled Notebook' }); setNotebook(next); setTitle(next.title); setSelectedId(null); setEditingId(null); setAuditDraft(null); setAuditMarkedIds([]); setAuditContext([]); setAuditObjective(''); setTargetResultId(null); setAnalysisSourceId(''); setAnalysisResult(null); setConfiguration(defaultConfiguration()); await refresh(); })}><Plus size={16}/> New Notebook</Button></div><p>Keep notes, code, and saved analytical results together.</p></div>
+      <div className="notebook-heading"><span className="eyebrow">{projectName ?? 'Current project'}</span><div className="notebook-heading-title"><h1>Notebooks</h1><Button variant="secondary" size="small" disabled={busy || listStatus !== 'ready'} onClick={() => void action(async () => { await saveHomeRename(); const next = await invoke<Notebook>('create_notebook', { title: 'Untitled Notebook' }); setNotebook(next); setTitle(next.title); setSelectedId(null); setEditingId(null); setAuditDraft(null); setAuditMarkedIds([]); setAuditContext([]); setAuditObjective(''); setTargetResultId(null); setAnalysisSourceId(''); setAnalysisResult(null); setConfiguration(defaultConfiguration()); await refresh(); })}><Plus size={16}/> New Notebook</Button></div><p>Keep notes, code, and saved analytical results together.</p></div>
       {error && <div className="inline-error" role="alert">{error}</div>}
-      <div className="notebook-home-controls"><label className="notebook-search"><Search size={16}/><span className="sr-only">Search notebooks</span><Input disabled={listStatus !== 'ready'} value={search} onChange={event => setSearch(event.target.value)} placeholder="Search notebooks" /></label><label className="notebook-sort"><span className="sr-only">Sort notebooks</span><Select disabled={listStatus !== 'ready'} value={sort} onChange={event => setSort(event.target.value as 'modified' | 'name')}><option value="modified">Last modified</option><option value="name">Name</option></Select></label></div>
+      <div className="notebook-home-controls">
+        <SearchInputGroup className="notebook-search">
+          <InputGroupInput aria-label="Search notebooks" disabled={listStatus !== 'ready'} value={search}
+            onChange={event => setSearch(event.target.value)} onKeyDown={event => { if (event.key === 'Escape') setSearch(''); }}
+            placeholder="Search notebooks"/>
+        </SearchInputGroup>
+        <ChoiceSelect className="notebook-sort" aria-label="Sort notebooks" size="small" disabled={listStatus !== 'ready'} value={sort}
+          items={[{ value: 'modified', label: 'Last modified' }, { value: 'name', label: 'Name' }]}
+          onValueChange={value => setSort(value as 'modified' | 'name')}/>
+      </div>
       <div className="notebook-home-list">{listStatus === 'loading' ? <div className="notebook-home-loading" role="status">Loading notebooks…</div>
         : listStatus === 'error' || listStatus === 'retrying' ? <div className="notebook-home-empty" role={listStatus === 'error' ? 'alert' : 'status'}><h2>Could not load notebooks</h2><p>{listError || 'Try again.'}</p><Button loading={listStatus === 'retrying'} onClick={() => void loadList('retry')}>{listStatus === 'retrying' ? 'Retrying…' : 'Retry'}</Button></div>
           : <>{visibleNotebooks.length > 0 && <div className="notebook-home-columns"><span>Name</span><span className="notebook-home-date-heading">Modified</span><span className="notebook-home-count-heading">Cells</span><span className="sr-only">Actions</span></div>}{visibleNotebooks.map(item => {
@@ -789,7 +799,7 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
             </div>
             {runAllProgress && <Button variant="secondary" size="small" aria-label="Stop running cells" onClick={() => void stopExecution()}><Square aria-hidden="true"/> Stop</Button>}
             {runAllProgress && <span className="notebook-save-status" role="status">Running {runAllProgress.current} of {runAllProgress.total}</span>}
-          <Button variant="secondary" size="xs" aria-label={`Configure audit, ${auditMarkedIds.length} marked cells`} disabled={busy || auditBusy || (!auditMarkedIds.length && !auditDraft)} onClick={() => { setAuditError(''); setAuditDialogOpen(true); }}><BookmarkCheck aria-hidden="true"/> Audit {auditMarkedIds.length}</Button>
+          <Button variant="primary" size="small" aria-label={`Configure audit, ${auditMarkedIds.length} marked cells`} disabled={busy || auditBusy || (!auditMarkedIds.length && !auditDraft)} onClick={() => { setAuditError(''); setAuditDialogOpen(true); }}><BookmarkCheck aria-hidden="true"/> Audit {auditMarkedIds.length}</Button>
             <Button ref={auditHistoryButton} variant="ghost" size="small" onClick={showAudits}>Audit history</Button>
             {auditNotice && <span className="notebook-save-status" role="status">{auditNotice}</span>}
             <span className="notebook-save-status" role="status">{saveStatus}</span>
@@ -856,9 +866,9 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
               <Item destructive disabled={busy} onClick={() => setPendingDelete({ kind: 'cell', id: block.id })}>Delete</Item>
         </>;
         return <Fragment key={block.id}><InsertionSlot disabled={busy} location={`before cell ${index + 1}`} insert={kind => void action(() => insert(kind, block.id, 'before'))}/><ContextMenu><ContextMenuTrigger render={<section/>} ref={element => { cellRefs.current[block.id] = element; }} tabIndex={selected ? 0 : -1} aria-label={`${label} cell ${index + 1}`} className={`notebook-block${block.kind === 'code' ? ' notebook-block--code' : ''}${selected ? ' selected' : ''}${editing ? ' editing' : ''}`} onClick={event => onCellClick(event, block.id)}>
-          <div className={`notebook-block-toolbar${changed || deleteArmed === block.id ? ' has-state' : ''}`}>{(changed || deleteArmed === block.id) && <span className="notebook-cell-state">{changed && <em>Unsaved</em>}{deleteArmed === block.id && <em>Press D again to delete</em>}</span>}{block.kind === 'code' && <Select aria-label={`Language for code cell ${index + 1}`} value={language ?? 'python'} disabled={busy}
-              onChange={event => {
-                const value = event.target.value;
+          <div className={`notebook-block-toolbar${changed || deleteArmed === block.id ? ' has-state' : ''}`}>{(changed || deleteArmed === block.id) && <span className="notebook-cell-state">{changed && <em>Unsaved</em>}{deleteArmed === block.id && <em>Press D again to delete</em>}</span>}{block.kind === 'code' && <ChoiceSelect aria-label={`Language for code cell ${index + 1}`} value={language ?? 'python'} disabled={busy} size="small"
+              items={[{ value: 'python', label: 'Python' }, { value: 'sql', label: 'SQL' }]}
+              onValueChange={value => {
                 if (value !== 'python' && value !== 'sql') return;
                 setLanguages(current => {
                   const next = { ...current };
@@ -866,7 +876,7 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
                   else next[block.id] = value;
                   return next;
                 });
-              }}><option value="python">Python</option><option value="sql">SQL</option></Select>}
+              }}/>}
             {selected && !editing && block.kind !== 'result' && <Button variant="ghost" size="small" aria-label={`Edit ${label} cell ${index + 1}`} disabled={busy} onClick={event => { event.stopPropagation(); setEditingId(block.id); }}>Edit {label}</Button>}
             {block.kind === 'result' && block.execution_id && executions.find(item => item.id === block.execution_id) && <Button variant="ghost" size="small" disabled={busy || !!analysisRunId} onClick={event => { event.stopPropagation(); editResult(block, executions.find(item => item.id === block.execution_id)!); }}>Edit analysis</Button>}
             <DropdownMenu><DropdownMenuTrigger render={<Button variant="icon" aria-label={`Actions for cell ${index + 1}`} title="Cell actions" disabled={busy} />} onClick={() => select(block.id)}><Ellipsis aria-hidden="true"/></DropdownMenuTrigger><DropdownMenuContent>

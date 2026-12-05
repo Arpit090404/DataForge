@@ -1,6 +1,6 @@
 # Milestone 3 — Advisory audit review
 
-**Status:** Planned, revised 2026-12-01. Replaces the former agentic analytics milestone.
+**Status:** Implemented with guarded Codex launch. See [progress.md](../progress.md) for release acceptance.
 
 ## Goal
 
@@ -8,7 +8,7 @@ Add optional AI advisory reasoning to a manually initiated audit while retaining
 
 ## Dependencies and scope
 
-Milestone 2; the audit contract in [ADR 0012](../spec/DECISIONS/0012-investigation-lifecycle.md); scoped disclosure in ADR 0007. Select and verify a bounded provider transport separately. ACP feasibility is paused and is not a dependency. Expose no model tools for edits, execution, filesystem access, or arbitrary code.
+Milestone 2, the audit contract in [ADR 0012](../spec/DECISIONS/0012-investigation-lifecycle.md), and scoped disclosure in ADR 0007. [ADR 0003](../spec/DECISIONS/0003-agent-integration.md) selects the trusted Codex CLI with native ChatGPT subscription routing and user-managed spending controls. DataForge exposes no editing, analytics execution, or filesystem tools to the model. The trusted local harness may still read files under the analyst's account permissions.
 
 ## Acceptance
 

@@ -31,7 +31,6 @@ const blockCopy: Record<string, string> = {
   model_selection_required: 'Select a current Codex model that supports low reasoning effort.',
   reload_confirmation_required: 'Confirm that automatic credit reload is disabled in your ChatGPT account.',
   review_in_progress: 'Another advisory review is already active.',
-  live_inference_disabled: 'AI advisory review remains disabled in this build.',
 };
 
 export function codexStatus(diagnostic: CodexDiagnostic | null): string {
@@ -51,7 +50,6 @@ export function advisoryError(failure: unknown): string {
   if (failure && typeof failure === 'object' && 'code' in failure && typeof failure.code === 'string') {
     const code = failure.code;
     if (code.startsWith('audit_provider_')) return admissionMessage(code.slice('audit_provider_'.length));
-    if (code === 'audit_advisory_spending_disabled') return admissionMessage('live_inference_disabled');
     if (code === 'audit_advisory_account_changed') return 'The ChatGPT account changed. Reopen the preview and verify the credit reload setting for this account.';
     if (code === 'audit_advisory_consent_required') return 'Authorization expired or was already used. Reopen the preview to review it again.';
     if ('message' in failure && typeof failure.message === 'string') return failure.message;

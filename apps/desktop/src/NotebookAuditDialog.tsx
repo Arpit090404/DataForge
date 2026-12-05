@@ -4,7 +4,7 @@ import { BookmarkCheck, Plus, X } from 'lucide-react';
 import { Button, IconButton } from './components/ui/button';
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from './components/ui/dialog';
 import { Input } from './components/ui/input';
-import { Select } from './components/ui/select';
+import { ChoiceSelect } from './components/ui/select';
 import { Textarea } from './components/ui/textarea';
 import type { AuditBlock, AuditContext } from './notebookAudit';
 import { orderedAuditTargets } from './notebookAudit';
@@ -63,7 +63,9 @@ export function NotebookAuditDialog({ notebookId, open, blocks, markedIds, objec
               </li>;
             })}
           </ul>}
-          <div className="notebook-audit-add"><Select aria-label="Cell to add as supporting context" value={contextChoice} disabled={busy || !available.length} onChange={event => setContextChoice(event.target.value)}><option value="">Choose a cell</option>{available.map(block => { const index=blocks.findIndex(item => item.id === block.id); return <option key={block.id} value={block.id}>{cellName(block,index)}</option>; })}</Select><Button type="button" variant="secondary" size="small" disabled={busy || !contextChoice || !available.some(item => item.id === contextChoice)} onClick={() => { onContextChange([...context,{cell_id:contextChoice,reason:''}]); setContextChoice(''); }}><Plus aria-hidden="true"/> Add</Button></div>
+          <div className="notebook-audit-add"><ChoiceSelect aria-label="Cell to add as supporting context" value={contextChoice} disabled={busy || !available.length}
+            placeholder="Choose a cell" size="small" onValueChange={setContextChoice}
+            items={available.map(block => ({ value: block.id, label: cellName(block, blocks.findIndex(item => item.id === block.id)) }))}/><Button type="button" variant="secondary" size="small" disabled={busy || !contextChoice || !available.some(item => item.id === contextChoice)} onClick={() => { onContextChange([...context,{cell_id:contextChoice,reason:''}]); setContextChoice(''); }}><Plus aria-hidden="true"/> Add</Button></div>
           <ul>{context.map(item => { const index=blocks.findIndex(block => block.id === item.cell_id); return <li key={item.cell_id} className="notebook-audit-context"><span>{index < 0 ? 'Unavailable cell' : cellName(blocks[index],index)}</span><Input aria-label={`Reason for ${index < 0 ? 'unavailable cell' : cellName(blocks[index],index)}`} maxLength={500} placeholder="Why is this context relevant?" value={item.reason} disabled={busy} onChange={event => onContextChange(context.map(value => value.cell_id === item.cell_id ? {...value,reason:event.target.value} : value))}/><IconButton label={`Remove ${index < 0 ? 'unavailable cell' : cellName(blocks[index],index)} from context`} disabled={busy} onClick={() => onContextChange(context.filter(value => value.cell_id !== item.cell_id))}><X size={14}/></IconButton></li>; })}</ul>
         </div>
       </div>

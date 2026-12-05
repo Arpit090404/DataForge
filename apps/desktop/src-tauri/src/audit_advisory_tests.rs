@@ -175,10 +175,14 @@ fn cancellation_or_outdated_scope_wins_before_publication() {
 }
 
 #[test]
-fn live_gate_and_unapproved_markdown_never_claim_an_attempt() {
+fn public_launch_requires_host_consent_and_reload_confirmation_before_preflight() {
     let f = Fixture::new();
-    assert_eq!(run(|| unreachable!("release gate runs before opening an active project"), &f.audit, "synthetic-consent", true, |_| {}).unwrap_err().code,
-        "audit_advisory_spending_disabled");
+    let forged_consent = Uuid::new_v4().to_string();
+    let run_missing_approval = |confirmed| run(|| Ok(f.project.clone()), &f.audit, &forged_consent,
+        confirmed, |_| panic!("an unapproved request must not reach provider preflight"))
+        .unwrap_err().code;
+    assert_eq!(run_missing_approval(false), "audit_provider_reload_confirmation_required");
+    assert_eq!(run_missing_approval(true), "audit_advisory_consent_required");
     assert_eq!(run_with(&f.project, &f.audit, "wrong digest", |_| {}, |_, _, _, _| unreachable!()).unwrap_err().code,
         "audit_advisory_disclosure_mismatch");
     assert!(get(&f.project, &f.audit).unwrap().is_none());
@@ -198,7 +202,7 @@ fn explicit_consent_rechecks_provider_then_claims_and_publishes_once() {
     let f = Fixture::new();
     let control = ReviewControl::new();
     let preview = f.approve(&control);
-    assert_eq!(preview.blocking_reason, Some("audit_advisory_spending_disabled"));
+    assert!(preview.blocking_reason.is_none());
     let consent = preview.consent_id.unwrap();
     let mut events = vec![];
     let complete = run_authorized(control.acquire().unwrap(), &f.project, &f.audit, &consent, true, |event| {
@@ -230,7 +234,8 @@ fn explicit_consent_rechecks_provider_then_claims_and_publishes_once() {
 
 #[test]
 fn preview_stays_readable_and_admission_rejects_changed_or_missing_approval_inputs() {
-    use codex::BlockReason::AllowanceLow;
+    use codex::BlockReason::{AllowanceLow, AuthenticationRequired, ConfigurationUnsupported, PurchasedCreditsAvailable,
+        SubscriptionRouteRequired, UsageMissing, UsageStale};
     let f = Fixture::new();
     let control = ReviewControl::new();
     let preview = prepare_review_with(&control, &f.project, &f.audit, None, || unreachable!()).unwrap();
@@ -253,6 +258,14 @@ fn preview_stays_readable_and_admission_rejects_changed_or_missing_approval_inpu
     assert_eq!(evaluate(&consent, false, healthy_provider()), "audit_provider_reload_confirmation_required");
     assert_eq!(evaluate(&consent, true, blocked().unwrap()), "audit_provider_allowance_low");
     assert_eq!(evaluate(&consent, true, healthy_provider()), "audit_advisory_consent_required");
+
+    for reason in [AuthenticationRequired, ConfigurationUnsupported, PurchasedCreditsAvailable,
+        SubscriptionRouteRequired, UsageMissing, UsageStale] {
+        let consent = f.approve(&control).consent_id.unwrap();
+        let blocked = codex::synthetic_diagnostic(Some("fixture-a@example.invalid"), "fixture-harness",
+            SYNTHETIC_MODEL, Some(reason));
+        assert_eq!(evaluate(&consent, true, blocked), reason.code());
+    }
 
     for (account, harness, model, reason) in [
         (Some("other@example.invalid"), "fixture-harness", SYNTHETIC_MODEL, "audit_advisory_account_changed"),

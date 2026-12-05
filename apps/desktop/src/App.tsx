@@ -1,4 +1,4 @@
-import { Badge } from './components/ui/badge';
+import { Badge, StatusMarker } from './components/ui/badge';
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell, TableEmpty } from './components/ui/table';
 import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
 import { invoke } from '@tauri-apps/api/core';
@@ -6,7 +6,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import { open, save } from '@tauri-apps/plugin-dialog';
 import { Button, IconButton } from './components/ui/button';
 import { Input } from './components/ui/input';
-import { InputGroup, InputGroupAddon, InputGroupInput } from './components/ui/input-group';
+import { InputGroupInput, SearchInputGroup } from './components/ui/input-group';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from './components/ui/dropdown-menu';
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from './components/ui/context-menu';
 import { ConfirmationDialog, Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from './components/ui/dialog';
@@ -21,7 +21,7 @@ import {
   Activity, Archive, ArrowRight, Download,
   ChevronDown, CircleAlert, ClipboardCheck, Database, Ellipsis, FilePlus2, FileSpreadsheet, FolderOpen,
   LayoutDashboard, MessageSquare, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen,
-  Plus, RefreshCw, Search, Settings2, Table2, X, Minus, Square, Copy, Trash2,
+  Plus, RefreshCw, Settings2, Table2, X, Minus, Square, Copy, Trash2,
 } from 'lucide-react';
 
 type Mode = 'Chat' | 'Notebook' | 'Dashboard';
@@ -316,7 +316,7 @@ export default function App() {
   const inspectorAvailable = inspectorCanShow && !auditInspectorHidden;
   const inspectorVisible = inspectorAvailable && inspectorOpen;
   const visibleDatasets = sidebarSearch ? datasets.filter(item => item.name.toLowerCase().includes(sidebarSearch.trim().toLowerCase())) : datasets;
-  const welcome = <div className="welcome-state"><div className="welcome-icon"><Table2 size={28}/></div><h1>Start with a project.</h1><p>Create a local workspace for your data sources and analysis history. You can add a CSV after the project opens.</p><div className="welcome-actions"><Button variant="primary" size="xs" onClick={() => requestProject('new')}><Plus size={16}/> Create project</Button><Button variant="secondary" size="xs" onClick={() => requestProject('open')}><FolderOpen size={16}/> Open project</Button></div></div>;
+  const welcome = <div className="welcome-state"><div className="welcome-icon"><Table2 size={28}/></div><h1>Start with a project.</h1><p>Create a local workspace for your data sources and analysis history. You can add a CSV after the project opens.</p><div className="welcome-actions"><Button variant="secondary" size="xs" onClick={() => requestProject('new')}><Plus size={16}/> Create project</Button><Button variant="secondary" size="xs" onClick={() => requestProject('open')}><FolderOpen size={16}/> Open project</Button></div></div>;
 
   return <ContextMenu><ContextMenuTrigger render={<Tabs value={mode} onValueChange={next => { if (next === 'Chat' || next === 'Notebook' || next === 'Dashboard') selectMode(next); }} className={`app-shell${notebookMode ? ' notebook-mode' : ''}${!sidebarOpen ? ' sidebar-closed' : ''}${resizingSidebar ? ' resizing-sidebar' : ''}`} style={{ '--sidebar-width': `${sidebarWidth}px`, '--inspector-width': `${inspectorWidth}px` } as CSSProperties}/>}>
     <header className="topbar">
@@ -343,10 +343,9 @@ export default function App() {
         <SidebarHeader>
           <div className="sidebar-brand"><div className="brand-mark" aria-hidden="true"><span/><span/><span/><span/></div><span className="sidebar-brand-name" data-tauri-drag-region>DataForge</span></div>
           <div className="sidebar-project-name" title={project?.name ?? 'No project open'}>{project?.name ?? 'No project open'}</div>
-          <InputGroup>
+          <SearchInputGroup>
             <InputGroupInput aria-label="Search sources and session results" value={sidebarSearch} onChange={event => setSidebarSearch(event.target.value)} onKeyDown={event => { if (event.key === 'Escape') setSidebarSearch(''); }} placeholder="Search" />
-            <InputGroupAddon><Search size={16} aria-hidden="true"/></InputGroupAddon>
-          </InputGroup>
+          </SearchInputGroup>
         </SidebarHeader>
         <SidebarContent>
           <SidebarGroup>
@@ -373,7 +372,7 @@ export default function App() {
                 </div>
                 <SidebarMenuSub id="sidebar-sources" hidden={!sourcesOpen}>
                   {project ? datasets.length ? visibleDatasets.map(item => <SidebarMenuSubItem key={item.id}><ContextMenu><ContextMenuTrigger className="source-context-trigger"><Button variant="ghost" className={`source-item ${selectedId === item.id ? 'selected' : ''}`} onClick={() => selectDataset(item.id)}>
-                    <FileSpreadsheet size={16}/><span className="source-copy"><span className="source-name" title={item.name}>{item.name}</span><span className="source-meta">CSV · {byteSize(item.size_bytes)}</span></span><span className={`status-dot ${item.status}`} aria-hidden="true"/>{item.status !== 'ready' && <Badge variant={item.status} className="source-status">{item.status === 'changed' ? 'Changed' : 'Missing'}</Badge>}</Button></ContextMenuTrigger><ContextMenuContent>
+                    <FileSpreadsheet size={16}/><span className="source-copy"><span className="source-name" title={item.name}>{item.name}</span><span className="source-meta">CSV · {byteSize(item.size_bytes)}</span></span>{item.status === 'ready' ? <StatusMarker status="ready"/> : <Badge marker variant={item.status} className="source-status">{item.status === 'changed' ? 'Changed' : 'Missing'}</Badge>}</Button></ContextMenuTrigger><ContextMenuContent>
                       <ContextMenuItem onClick={() => selectDataset(item.id)}><FileSpreadsheet aria-hidden="true"/> Inspect source</ContextMenuItem>
                       <ContextMenuItem destructive disabled={!!busy} onClick={() => setPendingSource(item)}><Trash2 aria-hidden="true"/> Remove from project</ContextMenuItem>
                     </ContextMenuContent></ContextMenu></SidebarMenuSubItem>)
@@ -397,7 +396,7 @@ export default function App() {
           <TabsContent value="Notebook" keepMounted className="workspace-panel">{!project ? welcome : <div className="notebook-surface"><NotebookWorkspace key={projectSession} active={mode === 'Notebook'} projectId={project.id} projectName={project.name} auditInspectorTarget={inspectorVisible && inspectorTool === 'audit' ? auditInspectorTarget : null} onShowNotebook={() => setMode('Notebook')} onShowAudit={() => { if (!inspectorCanShow) return false; openInspectorTool('audit'); return true; }} sources={datasets} auditReportOpen={auditReportOpen} setAuditReportOpen={setAuditReportOpen} onDirtyChange={setNotebookDirty} onResultsChange={() => setResultRevision(value => value + 1)} /></div>}</TabsContent>
           <TabsContent value="Dashboard" keepMounted className="workspace-panel">{!project ? welcome : <ModeEmpty mode="Dashboard" onAddSource={registerCsv} hasSources={datasets.length > 0} />}</TabsContent>
         </div>
-        {!notebookMode && <div className="composer"><div className="composer-box"><div className="composer-heading"><MessageSquare size={14}/> Agent workspace unavailable</div><div className="composer-row"><span>Connect an agent in a later release to investigate with chat.</span><Button variant="icon" disabled aria-label="Send unavailable"><ArrowRight size={16}/></Button></div></div><div className="composer-note">No data is sent to an AI provider in this version.</div></div>}
+        {!notebookMode && <div className="composer"><div className="composer-box"><div className="composer-heading"><MessageSquare size={14}/> Agent workspace unavailable</div><div className="composer-row"><span>Connect an agent in a later release to investigate with chat.</span><Button variant="icon" disabled aria-label="Send unavailable"><ArrowRight size={16}/></Button></div></div><div className="composer-note">Chat sends no data to AI providers. Optional AI reviews start in Analytical Audit.</div></div>}
       </main>
 
       {inspectorVisible && <aside className="inspector" aria-label="Context inspector">

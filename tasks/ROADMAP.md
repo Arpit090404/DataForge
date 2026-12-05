@@ -1,6 +1,6 @@
 # DataForge roadmap
 
-**Status:** Revised 2026-12-01. Analyst-controlled workspace; Analytical Audit is the next product milestone. ACP feasibility is paused.
+**Status:** Revised 2026-12-05. Local Analytical Audit and guarded Codex advisory review are implemented. Release acceptance is tracked in [progress.md](../progress.md). ACP feasibility is paused.
 
 ## Existing foundation
 
@@ -14,7 +14,7 @@ Milestone 1 retains its historical foundation criteria. Trusted Notebook executi
 
 ## Milestone 3 — Advisory audit review
 
-[MILESTONE_03.md](MILESTONE_03.md) defines acceptance. Add exact scope/disclosure confirmation, a verified bounded provider request with no execution or editing tools, structured evidence-linked advisory findings, cancellation, and failure/reopen behavior. Keep deterministic checks usable without AI. Transport choice is a separate decision; ACP is not a dependency and its paused proof is not authorization.
+[MILESTONE_03.md](MILESTONE_03.md) defines acceptance. The implementation uses exact scope and disclosure confirmations, the bounded Codex CLI transport, structured evidence-linked findings, cancellation, and failure and reopening behavior. Deterministic checks work independently of Codex. [ADR 0003](../spec/DECISIONS/0003-agent-integration.md) defines the trust, routing, and spending controls.
 
 ## Later — Conversational data investigation
 

@@ -1,11 +1,12 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Channel, invoke } from '@tauri-apps/api/core';
-import { ArrowLeft, ArrowUpRight, ChevronDown, Circle, ClipboardCheck, FileSearch, History, ListChecks, RefreshCw, Settings2, ShieldAlert, Sparkles, TriangleAlert, type LucideIcon } from 'lucide-react';
+import { ArrowLeft, ArrowUpRight, ChevronDown, ClipboardCheck, FileSearch, History, ListChecks, RefreshCw, Settings2, ShieldAlert, Sparkles, TriangleAlert, type LucideIcon } from 'lucide-react';
 import { Button, IconButton } from './components/ui/button';
 import { Badge } from './components/ui/badge';
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from './components/ui/accordion';
 import { Combobox, ComboboxContent, ComboboxEmpty, ComboboxInput, ComboboxItem, ComboboxList, ComboboxTrigger } from './components/ui/combobox';
+import { SearchInputGroup } from './components/ui/input-group';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from './components/ui/table';
 import { auditTitle, presentAdvisory, presentAudit, resolveAdvisoryEvidence } from './auditPresentation';
 import { advisoryError } from './aiProvidersStatus';
@@ -72,7 +73,7 @@ function ReviewStatus({ status, children }: { status: string; children: React.Re
   const variant = status === 'completed' ? 'ready' : status === 'failed' || status === 'unavailable' ? 'missing'
     : ['outdated', 'interrupted', 'cancel_requested'].includes(status) ? 'changed'
     : status === 'running' || status === 'loading' ? 'active' : 'outline';
-  return <Badge variant={variant} className="audit-status-badge"><Circle data-icon="inline-start" aria-hidden="true"/>{children}</Badge>;
+  return <Badge variant={variant} marker className="audit-status-badge">{children}</Badge>;
 }
 
 function AuditSection({ title, icon: Icon, children }: { title: string; icon?: LucideIcon; children: React.ReactNode }) {
@@ -290,7 +291,9 @@ export function NotebookAuditResults({ notebookId, blocks, active, inspectorTarg
       </ComboboxTrigger>
       <ComboboxContent className="audit-history-popup">
         <div className="audit-history-search">
-          <ComboboxInput aria-label="Search audit history" placeholder="Search audits"/>
+          <SearchInputGroup borderless>
+            <ComboboxInput aria-label="Search audit history" placeholder="Search audits"/>
+          </SearchInputGroup>
           <IconButton label="Refresh audit history" onClick={() => setRefresh(value => value + 1)}><RefreshCw aria-hidden="true"/></IconButton>
         </div>
         <ComboboxEmpty className="audit-history-empty">{!loaded ? 'Loading audits…' : options.length ? 'No matching audits' : 'No saved audits'}</ComboboxEmpty>
