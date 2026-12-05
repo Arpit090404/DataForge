@@ -1,6 +1,6 @@
 # ADR 0013: Persistent conversational investigation through trusted Codex App Server
 
-- Status: Phase 7.2 implements project-owned offline conversations. The App Server transport and model-facing tools remain proposed.
+- Status: Phase 7.3 implements guarded App Server turns against the Codex CLI 0.172.0 protocol. Production Chat sends remain disabled pending installed Windows compatibility and a separately authorized live proof. Model-facing tools remain proposed.
 - Date: 2026-12-05
 
 ## Decision
@@ -23,7 +23,7 @@ Pin and probe the installed Codex/App Server protocol on supported Windows versi
 
 ## Consequences
 
-Schema 16 adds project conversations, messages, and turns. The offline slice shares a project investigation created on demand and preserves that investigation after conversation deletion. Provider grants and answer references require a future migration. Existing investigation evidence still identifies successful executions. Code revisions or audit observations will use separate stable references. Strict filesystem isolation, local AI, and broader provider support remain separate decisions.
+Schema 17 adds a conversation-scoped provider binding. The binding records an opaque thread ID, harness and account digests, a model, and a digest of the accepted provider history. Before sending, the host matches the returned history and marks the binding unusable in the same transaction that saves the question. A validated terminal answer restores the binding and appends an assistant message atomically. Unfinished or unverified history requires an explicitly approved fresh thread. Grants expire in memory. Answer references require a future migration. Existing investigation evidence still identifies successful executions. Code revisions or audit observations will use separate stable references. Strict filesystem isolation, local AI, and broader provider support remain separate decisions.
 
 ## References
 

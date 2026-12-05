@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react';
-import { invoke } from '@tauri-apps/api/core';
+import { Channel, invoke } from '@tauri-apps/api/core';
 
 export type ConversationSummary = {
   id: string;
@@ -34,6 +34,32 @@ export type ConversationTurn = {
 
 type Conversation = ConversationSummary & { messages: ConversationMessage[]; turns: ConversationTurn[] };
 
+export type TurnDisclosure = {
+  token: string;
+  model: string;
+  text: string;
+  recipient: string;
+  resumes_thread: boolean;
+  expires_in_seconds?: number;
+};
+
+type TurnEvent = { kind: 'progress'; text: string } | { kind: 'waiting' };
+type ReplyRequest = { token: string; id: string; projectId: string; ready: boolean; stopping: boolean };
+type ActiveReply = ReplyRequest & { text: string };
+
+export function conversationError(failure: unknown): string {
+  if (failure && typeof failure === 'object' && 'message' in failure && typeof failure.message === 'string') {
+    return failure.message;
+  }
+  return 'Codex could not finish this request.';
+}
+
+export function conversationErrorCode(failure: unknown): string | undefined {
+  if (failure && typeof failure === 'object' && 'code' in failure && typeof failure.code === 'string') {
+    return failure.code;
+  }
+}
+
 function savedSelection(projectId: string) {
   try { return localStorage.getItem(`dataforge.chat.selection.${projectId}`); }
   catch { return null; }
@@ -46,6 +72,9 @@ export function useConversations(projectId: string | undefined, projectSession: 
   const [loadError, setLoadError] = useState(false);
   const [reload, setReload] = useState(0);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [reply, setReply] = useState<ActiveReply | null>(null);
+  const [replyError, setReplyError] = useState<{ id: string; message: string; code?: string } | null>(null);
+  const replyRequest = useRef<ReplyRequest | null>(null);
   const generation = useRef(0);
   const locked = useRef(false);
   const submission = useRef<{ conversationId: string; text: string; messageId: string } | null>(null);
@@ -57,6 +86,9 @@ export function useConversations(projectId: string | undefined, projectSession: 
     setList([]);
     setActive(null);
     setDrafts({});
+    setReply(null);
+    setReplyError(null);
+    replyRequest.current = null;
     setLoadError(false);
     submission.current = null;
     locked.current = !!projectId;
@@ -104,7 +136,7 @@ export function useConversations(projectId: string | undefined, projectSession: 
     setList(previous => [{ id, project_id, investigation_id, title, created_at, updated_at }, ...previous.filter(entry => entry.id !== id)]);
   }
 
-  async function run<T>(command: string, args: Record<string, string>, apply: (value: T) => void, onError = report.current) {
+  async function run<T>(command: string, args: Record<string, unknown>, apply: (value: T) => void, onError = report.current) {
     if (!projectId || locked.current) return;
     const current = generation.current;
     locked.current = true;
@@ -138,8 +170,61 @@ export function useConversations(projectId: string | undefined, projectSession: 
     });
   }
 
+  function startReply(id: string, question: string, disclosure: TurnDisclosure, automaticReloadDisabled: boolean) {
+    if (!projectId || active?.id !== id || locked.current || draft !== question || !automaticReloadDisabled) return false;
+    const current = generation.current;
+    const request = { token: disclosure.token, id, projectId, ready: false, stopping: false };
+    replyRequest.current = request;
+    setReply({ ...request, text: '' });
+    setReplyError(null);
+    const events = new Channel<TurnEvent>(event => {
+      if (current !== generation.current || replyRequest.current !== request) return;
+      request.ready = true;
+      setReply(previous => previous?.token === request.token ? {
+        ...previous, ready: true, text: event.kind === 'progress' ? event.text : previous.text,
+      } : previous);
+    });
+    void run<Conversation>('start_conversation_turn_v1', {
+      id, token: request.token, acknowledgedDisclosure: true, automaticReloadDisabled, events,
+    }, detail => {
+      updateSummary(detail);
+      select(detail);
+      if (detail.turns.some(turn => turn.id === request.token)) {
+        setDrafts(previous => ({ ...previous, [id]: '' }));
+        submission.current = null;
+      }
+    }, failure => {
+      setReplyError({ id, message: conversationError(failure), code: conversationErrorCode(failure) });
+    }).finally(() => {
+      if (current !== generation.current || replyRequest.current !== request) return;
+      replyRequest.current = null;
+      setReply(null);
+    });
+    return true;
+  }
+
+  async function stopReply() {
+    const request = replyRequest.current;
+    if (!request || request.id !== active?.id || request.projectId !== projectId || !request.ready || request.stopping) return;
+    const current = generation.current;
+    request.stopping = true;
+    setReply(previous => previous?.token === request.token ? { ...previous, stopping: true } : previous);
+    setReplyError(null);
+    try {
+      await invoke('stop_conversation_turn_v1', { projectId, id: request.id, token: request.token });
+    } catch (failure) {
+      if (current !== generation.current || replyRequest.current !== request) return;
+      request.stopping = false;
+      setReply(previous => previous?.token === request.token ? { ...previous, stopping: false } : previous);
+      setReplyError({ id: request.id, message: conversationError(failure) });
+    }
+  }
+
   return {
     list, active, pending, draft, loadError,
+    reply: reply?.id === active?.id && reply?.projectId === projectId ? reply : null,
+    replyError: replyError?.id === active?.id ? replyError : null,
+    startReply, stopReply,
     retryLoad: () => setReload(value => value + 1),
     setDraft: (text: string) => { if (active) setDrafts(previous => ({ ...previous, [active.id]: text })); },
     create: () => run<Conversation>('create_conversation_v1', {}, detail => { updateSummary(detail); select(detail); setLoadError(false); }),

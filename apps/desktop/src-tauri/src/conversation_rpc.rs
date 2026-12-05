@@ -1,0 +1,815 @@
+//! One bounded stdio session with Codex App Server v0.172.0.
+use std::{
+    collections::{HashMap, VecDeque},
+    fs,
+    io::{BufRead, BufReader, Read, Write},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, RecvTimeoutError, SyncSender},
+    },
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
+
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+
+use crate::audit::advisory::process::Process;
+
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+const TURN_TIMEOUT: Duration = Duration::from_secs(120);
+const INTERRUPT_TIMEOUT: Duration = Duration::from_secs(8);
+const SHUTDOWN_GRACE: Duration = Duration::from_millis(500);
+const POLL_INTERVAL: Duration = Duration::from_millis(25);
+const MAX_FRAME_BYTES: usize = 4 * 1024 * 1024;
+const MAX_SESSION_BYTES: usize = 8 * 1024 * 1024;
+const MAX_ANSWER_BYTES: usize = 16 * 1024;
+const MAX_TURN_EVENTS: usize = 16_384;
+const MAX_EARLY_EVENTS: usize = 16;
+const MAX_EARLY_BYTES: usize = 64 * 1024;
+const MAX_HISTORY_TURNS: usize = 100;
+
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub(crate) enum RpcError {
+    Rejected,
+    Protocol,
+    Unavailable,
+    OutcomeUnknown,
+}
+
+type Result<T> = std::result::Result<T, RpcError>;
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum TurnOutcome {
+    Completed { turn_id: String, text: String, history_digest: [u8; 32] },
+    Cancelled,
+    Failed,
+}
+
+pub(crate) struct Thread {
+    pub(crate) id: String,
+    pub(crate) history_digest: [u8; 32],
+}
+
+struct WriteFrame {
+    bytes: Vec<u8>,
+    ack: SyncSender<bool>,
+}
+
+pub(crate) struct AppServer {
+    process: Process,
+    input: Option<SyncSender<WriteFrame>>,
+    output: Option<Receiver<Result<Value>>>,
+    reader: Option<JoinHandle<()>>,
+    writer: Option<JoinHandle<()>>,
+    cwd: PathBuf,
+    request_id: u64,
+    announced_thread: Option<String>,
+    thread_id: Option<String>,
+    model: Option<String>,
+    history_digest: [u8; 32],
+    attempted: bool,
+}
+
+fn read_frames(output: impl Read, enqueue: SyncSender<Result<Value>>) {
+    let mut reader = BufReader::new(output);
+    let mut total = 0usize;
+    loop {
+        let mut frame = Vec::new();
+        let limit = MAX_FRAME_BYTES.min(MAX_SESSION_BYTES.saturating_sub(total));
+        let parsed = match (&mut reader).take(limit as u64 + 1).read_until(b'\n', &mut frame) {
+            Ok(0) => return,
+            Ok(size) if size <= limit && frame.last() == Some(&b'\n') => {
+                total += size;
+                serde_json::from_slice::<Value>(&frame)
+                    .ok().filter(Value::is_object).ok_or(RpcError::Protocol)
+            }
+            _ => Err(RpcError::Protocol),
+        };
+        let err = parsed.is_err();
+        if enqueue.send(parsed).is_err() || err {
+            return;
+        }
+    }
+}
+
+fn valid_id(value: &Value) -> Result<&str> {
+    value.as_str().filter(|id| !id.is_empty() && id.len() <= 256 &&
+        id.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b)))
+        .ok_or(RpcError::Protocol)
+}
+
+fn text_value(value: &Value, max: usize) -> Result<&str> {
+    value.as_str().filter(|value| value.len() <= max &&
+        value.chars().all(|c| !c.is_control() || matches!(c, '\t' | '\n' | '\r')))
+        .ok_or(RpcError::Protocol)
+}
+
+fn rpc_result(message: Value, expected: u64) -> Result<Value> {
+    if message.get("method").is_some() || message["id"].as_u64() != Some(expected) {
+        return Err(RpcError::Protocol);
+    }
+    match (message.get("result"), message.get("error")) {
+        (Some(result), None) if result.is_object() => Ok(result.clone()),
+        (None, Some(error)) if error["code"].is_i64() && error["message"].is_string() =>
+            Err(RpcError::Rejected),
+        _ => Err(RpcError::Protocol),
+    }
+}
+
+fn base_history_digest() -> [u8; 32] {
+    Sha256::digest(b"DataForge Codex opaque thread text history v1").into()
+}
+
+fn append_history(
+    previous: [u8; 32], turn_id: &str, input: &str, commentary: &[String], answer: &str,
+) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(previous);
+    hasher.update((commentary.len() as u64).to_le_bytes());
+    for field in [turn_id, input].into_iter()
+        .chain(commentary.iter().map(String::as_str)).chain([answer])
+    {
+        hasher.update((field.len() as u64).to_le_bytes());
+        hasher.update(field.as_bytes());
+    }
+    hasher.finalize().into()
+}
+
+fn user_text(item: &Value) -> Result<&str> {
+    let list = item["content"].as_array().ok_or(RpcError::Protocol)?;
+    let [single] = list.as_slice() else { return Err(RpcError::Protocol); };
+    if single["type"] != "text" ||
+        ["text_elements", "textElements"].into_iter().any(|key| {
+            single.get(key).is_some_and(|spans| !spans.as_array().is_some_and(Vec::is_empty))
+        })
+    {
+        return Err(RpcError::Protocol);
+    }
+    text_value(&single["text"], MAX_ANSWER_BYTES)
+}
+
+#[derive(PartialEq, Eq, Clone, Copy)]
+enum Phase { Commentary, Answer }
+
+fn phase(item: &Value) -> Result<Phase> {
+    if ["moderation", "memoryCitation", "questions"].into_iter().any(|key| {
+        !item[key].is_null() && !item[key].as_array().is_some_and(Vec::is_empty)
+    }) {
+        return Err(RpcError::Protocol);
+    }
+    match item["phase"].as_str() {
+        Some("commentary") => Ok(Phase::Commentary),
+        Some("final_answer") => Ok(Phase::Answer),
+        None if item["phase"].is_null() => Ok(Phase::Answer),
+        _ => Err(RpcError::Protocol),
+    }
+}
+
+fn history(turns: &Value) -> Result<[u8; 32]> {
+    let turns = turns.as_array().filter(|turns| turns.len() <= MAX_HISTORY_TURNS)
+        .ok_or(RpcError::Protocol)?;
+    let mut digest = base_history_digest();
+    let mut seen = std::collections::HashSet::new();
+    for turn in turns {
+        let id = valid_id(&turn["id"])?;
+        if turn["status"] != "completed" || !turn["error"].is_null() || !seen.insert(id) {
+            return Err(RpcError::Protocol);
+        }
+        let items = turn["items"].as_array().ok_or(RpcError::Protocol)?;
+        let mut input = None;
+        let mut commentary = Vec::new();
+        let mut answer = None;
+        for item in items {
+            match item["type"].as_str() {
+                Some("userMessage") if input.is_none() && answer.is_none() =>
+                    input = Some(user_text(item)?),
+                Some("reasoning") => (),
+                Some("agentMessage") if input.is_some() && answer.is_none() => {
+                    let text = text_value(&item["text"], MAX_ANSWER_BYTES)?;
+                    match phase(item)? {
+                        Phase::Commentary => commentary.push(text.to_owned()),
+                        Phase::Answer if !text.trim().is_empty() => answer = Some(text),
+                        _ => return Err(RpcError::Protocol),
+                    }
+                }
+                _ => return Err(RpcError::Protocol),
+            }
+        }
+        digest = append_history(digest, id, input.ok_or(RpcError::Protocol)?,
+            &commentary, answer.ok_or(RpcError::Protocol)?);
+    }
+    Ok(digest)
+}
+
+impl AppServer {
+    pub(crate) fn launch(mut command: Command) -> Result<Self> {
+        let cwd = command.get_current_dir().ok_or(RpcError::Protocol)?;
+        let cwd = fs::canonicalize(cwd).map_err(|_| RpcError::Unavailable)?;
+        command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+        let mut process = Process::spawn(&mut command).map_err(|_| RpcError::Unavailable)?;
+        let stdout = process.child.stdout.take().ok_or(RpcError::Unavailable)?;
+        let mut stdin = process.child.stdin.take().ok_or(RpcError::Unavailable)?;
+        let (enqueue, output) = mpsc::sync_channel(2);
+        let (input, writes) = mpsc::sync_channel::<WriteFrame>(1);
+        let reader = thread::Builder::new().spawn(move || read_frames(stdout, enqueue))
+            .map_err(|_| RpcError::Unavailable)?;
+        let writer = thread::Builder::new().spawn(move || {
+            while let Ok(frame) = writes.recv() {
+                let written = stdin.write_all(&frame.bytes).and_then(|_| stdin.flush()).is_ok();
+                let _ = frame.ack.send(written);
+                if !written { break; }
+            }
+        }).map_err(|_| RpcError::Unavailable)?;
+        let mut session = Self {
+            process, input: Some(input), output: Some(output), reader: Some(reader),
+            writer: Some(writer), cwd, request_id: 0, announced_thread: None,
+            thread_id: None, model: None, history_digest: base_history_digest(), attempted: false,
+        };
+        session.request("initialize", json!({
+            "clientInfo":{"name":"dataforge","title":"DataForge","version":env!("CARGO_PKG_VERSION")},
+            "capabilities":{"experimentalApi":true}
+        }))?;
+        session.send(json!({"method":"initialized"}), Instant::now() + REQUEST_TIMEOUT)?;
+        Ok(session)
+    }
+
+    fn send(&self, message: Value, deadline: Instant) -> Result<()> {
+        let mut bytes = serde_json::to_vec(&message).map_err(|_| RpcError::Protocol)?;
+        bytes.push(b'\n');
+        if bytes.len() > MAX_FRAME_BYTES { return Err(RpcError::Protocol); }
+        let (ack, received) = mpsc::sync_channel(1);
+        self.input.as_ref().ok_or(RpcError::Unavailable)?
+            .try_send(WriteFrame { bytes, ack }).map_err(|_| RpcError::Unavailable)?;
+        match received.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(true) => Ok(()),
+            _ => Err(RpcError::Unavailable),
+        }
+    }
+
+    fn receive(&self, until: Instant) -> Result<Option<Value>> {
+        match self.output.as_ref().ok_or(RpcError::Unavailable)?
+            .recv_timeout(until.saturating_duration_since(Instant::now()))
+        {
+            Ok(result) => result.map(Some),
+            Err(RecvTimeoutError::Timeout) => Ok(None),
+            Err(RecvTimeoutError::Disconnected) => Err(RpcError::Unavailable),
+        }
+    }
+
+    fn begin(&mut self, method: &str, params: Value, deadline: Instant) -> Result<u64> {
+        self.request_id += 1;
+        self.send(json!({"id":self.request_id,"method":method,"params":params}), deadline)?;
+        Ok(self.request_id)
+    }
+
+    pub(crate) fn request(&mut self, method: &str, params: Value) -> Result<Value> {
+        let deadline = Instant::now() + REQUEST_TIMEOUT;
+        let id = self.begin(method, params, deadline)?;
+        while Instant::now() < deadline {
+            let frame = self.receive(deadline)?.ok_or(RpcError::Unavailable)?;
+            if frame.get("id").is_some() { return rpc_result(frame, id); }
+            let params = &frame["params"];
+            match frame["method"].as_str() {
+                Some("account/rateLimits/updated" | "configWarning" | "deprecationNotice") => (),
+                Some("thread/started") if matches!(method, "thread/start" | "thread/resume") => {
+                    let thread = valid_id(&params["thread"]["id"])?;
+                    if self.announced_thread.as_deref().is_some_and(|id| id != thread) {
+                        return Err(RpcError::Protocol);
+                    }
+                    self.announced_thread = Some(thread.to_owned());
+                }
+                Some("thread/started") if self.thread_id.as_deref().is_some_and(|id|
+                    params["thread"]["id"] == id && params["thread"]["status"]["type"] == "idle"
+                ) => (),
+                Some("thread/status/changed") if params["status"]["type"] == "idle" && (
+                    self.thread_id.as_deref().is_some_and(|id| params["threadId"] == id)
+                    || matches!(method, "thread/start" | "thread/resume") &&
+                        self.announced_thread.as_deref().is_some_and(|id| params["threadId"] == id)
+                ) => (),
+                _ => return Err(RpcError::Protocol),
+            }
+        }
+        Err(RpcError::Unavailable)
+    }
+
+    pub(crate) fn thread(&mut self, resume: Option<&str>, model: &str) -> Result<Thread> {
+        if self.thread_id.is_some() || self.attempted { return Err(RpcError::Protocol); }
+        let cwd = crate::shown(&self.cwd);
+        let mut params = json!({
+            "cwd":cwd,"model":model,"modelProvider":"openai","serviceTier":"default",
+            "approvalPolicy":"never","sandbox":"read-only",
+        });
+        let method = if let Some(id) = resume {
+            params["threadId"] = json!(id);
+            "thread/resume"
+        } else {
+            params["ephemeral"] = json!(false);
+            params["environments"] = json!([]);
+            "thread/start"
+        };
+        let result = self.request(method, params)?;
+        let thread = &result["thread"];
+        let id = valid_id(&thread["id"])?;
+        if resume.is_some_and(|existing| existing != id)
+            || self.announced_thread.as_deref().is_some_and(|announced| announced != id)
+            || result["model"] != model || result["modelProvider"] != "openai"
+            || thread["modelProvider"] != "openai" || thread["ephemeral"] != false
+            || thread["status"]["type"] != "idle" || result["approvalPolicy"] != "never"
+            || result["sandbox"]["type"] != "readOnly" || result["sandbox"]["networkAccess"] != false
+            || result["serviceTier"] != "default" || result["reasoningEffort"] != "low"
+            || !result["instructionSources"].as_array().is_some_and(Vec::is_empty)
+            || !self.same_cwd(&result["cwd"]) || !self.same_cwd(&thread["cwd"])
+            || !result["runtimeWorkspaceRoots"].as_array().is_some_and(|roots|
+                roots.iter().all(|root| self.same_cwd(root)))
+        {
+            return Err(RpcError::Protocol);
+        }
+        if resume.is_none() && !thread["turns"].as_array().is_some_and(Vec::is_empty) {
+            return Err(RpcError::Protocol);
+        }
+        let digest = history(&thread["turns"])?;
+        self.thread_id = Some(id.to_owned());
+        let queued = self.request("thread/queue/list", json!({"threadId":id,"limit":1}))?;
+        if !queued["data"].as_array().is_some_and(Vec::is_empty) || !queued["nextCursor"].is_null() {
+            return Err(RpcError::Protocol);
+        }
+        self.history_digest = digest;
+        self.model = Some(model.to_owned());
+        Ok(Thread { id: id.to_owned(), history_digest: digest })
+    }
+
+    fn same_cwd(&self, value: &Value) -> bool {
+        value.as_str().is_some_and(|path| {
+            let path = Path::new(path);
+            path.is_absolute() && crate::shown(path) == crate::shown(&self.cwd)
+        })
+    }
+
+    pub(crate) fn shutdown(mut self) {
+        self.close();
+    }
+
+    fn close(&mut self) {
+        if self.input.take().is_none() { return; }
+        self.output.take();
+        let deadline = Instant::now() + SHUTDOWN_GRACE;
+        while Instant::now() < deadline && matches!(self.process.child.try_wait(), Ok(None)) {
+            thread::sleep(POLL_INTERVAL);
+        }
+        self.process.terminate();
+        if let Some(worker) = self.writer.take() { let _ = worker.join(); }
+        if let Some(worker) = self.reader.take() { let _ = worker.join(); }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    // The fixture is a local subprocess with no network code. Its frames follow the
+    // pinned App Server stdio schema rather than DataForge's event types.
+    const FIXTURE: &str = r#"
+        const assert = require('node:assert/strict');
+        const readline = require('node:readline');
+        const mode = process.argv[1];
+        const threadId = 'fixture-thread';
+        const turnId = 'fixture-turn';
+        const input = 'Synthetic question';
+        const explanation = {id:'context', type:'agentMessage', text:'Checking.', phase:'commentary'};
+        const answer = {id:'answer', type:'agentMessage', text:'Synthetic answer.', phase:'final_answer'};
+        const user = {id:'user', type:'userMessage', content:[{type:'text', text:input}]};
+        const turn = (status, items=[], id=turnId) => ({id, status, items, error:null});
+        const send = (obj) => process.stdout.write(JSON.stringify(obj)+'\n');
+        const notify = (method, params) => send({method, params});
+        const begin = () => notify('turn/started', {threadId, turn:turn('inProgress', [], current)});
+        const item = (state, value) => notify('item/'+state, {threadId, turnId:current, item:value});
+        let phase = 'init';
+        let current;
+        readline.createInterface({input:process.stdin}).on('line', line => {
+            const {id, method, params} = JSON.parse(line);
+            const respond = result => send({id, result});
+            switch (method) {
+            case 'initialize':
+                assert.equal(phase, 'init');
+                assert.equal(params.clientInfo.name, 'dataforge');
+                assert.equal(params.capabilities.experimentalApi, true);
+                respond({userAgent:'fixture', platformFamily:'windows', platformOs:'windows'});
+                phase = 'ack';
+                break;
+            case 'initialized':
+                assert.equal(phase, 'ack');
+                assert.equal(id, undefined);
+                phase = 'thread';
+                break;
+            case 'account/read':
+                respond({account:{type:'chatgpt'}});
+                break;
+            case 'thread/start':
+            case 'thread/resume': {
+                assert.equal(phase, 'thread');
+                assert.equal(params.approvalPolicy, 'never');
+                assert.equal(params.sandbox, 'read-only');
+                assert.equal(params.modelProvider, 'openai');
+                assert.equal(params.serviceTier, 'default');
+                assert.equal(params.cwd, process.cwd());
+                const resumed = method === 'thread/resume';
+                if (resumed) {
+                    assert.equal(params.threadId, threadId);
+                    assert.equal(params.history, undefined);
+                    assert.equal(params.path, undefined);
+                } else {
+                    assert.equal(params.ephemeral, false);
+                    assert.deepEqual(params.environments, []);
+                }
+                current = resumed ? 'fixture-next-turn' : turnId;
+                const oldTurns = resumed ? [turn('completed', [user, explanation, answer])] : [];
+                if (mode === 'changed-history') oldTurns[0].items[2] = {...answer, text:'Changed answer'};
+                if (mode === 'unfinished-history') oldTurns[0] = turn('inProgress');
+                const thread = {id:threadId, modelProvider:'openai', ephemeral:false, cwd:params.cwd,
+                    status:{type:'idle'}, turns:oldTurns};
+                notify('thread/started', {thread:{...thread, turns:[]}});
+                respond({thread, model:params.model, modelProvider:'openai', serviceTier:'default',
+                    cwd:params.cwd, runtimeWorkspaceRoots:[params.cwd], instructionSources:[],
+                    reasoningEffort:'low', approvalPolicy:'never',
+                    sandbox:{type:'readOnly',networkAccess:mode === 'network'}});
+                phase = 'queue';
+                break;
+            }
+            case 'thread/queue/list':
+                assert.equal(phase, 'queue');
+                assert.equal(params.threadId, threadId);
+                respond({data:mode === 'queued' ? [{id:'foreign',input:[]}] : [],nextCursor:null});
+                phase = 'ready';
+                break;
+            case 'turn/start': {
+                assert.equal(phase, 'ready');
+                assert.equal(params.threadId, threadId);
+                assert.equal(params.approvalPolicy, 'never');
+                assert.equal(params.effort, 'low');
+                assert.equal(params.serviceTierForTurn, 'default');
+                assert.deepEqual(params.environments, []);
+                assert.deepEqual(params.sandboxPolicy, {type:'readOnly',networkAccess:false});
+                assert.deepEqual(params.input, [{type:'text',text:input}]);
+                assert.equal(params.toolOutput, undefined);
+                if (mode === 'no-send') process.exit(9);
+                if (mode === 'rejection') { send({id,error:{code:-32602,message:'fixture rejected'}}); break; }
+                phase = 'running';
+                // Events can race ahead of the turn/start response.
+                begin();
+                respond({turn:turn('inProgress', [], current)});
+                const scoped = {threadId, turnId:current};
+                if (mode === 'disconnect') { process.stdout.write('{"method":', () => process.exit(0)); break; }
+                if (mode === 'approval') {
+                    send({id:'server-approval',method:'item/commandExecution/requestApproval',params:scoped});
+                    break;
+                }
+                if (mode === 'tool') {
+                    item('completed', {id:'tool',type:'dynamicToolCall'});
+                    break;
+                }
+                if (mode === 'early-terminal') {
+                    notify('turn/completed', {threadId,turn:turn('completed')});
+                    break;
+                }
+                if (mode === 'foreign') {
+                    notify('item/agentMessage/delta', {...scoped,threadId:'foreign-thread',itemId:'answer',delta:'foreign'});
+                    break;
+                }
+                item('completed', user);
+                item('started', {...explanation,text:''});
+                notify('item/agentMessage/delta', {...scoped,itemId:'context',delta:'Checking.'});
+                item('completed', explanation);
+                item('started', {...answer,text:''});
+                notify('item/agentMessage/delta', {...scoped,itemId:'answer',delta:'Synthetic '});
+                if (mode === 'cancel' || mode === 'cancel-loss') break;
+                notify('item/agentMessage/delta', {...scoped,itemId:'answer',delta:'answer.'});
+                item('completed', mode === 'changed-delta' ? {...answer,text:'Unexpected'} : answer);
+                notify('turn/completed', {threadId,turn:turn('completed', [], current)});
+                break;
+            }
+            case 'turn/interrupt':
+                assert.equal(phase, 'running');
+                assert.deepEqual(params, {threadId,turnId:current});
+                respond({});
+                if (mode === 'cancel-loss') process.stdout.write('', () => process.exit(0));
+                else setTimeout(() => notify('turn/completed', {threadId,turn:turn('interrupted')}), 30);
+                phase = 'finished';
+                break;
+            default:
+                process.exit(8);
+            }
+        });
+    "#;
+
+    const MODEL: &str = "fixture-model";
+    const INPUT: &str = "Synthetic question";
+    const ANSWER: &str = "Synthetic answer.";
+
+    fn fixture(mode: &str) -> AppServer {
+        let mut command = Command::new("node.exe");
+        command.args(["-e", FIXTURE, mode]).current_dir(std::env::temp_dir());
+        AppServer::launch(command).unwrap()
+    }
+
+    #[test]
+    fn codex_rpc_initializes_streams_and_checks_resume_history() {
+        let mut server = fixture("ok");
+        assert_eq!(server.request("account/read", json!({"refreshToken":false})).unwrap()["account"]["type"], "chatgpt");
+        let first = server.thread(None, MODEL).unwrap();
+        assert_eq!(first.history_digest, base_history_digest());
+        let mut deltas = String::new();
+        let result = server.turn(&first.id, INPUT, &AtomicBool::new(false), |delta| deltas.push_str(delta)).unwrap();
+        let TurnOutcome::Completed { turn_id, text, history_digest } = result else { panic!("{result:?}"); };
+        assert_eq!(turn_id, "fixture-turn");
+        assert_eq!(text, ANSWER);
+        assert_eq!(deltas, ANSWER);
+        server.shutdown();
+
+        let mut resumed = fixture("ok");
+        let thread = resumed.thread(Some(&first.id), MODEL).unwrap();
+        assert_eq!(thread.id, first.id);
+        assert_eq!(thread.history_digest, history_digest);
+        let next = resumed.turn(&thread.id, INPUT, &AtomicBool::new(false), |_| ()).unwrap();
+        assert_eq!(next, TurnOutcome::Completed {
+            turn_id: "fixture-next-turn".into(), text: ANSWER.into(),
+            history_digest: append_history(history_digest, "fixture-next-turn", INPUT, &["Checking.".into()], ANSWER),
+        });
+        let mut edited = fixture("changed-history");
+        assert_ne!(edited.thread(Some(&first.id), MODEL).unwrap().history_digest, history_digest);
+        let mut unfinished = fixture("unfinished-history");
+        assert!(matches!(unfinished.thread(Some(&first.id), MODEL), Err(RpcError::Protocol)));
+    }
+
+    #[test]
+    fn codex_rpc_interrupt_requires_a_matching_terminal_confirmation() {
+        for (mode, expected) in [("cancel", Ok(TurnOutcome::Cancelled)),
+            ("cancel-loss", Err(RpcError::OutcomeUnknown))] {
+            let mut server = fixture(mode);
+            let thread = server.thread(None, MODEL).unwrap();
+            let cancel = AtomicBool::new(false);
+            assert_eq!(server.turn(&thread.id, INPUT, &cancel, |_| cancel.store(true, Ordering::Release)), expected);
+        }
+        let mut server = fixture("no-send");
+        let thread = server.thread(None, MODEL).unwrap();
+        assert_eq!(server.turn(&thread.id, INPUT, &AtomicBool::new(true), |_| unreachable!()),
+            Ok(TurnOutcome::Cancelled));
+        assert!(server.request("account/read", json!({})).is_ok());
+    }
+
+    #[test]
+    fn codex_rpc_fails_closed_on_unexpected_effects_and_lost_turns() {
+        for mode in ["approval", "tool", "foreign", "early-terminal", "changed-delta", "disconnect"] {
+            let mut server = fixture(mode);
+            let thread = server.thread(None, MODEL).unwrap();
+            assert_eq!(server.turn(&thread.id, INPUT, &AtomicBool::new(false), |_| ()),
+                Err(RpcError::OutcomeUnknown), "{mode}");
+        }
+        let mut server = fixture("rejection");
+        let thread = server.thread(None, MODEL).unwrap();
+        assert_eq!(server.turn(&thread.id, INPUT, &AtomicBool::new(false), |_| ()),
+            Err(RpcError::Rejected));
+        for mode in ["network", "queued"] {
+            assert!(matches!(fixture(mode).thread(None, MODEL), Err(RpcError::Protocol)), "{mode}");
+        }
+    }
+
+    #[test]
+    fn codex_rpc_bounds_and_rejects_incomplete_frames() {
+        let (send, receive) = mpsc::sync_channel(1);
+        read_frames(&b"{\"id\":5,\"result\":{}"[..], send);
+        assert_eq!(receive.recv().unwrap(), Err(RpcError::Protocol));
+        let oversized = vec![b' '; MAX_FRAME_BYTES + 1];
+        let (send, receive) = mpsc::sync_channel(1);
+        read_frames(oversized.as_slice(), send);
+        assert_eq!(receive.recv().unwrap(), Err(RpcError::Protocol));
+    }
+}
+
+impl Drop for AppServer {
+    fn drop(&mut self) { self.close(); }
+}
+
+#[derive(Default)]
+struct Stream {
+    started: bool,
+    saw_error: bool,
+    open: HashMap<String, (Phase, String)>,
+    finished: std::collections::HashSet<String>,
+    commentary: Vec<String>,
+    final_answer: Option<String>,
+}
+
+impl Stream {
+    fn event(
+        &mut self, frame: &Value, thread_id: &str, turn_id: &str, input: &str,
+        show_delta: &mut impl FnMut(&str),
+    ) -> Result<Option<TurnOutcome>> {
+        let params = &frame["params"];
+        let active_scope = params["threadId"] == thread_id && params["turnId"] == turn_id;
+        match frame["method"].as_str() {
+            Some("account/rateLimits/updated" | "configWarning" | "deprecationNotice") => (),
+            Some("thread/status/changed") if params["threadId"] == thread_id => {
+                let status = &params["status"];
+                if status["type"] != "idle" && !(status["type"] == "active" &&
+                    status["activeFlags"].as_array().is_some_and(Vec::is_empty)) {
+                    return Err(RpcError::Protocol);
+                }
+            }
+            Some("thread/started") if params["thread"]["id"] == thread_id
+                && params["thread"]["status"]["type"] == "idle" && !self.started => (),
+            Some("turn/started") if params["threadId"] == thread_id && params["turn"]["id"] == turn_id
+                && params["turn"]["status"] == "inProgress" && !self.started => {
+                    self.started = true;
+                }
+            Some("error") if active_scope && params["willRetry"] == false => {
+                self.saw_error = true;
+            }
+            Some("thread/tokenUsage/updated" | "item/reasoning/summaryTextDelta"
+                | "item/reasoning/summaryPartAdded" | "item/reasoning/textDelta") if active_scope => (),
+            Some("item/started" | "item/completed") if active_scope && self.started => {
+                let item = &params["item"];
+                let item_id = valid_id(&item["id"])?;
+                let started = frame["method"] == "item/started";
+                match item["type"].as_str() {
+                    Some("userMessage") if user_text(item)? == input => (),
+                    Some("reasoning") => (),
+                    Some("agentMessage") => {
+                        let phase = phase(item)?;
+                        if self.final_answer.is_some() || self.finished.contains(item_id) {
+                            return Err(RpcError::Protocol);
+                        }
+                        if started {
+                            let initial = text_value(&item["text"], MAX_ANSWER_BYTES)?;
+                            if !self.open.is_empty() || !initial.is_empty() {
+                                return Err(RpcError::Protocol);
+                            }
+                            self.open.insert(item_id.to_owned(), (phase, String::new()));
+                        } else {
+                            let text = text_value(&item["text"], MAX_ANSWER_BYTES)?;
+                            if let Some((declared, streamed)) = self.open.remove(item_id) {
+                                if declared != phase || (!streamed.is_empty() && streamed != text) {
+                                    return Err(RpcError::Protocol);
+                                }
+                            } else if !self.open.is_empty() {
+                                return Err(RpcError::Protocol);
+                            }
+                            self.finished.insert(item_id.to_owned());
+                            match phase {
+                                Phase::Commentary => self.commentary.push(text.to_owned()),
+                                Phase::Answer if !text.trim().is_empty() => {
+                                    self.final_answer = Some(text.to_owned());
+                                }
+                                _ => return Err(RpcError::Protocol),
+                            }
+                        }
+                    }
+                    _ => return Err(RpcError::Protocol),
+                }
+            }
+            Some("item/agentMessage/delta") if active_scope && self.started => {
+                let item_id = valid_id(&params["itemId"])?;
+                let delta = text_value(&params["delta"], MAX_ANSWER_BYTES)?;
+                let (phase, text) = self.open.get_mut(item_id).ok_or(RpcError::Protocol)?;
+                if text.len() + delta.len() > MAX_ANSWER_BYTES { return Err(RpcError::Protocol); }
+                text.push_str(delta);
+                if *phase == Phase::Answer { show_delta(delta); }
+            }
+            Some("turn/completed") if params["threadId"] == thread_id && params["turn"]["id"] == turn_id => {
+                let turn = &params["turn"];
+                let outcome = match turn["status"].as_str() {
+                    Some("failed") => TurnOutcome::Failed,
+                    Some("interrupted") if turn["error"].is_null() => TurnOutcome::Cancelled,
+                    Some("completed") if self.started && !self.saw_error && self.open.is_empty()
+                        && turn["error"].is_null() => {
+                            let text = self.final_answer.take().ok_or(RpcError::Protocol)?;
+                            let history_digest = append_history(base_history_digest(), turn_id,
+                                input, &self.commentary, &text);
+                            let items = turn["items"].as_array().ok_or(RpcError::Protocol)?;
+                            if !items.is_empty() && history(&json!([turn]))? != history_digest {
+                                return Err(RpcError::Protocol);
+                            }
+                            TurnOutcome::Completed { turn_id: turn_id.to_owned(), text, history_digest }
+                        }
+                    _ => return Err(RpcError::Protocol),
+                };
+                return Ok(Some(outcome));
+            }
+            // Unknown notifications can be tool activity or a policy change.
+            _ => return Err(RpcError::Protocol),
+        }
+        Ok(None)
+    }
+}
+
+impl AppServer {
+    pub(crate) fn turn(
+        &mut self, thread_id: &str, text: &str, cancel: &AtomicBool,
+        mut on_delta: impl FnMut(&str),
+    ) -> Result<TurnOutcome> {
+        if self.thread_id.as_deref() != Some(thread_id) || self.attempted || text.is_empty()
+            || text.len() > MAX_ANSWER_BYTES
+        {
+            return Err(RpcError::Protocol);
+        }
+        let model = self.model.as_deref().ok_or(RpcError::Protocol)?;
+        if cancel.load(Ordering::Acquire) { return Ok(TurnOutcome::Cancelled); }
+        let mut deadline = Instant::now() + REQUEST_TIMEOUT;
+        let params = json!({
+            "threadId":thread_id,"input":[{"type":"text","text":text}],
+            "environments":[],"cwd":crate::shown(&self.cwd),"model":model,"effort":"low",
+            "serviceTierForTurn":"default","approvalPolicy":"never",
+            "sandboxPolicy":{"type":"readOnly","networkAccess":false},
+        });
+        self.attempted = true;
+        // A lost write acknowledgement does not prove that turn/start never reached Codex.
+        let start_id = self.begin("turn/start", params, deadline).map_err(|_| RpcError::OutcomeUnknown)?;
+        let post_wire = |_| RpcError::OutcomeUnknown;
+        let mut early = VecDeque::new();
+        let mut early_bytes = 0;
+        let turn_id = loop {
+            if Instant::now() >= deadline { return Err(RpcError::OutcomeUnknown); }
+            let until = if cancel.load(Ordering::Acquire) {
+                deadline.min(Instant::now() + POLL_INTERVAL)
+            } else {
+                deadline
+            };
+            let Some(frame) = self.receive(until).map_err(post_wire)? else { continue; };
+            if frame.get("id").is_some() {
+                let response = match rpc_result(frame, start_id) {
+                    Err(RpcError::Rejected) if early.iter().all(|event: &Value| {
+                        matches!(event["method"].as_str(), Some("account/rateLimits/updated"
+                            | "configWarning" | "deprecationNotice"))
+                    }) => return Err(RpcError::Rejected),
+                    other => other.map_err(post_wire)?,
+                };
+                let turn = &response["turn"];
+                if turn["status"] != "inProgress" || !turn["error"].is_null() {
+                    return Err(RpcError::OutcomeUnknown);
+                }
+                break valid_id(&turn["id"]).map_err(post_wire)?.to_owned();
+            }
+            early_bytes += frame.to_string().len();
+            if early.len() >= MAX_EARLY_EVENTS || early_bytes > MAX_EARLY_BYTES {
+                return Err(RpcError::OutcomeUnknown);
+            }
+            early.push_back(frame);
+        };
+        deadline = Instant::now() + TURN_TIMEOUT;
+        let mut interrupt = None;
+        let mut stream = Stream::default();
+        let mut events = 0;
+        while Instant::now() < deadline && events < MAX_TURN_EVENTS {
+            if cancel.load(Ordering::Acquire) && interrupt.is_none() {
+                deadline = deadline.min(Instant::now() + INTERRUPT_TIMEOUT);
+                let id = self.begin("turn/interrupt", json!({
+                    "threadId":thread_id,"turnId":turn_id,
+                }), deadline).map_err(post_wire)?;
+                interrupt = Some((id, false));
+            }
+            let frame = match early.pop_front() {
+                Some(frame) => frame,
+                None => match self.receive(deadline.min(Instant::now() + POLL_INTERVAL)).map_err(post_wire)? {
+                    Some(frame) => frame,
+                    None => continue,
+                },
+            };
+            events += 1;
+            if frame.get("id").is_some() {
+                match interrupt.as_mut() {
+                    Some((id, acknowledged)) if !*acknowledged => {
+                        if frame.get("method").is_some() || frame["id"] != *id {
+                            return Err(RpcError::OutcomeUnknown);
+                        }
+                        match rpc_result(frame, *id) {
+                            Ok(result) if result.as_object().is_some_and(serde_json::Map::is_empty) =>
+                                *acknowledged = true,
+                            // A race with the terminal event can reject the stop request.
+                            Err(RpcError::Rejected) => *acknowledged = true,
+                            _ => return Err(RpcError::OutcomeUnknown),
+                        }
+                    }
+                    _ => return Err(RpcError::OutcomeUnknown),
+                }
+                continue;
+            }
+            let outcome = stream.event(&frame, thread_id, &turn_id, text, &mut |delta| {
+                if !cancel.load(Ordering::Acquire) { on_delta(delta); }
+            }).map_err(post_wire)?;
+            if let Some(outcome) = outcome {
+                return Ok(match outcome {
+                    TurnOutcome::Completed { turn_id, text: answer, .. } => TurnOutcome::Completed {
+                        history_digest: append_history(self.history_digest, &turn_id, text,
+                            &stream.commentary, &answer),
+                        turn_id,
+                        text: answer,
+                    },
+                    other => other,
+                });
+            }
+        }
+        Err(RpcError::OutcomeUnknown)
+    }
+}

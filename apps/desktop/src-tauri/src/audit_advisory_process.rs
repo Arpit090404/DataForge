@@ -3,14 +3,14 @@ use std::{
     process::{Child, Command},
 };
 
-pub(super) struct Process {
-    pub(super) child: Child,
+pub(crate) struct Process {
+    pub(crate) child: Child,
     #[cfg(windows)]
     job: Option<std::os::windows::io::OwnedHandle>,
 }
 
 impl Process {
-    pub(super) fn spawn(command: &mut Command) -> io::Result<Self> {
+    pub(crate) fn spawn(command: &mut Command) -> io::Result<Self> {
         #[cfg(windows)]
         return windows::spawn(command);
 
@@ -24,7 +24,7 @@ impl Process {
         }
     }
 
-    pub(super) fn terminate(&mut self) {
+    pub(crate) fn terminate(&mut self) {
         #[cfg(windows)]
         if let Some(job) = self.job.take() {
             // Closing the unshared job handle terminates every member, even if the root exited.

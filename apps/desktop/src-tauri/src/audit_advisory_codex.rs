@@ -542,6 +542,81 @@ fn restrictive_options_verified(status: &Value, requirements: &Value) -> bool {
         })
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ConversationIdentity {
+    pub(crate) harness: String,
+    pub(crate) account: [u8; 32],
+}
+
+// This launch reads the same installed account as audits. App Server does not get
+// exec's user-config exclusions, so admission also checks the effective layers.
+pub(crate) fn conversation_command(scratch: &Path) -> Result<(Command, String)> {
+    let path = trusted_path();
+    let environment = environment(&path);
+    let binary = locate(&path).ok_or_else(|| error("conversation_provider_missing", "Install Codex and sign in with ChatGPT."))?;
+    if may_load_global_instructions(&environment) {
+        return Err(error("conversation_provider_configuration", "Codex can load global instructions outside this disclosure."));
+    }
+    let version = cli_version(command(&binary, &environment, scratch))
+        .filter(|value| value == "0.172.0")
+        .ok_or_else(|| error("conversation_provider_version", "Conversation requires Codex CLI 0.172.0."))?;
+    let harness = harness_id(&binary, &version, None).ok_or_else(storage_identity_error)?;
+    let mut command = command(&binary, &environment, scratch);
+    command.args(["app-server", "--stdio"]);
+    restrictive_config(&mut command);
+    Ok((command, harness))
+}
+
+fn storage_identity_error() -> crate::AppError {
+    error("conversation_provider_identity", "DataForge could not verify the installed Codex binary or ChatGPT account.")
+}
+
+pub(crate) fn admit_conversation(
+    harness: &str, selected_model: &str, mut request: impl FnMut(&str, Value) -> Result<Value>,
+) -> Result<ConversationIdentity> {
+    let config = request("config/read", json!({"includeLayers":true}))?;
+    let requirements = request("configRequirements/read", json!({}))?;
+    let requirements = requirements.get("requirements")
+        .ok_or_else(|| error("conversation_provider_configuration", "Codex did not report its configuration requirements."))?;
+    let layers_safe = config["layers"].as_array().is_some_and(|layers| layers.iter().all(|layer| {
+        layer["config"].as_object().is_some_and(|layer| [
+            "mcp_servers", "model_instructions_file", "developer_instructions", "experimental_instructions_file",
+        ].iter().all(|key| layer.get(*key).is_none_or(|value| {
+            value.is_null() || value.as_object().is_some_and(|table| table.is_empty())
+        })))
+    }));
+    let effective = &config["config"];
+    let mcp = &effective["mcp_servers"];
+    if !layers_safe || !restrictive_options_verified(&config, requirements) ||
+        !(mcp.is_null() || mcp.as_object().is_some_and(|table| table.is_empty())) ||
+        ["model_instructions_file", "developer_instructions", "experimental_instructions_file"]
+            .iter().any(|key| !effective[*key].is_null()) {
+        return Err(error("conversation_provider_configuration", "The effective Codex configuration does not meet Chat's launch requirements."));
+    }
+    let models = request("model/list", json!({"limit":100,"includeHidden":false}))?;
+    if !model_choices(&models).iter().any(|choice| choice.model == selected_model) {
+        return Err(error("conversation_provider_model", "Select an available Codex model that supports low reasoning effort."));
+    }
+    let account = request("account/read", json!({"refreshToken":false}))?;
+    if classify(&account, effective, requirements) != (Authentication::Chatgpt, Route::NativeChatgpt) {
+        return Err(error("conversation_provider_subscription_route", "Chat requires the native ChatGPT subscription route."));
+    }
+    let usage = request("account/rateLimits/read", json!({}))?;
+    let now = SystemTime::now().duration_since(UNIX_EPOCH)
+        .map_err(|_| error("conversation_provider_clock", "System clock is unavailable."))?.as_secs() as i64;
+    if let Some(reason) = usage_block(&usage, &account, now) {
+        return Err(error(reason.code(), "Codex subscription usage checks blocked this turn."));
+    }
+    let account = account_identity(&account, Some(&usage)).ok_or_else(storage_identity_error)?;
+    let store = &effective["cli_auth_credentials_store"];
+    let store = match store.as_str() {
+        Some(store @ ("file" | "keyring" | "auto")) => store,
+        None if store.is_null() => "default",
+        _ => return Err(storage_identity_error()),
+    };
+    Ok(ConversationIdentity { harness: format!("{harness}:{store}"), account })
+}
+
 fn harness_id(binary: &Path, version: &str, auth_store: Option<&str>) -> Option<String> {
     let metadata = fs::metadata(binary).ok()?;
     if metadata.len() > MAX_BINARY_BYTES {
@@ -698,6 +773,46 @@ mod tests {
             "secondary":{"usedPercent":50,"windowDurationMins":10080,"resetsAt":3000},
             "credits":{"hasCredits":false,"unlimited":false,"balance":"0"}
         }})
+    }
+
+    #[test]
+    fn conversation_admission_rechecks_effective_layers_route_account_and_credits() {
+        let mut effective = json!({
+            "approval_policy":"never", "sandbox_mode":"read-only", "model_reasoning_effort":"low",
+            "service_tier":"default", "web_search":"disabled", "features":{"skip_host_skill_discovery":true}
+        });
+        for name in DISABLED_FEATURES { effective["features"][*name] = json!(false); }
+        let config = json!({"config":effective,"layers":[{"name":{"type":"user"},"config":{}}]});
+        let account = json!({"account":{"type":"chatgpt","id":"account-1"},"requiresOpenaiAuth":true});
+        let mut usage = healthy_usage();
+        let future = (SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64) + 3600;
+        usage["rateLimits"]["primary"]["resetsAt"] = json!(future);
+        usage["rateLimits"]["secondary"]["resetsAt"] = json!(future);
+        let admit = |config: &Value, account: &Value, usage: &Value| {
+            admit_conversation("fixture", "synthetic", |method, _| Ok(match method {
+                "config/read" => config.clone(),
+                "configRequirements/read" => json!({"requirements":null}),
+                "model/list" => json!({"nextCursor":null,"data":[{"model":"synthetic","hidden":false,
+                    "displayName":"Synthetic","supportedReasoningEfforts":[{"reasoningEffort":"low"}]}]}),
+                "account/read" => account.clone(),
+                "account/rateLimits/read" => usage.clone(),
+                _ => panic!("unexpected provider request"),
+            }))
+        };
+        let initial = admit(&config, &account, &usage).unwrap();
+        let mut altered = config.clone();
+        altered["layers"][0]["config"]["mcp_servers"] = json!({"unknown":{"command":"synthetic"}});
+        assert_eq!(admit(&altered, &account, &usage).unwrap_err().code, "conversation_provider_configuration");
+        altered = config.clone();
+        altered["config"]["chatgpt_base_url"] = json!("https://example.invalid/");
+        assert_eq!(admit(&altered, &account, &usage).unwrap_err().code, "conversation_provider_subscription_route");
+        let mut other = account.clone();
+        other["account"]["id"] = json!("account-2");
+        assert!(admit(&config, &other, &usage).is_err());
+        usage["accountId"] = json!("account-2");
+        assert_ne!(admit(&config, &other, &usage).unwrap(), initial);
+        usage["rateLimits"]["credits"]["balance"] = json!("5");
+        assert_eq!(admit(&config, &other, &usage).unwrap_err().code, "audit_provider_purchased_credits_available");
     }
 
     #[test]
