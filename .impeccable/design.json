@@ -1,399 +1,457 @@
 {
   "schemaVersion": 2,
-  "generatedAt": "2026-11-18T19:50:48.487Z",
+  "generatedAt": "2026-12-05T18:35:03.323Z",
   "title": "Design System: DataForge",
   "extensions": {
     "colorMeta": {
       "app-bg": {
         "role": "neutral",
-        "displayName": "Charcoal work area",
+        "displayName": "Application background",
+        "canonical": "#1e1e2e",
         "tonalRamp": [
-          "#0b0b0b",
-          "#131313",
-          "#1b1b1b",
-          "#232323",
-          "#4b4b4b",
-          "#7c7c7c",
-          "#b0b0b0",
-          "#e5e5e5"
+          "#060606",
+          "#1e1e2e",
+          "#3c3d4b",
+          "#5d5e6a",
+          "#81818b",
+          "#a6a6ad",
+          "#cdcdd1",
+          "#f5f5f5"
         ]
       },
       "sidebar": {
         "role": "neutral",
-        "displayName": "Sidebar charcoal",
+        "displayName": "Sidebar background",
+        "canonical": "#1e1e2e",
         "tonalRamp": [
-          "#0c0c0c",
-          "#151515",
-          "#1e1e1e",
-          "#272727",
-          "#505050",
-          "#7f7f7f",
-          "#b2b2b2",
-          "#e5e5e5"
+          "#060606",
+          "#1e1e2e",
+          "#3c3d4b",
+          "#5d5e6a",
+          "#81818b",
+          "#a6a6ad",
+          "#cdcdd1",
+          "#f5f5f5"
         ]
       },
       "surface": {
         "role": "neutral",
-        "displayName": "Workspace graphite",
+        "displayName": "Primary surface",
+        "canonical": "#313244",
         "tonalRamp": [
-          "#0e0e0e",
-          "#191919",
-          "#242424",
-          "#2e2e2e",
-          "#555555",
-          "#838383",
-          "#b4b4b4",
-          "#e6e6e6"
+          "#060606",
+          "#1a1a22",
+          "#313244",
+          "#545564",
+          "#797a86",
+          "#a0a1aa",
+          "#cacacf",
+          "#f5f5f5"
         ]
       },
       "surface-secondary": {
         "role": "neutral",
-        "displayName": "Surface Secondary",
+        "displayName": "Secondary surface",
+        "canonical": "#181825",
         "tonalRamp": [
-          "#101112",
-          "#1b1e20",
-          "#262b2d",
-          "#32383b",
-          "#595d60",
-          "#85898b",
-          "#b6b8b9",
-          "#e7e7e8"
+          "#060606",
+          "#181825",
+          "#373743",
+          "#585963",
+          "#7d7d86",
+          "#a3a3a9",
+          "#cbcbcf",
+          "#f5f5f5"
         ]
       },
       "surface-elevated": {
         "role": "neutral",
-        "displayName": "Surface Elevated",
+        "displayName": "Elevated surface",
+        "canonical": "#313244",
         "tonalRamp": [
-          "#111314",
-          "#1e2122",
-          "#2a2f31",
-          "#373c3f",
-          "#5d6264",
-          "#888c8e",
-          "#b8babb",
-          "#e7e8e8"
+          "#060606",
+          "#1a1a22",
+          "#313244",
+          "#545564",
+          "#797a86",
+          "#a0a1aa",
+          "#cacacf",
+          "#f5f5f5"
         ]
       },
       "hover": {
         "role": "neutral",
-        "displayName": "Hover",
+        "displayName": "Hover surface",
+        "canonical": "#313244",
         "tonalRamp": [
-          "#131617",
-          "#212628",
-          "#2f3639",
-          "#3d464a",
-          "#626a6d",
-          "#8c9294",
-          "#babdbf",
-          "#e8e9ea"
+          "#060606",
+          "#1a1a22",
+          "#313244",
+          "#545564",
+          "#797a86",
+          "#a0a1aa",
+          "#cacacf",
+          "#f5f5f5"
         ]
       },
       "selected": {
         "role": "neutral",
-        "displayName": "Selected graphite",
+        "displayName": "Selected surface",
+        "canonical": "#45475a",
         "tonalRamp": [
-          "#121517",
-          "#1f2528",
-          "#2c3539",
-          "#39444a",
-          "#5e686d",
-          "#899194",
-          "#b8bdbf",
-          "#e7e9ea"
+          "#060606",
+          "#23242c",
+          "#45475a",
+          "#656777",
+          "#878895",
+          "#aaabb4",
+          "#cfcfd4",
+          "#f5f5f5"
         ]
       },
       "code-surface": {
         "role": "neutral",
-        "displayName": "Code Surface",
+        "displayName": "Code surface",
+        "canonical": "#181825",
         "tonalRamp": [
-          "#0a0c0e",
-          "#121517",
-          "#191e21",
-          "#21272b",
-          "#4a5053",
-          "#7a7f81",
-          "#afb2b3",
-          "#e4e5e6"
+          "#060606",
+          "#181825",
+          "#373743",
+          "#585963",
+          "#7d7d86",
+          "#a3a3a9",
+          "#cbcbcf",
+          "#f5f5f5"
         ]
       },
       "text": {
         "role": "neutral",
-        "displayName": "Text",
+        "displayName": "Primary text",
+        "canonical": "#cdd6f4",
         "tonalRamp": [
-          "#454545",
-          "#777777",
-          "#a9a9a9",
-          "#dcdcdc",
-          "#eaeaea",
-          "#efefef",
-          "#f6f6f6",
-          "#fcfcfc"
+          "#060606",
+          "#1f2124",
+          "#3e4048",
+          "#5f6370",
+          "#82879a",
+          "#a7aec6",
+          "#cdd6f4",
+          "#f5f5f5"
         ]
       },
       "text-secondary": {
         "role": "neutral",
-        "displayName": "Text Secondary",
+        "displayName": "Secondary text",
+        "canonical": "#bac2de",
         "tonalRamp": [
-          "#3e3e3e",
-          "#6c6c6c",
-          "#9a9a9a",
-          "#c8c8c8",
-          "#d8d8d8",
-          "#e3e3e3",
-          "#eeeeee",
-          "#f9f9f9"
+          "#060606",
+          "#1d1e22",
+          "#393b42",
+          "#565a66",
+          "#767b8c",
+          "#979eb4",
+          "#bac2de",
+          "#f5f5f5"
         ]
       },
       "text-muted": {
         "role": "neutral",
-        "displayName": "Text Muted",
+        "displayName": "Muted metadata",
+        "canonical": "#bac2de",
         "tonalRamp": [
-          "#3a3c3d",
-          "#64686a",
-          "#8e9497",
-          "#b8c0c4",
-          "#cbd2d5",
-          "#d9dee0",
-          "#e8ebed",
-          "#f7f8f9"
+          "#060606",
+          "#1d1e22",
+          "#393b42",
+          "#565a66",
+          "#767b8c",
+          "#979eb4",
+          "#bac2de",
+          "#f5f5f5"
         ]
       },
       "text-subtle": {
         "role": "neutral",
-        "displayName": "Text Subtle",
+        "displayName": "Subtle/inactive text",
+        "canonical": "#a6adc8",
         "tonalRamp": [
-          "#373737",
-          "#5f5f5f",
-          "#878787",
-          "#afafaf",
-          "#c3c3c3",
-          "#d3d3d3",
-          "#e5e5e5",
-          "#f6f6f6"
+          "#060606",
+          "#1f2025",
+          "#3e4049",
+          "#5e6271",
+          "#81879b",
+          "#a6adc8",
+          "#cdd1df",
+          "#f5f5f5"
         ]
       },
       "border": {
         "role": "neutral",
-        "displayName": "Border",
+        "displayName": "Divider/border",
+        "canonical": "#45475a",
         "tonalRamp": [
-          "#161819",
-          "#25292b",
-          "#353a3d",
-          "#454c4f",
-          "#696f71",
-          "#919597",
-          "#bdc0c1",
-          "#e9eaea"
+          "#060606",
+          "#23242c",
+          "#45475a",
+          "#656777",
+          "#878895",
+          "#aaabb4",
+          "#cfcfd4",
+          "#f5f5f5"
         ]
       },
       "input-border": {
         "role": "neutral",
-        "displayName": "Input Border",
+        "displayName": "Input border",
+        "canonical": "#585b70",
         "tonalRamp": [
-          "#1b1e20",
-          "#2f3538",
-          "#434b4f",
-          "#566167",
-          "#788186",
-          "#9ca3a6",
-          "#c4c8ca",
-          "#ebeded"
+          "#060606",
+          "#1e1f24",
+          "#3a3b49",
+          "#585b70",
+          "#7c7f90",
+          "#a3a5b0",
+          "#cbccd2",
+          "#f5f5f5"
         ]
       },
       "focus-ring": {
         "role": "primary",
-        "displayName": "Focus ice",
+        "displayName": "Focus ring",
+        "canonical": "#b4befe",
         "tonalRamp": [
-          "#3c4145",
-          "#677078",
-          "#939faa",
-          "#bfcedd",
-          "#d1deeb",
-          "#dde7f0",
-          "#ebf1f6",
-          "#f8fafc"
+          "#060606",
+          "#1c1e26",
+          "#373a4b",
+          "#545874",
+          "#7279a0",
+          "#929bce",
+          "#b4befe",
+          "#f5f5f5"
         ]
       },
       "accent": {
         "role": "primary",
-        "displayName": "Pale steel blue",
+        "displayName": "Link/accent",
+        "canonical": "#89b4fa",
         "tonalRamp": [
-          "#333d45",
-          "#586a77",
-          "#7d97a9",
-          "#a2c4dc",
-          "#b8d5ea",
-          "#cbe0ef",
-          "#e0edf6",
-          "#f5f9fc"
+          "#060606",
+          "#1b222c",
+          "#34425a",
+          "#4f668c",
+          "#6b8cc2",
+          "#89b4fa",
+          "#bfd5f9",
+          "#f5f5f5"
         ]
       },
       "action": {
         "role": "primary",
-        "displayName": "Light action",
+        "displayName": "Primary action surface",
+        "canonical": "#ffffff",
         "tonalRamp": [
-          "#434343",
-          "#737373",
-          "#a4a4a4",
+          "#060606",
+          "#212121",
+          "#404040",
+          "#626262",
+          "#878787",
+          "#adadad",
           "#d5d5d5",
-          "#e4e4e4",
-          "#ebebeb",
-          "#f3f3f3",
-          "#fbfbfb"
+          "#ffffff"
         ]
       },
       "action-hover": {
         "role": "primary",
-        "displayName": "Action Hover",
+        "displayName": "Primary action hover",
+        "canonical": "#cdd6f4",
         "tonalRamp": [
-          "#4d4d4d",
-          "#858585",
-          "#bdbdbd",
-          "#f5f5f5",
-          "#ffffff",
-          "#ffffff",
-          "#ffffff",
-          "#ffffff"
+          "#060606",
+          "#1f2124",
+          "#3e4048",
+          "#5f6370",
+          "#82879a",
+          "#a7aec6",
+          "#cdd6f4",
+          "#f5f5f5"
         ]
       },
       "action-text": {
         "role": "neutral",
-        "displayName": "Action Text",
+        "displayName": "Primary action text",
+        "canonical": "#1e1e2e",
         "tonalRamp": [
-          "#0b0b0b",
-          "#131313",
-          "#1b1b1b",
-          "#232323",
-          "#4b4b4b",
-          "#7c7c7c",
-          "#b0b0b0",
-          "#e5e5e5"
+          "#060606",
+          "#1e1e2e",
+          "#3c3d4b",
+          "#5d5e6a",
+          "#81818b",
+          "#a6a6ad",
+          "#cdcdd1",
+          "#f5f5f5"
         ]
       },
       "destructive": {
         "role": "status",
-        "displayName": "Destructive",
+        "displayName": "Destructive action",
+        "canonical": "#f38ba8",
         "tonalRamp": [
-          "#3e2e2d",
-          "#6c504e",
-          "#99726f",
-          "#c79490",
-          "#d8aca9",
-          "#e2c2c0",
-          "#eedbd9",
-          "#f9f3f2"
+          "#060606",
+          "#2c1c20",
+          "#58353e",
+          "#89505f",
+          "#bc6d83",
+          "#f38ba8",
+          "#f8c1ce",
+          "#f5f5f5"
         ]
       },
       "success": {
         "role": "status",
         "displayName": "Success",
+        "canonical": "#a6e3a1",
         "tonalRamp": [
-          "#323c35",
-          "#57695c",
-          "#7c9582",
-          "#a1c1a9",
-          "#b8d3be",
-          "#cbdfd0",
-          "#e0ece3",
-          "#f5f9f6"
+          "#060606",
+          "#1b221a",
+          "#344432",
+          "#4e684c",
+          "#6a8f67",
+          "#87b883",
+          "#a6e3a1",
+          "#f5f5f5"
         ]
       },
       "warning": {
         "role": "status",
         "displayName": "Warning",
+        "canonical": "#f9e2af",
         "tonalRamp": [
-          "#433a2c",
-          "#74644b",
-          "#a58e6b",
-          "#d6b88b",
-          "#e5cba5",
-          "#ecd9bd",
-          "#f3e8d7",
-          "#fbf7f2"
+          "#060606",
+          "#201e19",
+          "#3f3a2e",
+          "#605846",
+          "#84785e",
+          "#a99a78",
+          "#d0bd93",
+          "#f9e2af"
         ]
       },
       "error": {
         "role": "status",
         "displayName": "Error",
+        "canonical": "#f38ba8",
         "tonalRamp": [
-          "#453836",
-          "#77615e",
-          "#a98a85",
-          "#dcb3ad",
-          "#eac6c2",
-          "#efd6d2",
-          "#f6e6e4",
-          "#fcf7f6"
+          "#060606",
+          "#2c1c20",
+          "#58353e",
+          "#89505f",
+          "#bc6d83",
+          "#f38ba8",
+          "#f8c1ce",
+          "#f5f5f5"
         ]
       },
       "error-surface": {
         "role": "status",
-        "displayName": "Error Surface",
+        "displayName": "Error surface",
+        "canonical": "#313244",
         "tonalRamp": [
-          "#17100f",
-          "#271b1b",
-          "#382626",
-          "#483231",
-          "#6b5958",
-          "#938585",
-          "#beb6b6",
-          "#e9e7e7"
+          "#060606",
+          "#1a1a22",
+          "#313244",
+          "#545564",
+          "#797a86",
+          "#a0a1aa",
+          "#cacacf",
+          "#f5f5f5"
         ]
       },
       "warning-surface": {
         "role": "status",
-        "displayName": "Warning Surface",
+        "displayName": "Warning surface",
+        "canonical": "#313244",
         "tonalRamp": [
-          "#14110e",
-          "#221e17",
-          "#312b21",
-          "#3f382b",
-          "#645d53",
-          "#8e8981",
-          "#bbb8b3",
-          "#e8e7e6"
+          "#060606",
+          "#1a1a22",
+          "#313244",
+          "#545564",
+          "#797a86",
+          "#a0a1aa",
+          "#cacacf",
+          "#f5f5f5"
         ]
       },
       "success-border": {
         "role": "status",
-        "displayName": "Success Border",
+        "displayName": "Success border",
+        "canonical": "#a6e3a1",
         "tonalRamp": [
-          "#1b211d",
-          "#2f3a33",
-          "#435249",
-          "#576b5e",
-          "#79897e",
-          "#9da9a1",
-          "#c4cbc6",
-          "#ebeeec"
+          "#060606",
+          "#1b221a",
+          "#344432",
+          "#4e684c",
+          "#6a8f67",
+          "#87b883",
+          "#a6e3a1",
+          "#f5f5f5"
         ]
       },
       "warning-border": {
         "role": "status",
-        "displayName": "Warning Border",
+        "displayName": "Warning border",
+        "canonical": "#f9e2af",
         "tonalRamp": [
-          "#262017",
-          "#433829",
-          "#5f4f3a",
-          "#7b674b",
-          "#97866e",
-          "#b3a695",
-          "#d1cabf",
-          "#f0edea"
+          "#060606",
+          "#201e19",
+          "#3f3a2e",
+          "#605846",
+          "#84785e",
+          "#a99a78",
+          "#d0bd93",
+          "#f9e2af"
         ]
       },
       "error-border": {
         "role": "status",
-        "displayName": "Error Border",
+        "displayName": "Error border",
+        "canonical": "#f38ba8",
         "tonalRamp": [
-          "#261919",
-          "#422b2b",
-          "#5e3d3d",
-          "#7a5050",
-          "#967272",
-          "#b29898",
-          "#d1c1c1",
-          "#f0eaea"
+          "#060606",
+          "#2c1c20",
+          "#58353e",
+          "#89505f",
+          "#bc6d83",
+          "#f38ba8",
+          "#f8c1ce",
+          "#f5f5f5"
+        ]
+      },
+      "shadow": {
+        "role": "neutral",
+        "displayName": "Floating surface shadow",
+        "canonical": "#11111b99",
+        "tonalRamp": [
+          "#060606",
+          "#11111b",
+          "#30303a",
+          "#53535b",
+          "#78797f",
+          "#a0a0a5",
+          "#cacacc",
+          "#f5f5f5"
+        ]
+      },
+      "backdrop": {
+        "role": "neutral",
+        "displayName": "Modal backdrop",
+        "canonical": "#11111bcc",
+        "tonalRamp": [
+          "#060606",
+          "#11111b",
+          "#30303a",
+          "#53535b",
+          "#78797f",
+          "#a0a0a5",
+          "#cacacc",
+          "#f5f5f5"
         ]
       }
     },
@@ -526,6 +584,13 @@
       "description": "Selected source in the sidebar.",
       "html": "<button class=\"ds-source\"><span>survey.csv</span><small>CSV source</small></button>",
       "css": ".ds-source{display:flex;flex-direction:column;gap:var(--space-1);padding:var(--space-2);border:1px solid var(--color-border);border-radius:var(--radius-default);background:var(--color-surface-elevated);color:var(--color-text);text-align:left;font:var(--font-weight-normal) var(--font-size-body) var(--font-family-ui);cursor:pointer}.ds-source small{color:var(--color-text-subtle);font-size:var(--font-size-meta)}.ds-source:hover{background:var(--color-surface-secondary)}.ds-source:focus-visible{outline:2px solid var(--color-focus-ring);outline-offset:2px}"
+    },
+    {
+      "name": "Chat Composer",
+      "kind": "custom",
+      "description": "The central transcript uses a readable column, and the bottom composer saves messages locally.",
+      "html": "<form class=\"ds-composer-box\"><textarea class=\"ds-field\" aria-label=\"Message\" rows=\"3\" placeholder=\"Write a question or note?\"></textarea><div class=\"ds-composer-actions\"><span>Saved locally ? AI replies are unavailable</span><button class=\"ds-save\" type=\"button\">Save message</button></div></form>",
+      "css": ".ds-composer-box{display:flex;flex-direction:column;border:1px solid var(--color-input-border);border-radius:var(--radius-large);background:var(--color-surface-secondary)}.ds-composer-box:focus-within{border-color:var(--color-focus-ring)}.ds-composer-box .ds-field{background:transparent;border:0;min-height:0;resize:none;outline:none}.ds-composer-actions{display:flex;align-items:center;justify-content:space-between;gap:var(--space-2);padding:0 var(--space-2) var(--space-2) var(--space-3);font-size:var(--font-size-secondary);color:var(--color-text-muted)}.ds-field{color:var(--color-text);font:inherit;font-size:var(--font-size-body);padding:var(--space-3);line-height:1.6}.ds-field::placeholder{color:var(--color-text-subtle)}.ds-save{height:var(--control-height-small);padding:0 var(--space-2);border:1px solid transparent;border-radius:var(--radius-default);background:var(--color-action);color:var(--color-action-text);font:var(--font-weight-semibold) var(--font-size-secondary) var(--font-family-ui);cursor:pointer}.ds-save:hover{text-decoration:underline}.ds-save:focus-visible{outline:2px solid var(--color-focus-ring);outline-offset:2px}.ds-save:active{filter:brightness(.9)}"
     }
   ],
   "narrative": {

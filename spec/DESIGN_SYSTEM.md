@@ -39,10 +39,13 @@ Use these `:root` variables by role. Do not introduce a nearly matching local he
 | Warning | `--color-warning` | `#f9e2af` |
 | Error | `--color-error` | `#f38ba8` |
 | Error surface | `--color-error-surface` | `#313244` |
-| Warning surface and border | `--color-warning-surface`, `--color-warning-border` | `#313244`, `#f9e2af` |
+| Warning surface | `--color-warning-surface` | `#313244` |
+| Warning border | `--color-warning-border` | `#f9e2af` |
 | Success border | `--color-success-border` | `#a6e3a1` |
 | Error border | `--color-error-border` | `#f38ba8` |
 | Link/accent | `--color-accent` | `#89b4fa` |
+| Floating surface shadow | `--color-shadow` | `#11111b99` |
+| Modal backdrop | `--color-backdrop` | `#11111bcc` |
 
 These values follow the [official Catppuccin Mocha palette](https://catppuccin.com/palette/) and its [usage guide](https://github.com/catppuccin/catppuccin/blob/main/docs/style-guide.md). White remains the primary action fill as requested; light Mocha text keeps content legible. Status includes text or an icon as well as color. Small text tokens maintain at least 4.5:1 contrast on the lightest shared hover surface. Use the same roles in Notebook, Chat, Sources, Inspector, dialogs, and analytical tables.
 
