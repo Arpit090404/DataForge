@@ -1,5 +1,11 @@
 # DataForge progress
 
+## Audit navigation cues and Notebook chrome (2026-12-05)
+
+The report and sidebar capitalize the first letter of the displayed audit objective. The report uses Lucide glyphs for its major sections, shared shadcn badges for local and AI review states, and semantic colors for check counts. Shared dropdown menus, context menus, and comboboxes use the app's selected surface on highlight. Native select pickers use the same theme where supported and a dark native fallback. The toolbar now spans the full Notebook editor, with scrollbar gutters reserved for the cell viewport below.
+
+`npm.cmd run build` passed the frontend checks, including the audit title fixtures, TypeScript, and Vite. `npm.cmd run tauri:build` passed and rebuilt the standalone Windows executable at `apps/desktop/src-tauri/target/release/dataforge.exe`. Native desktop rendering was not checked.
+
 ## Saved AI advisory findings in Analytical Audit
 
 **Local release.** `npm.cmd run tauri:build` passed the frontend checks and optimized Rust compilation and rebuilt `apps/desktop/src-tauri/target/release/dataforge.exe`. The current Tauri configuration produces a standalone executable. Production inference remains disabled.
