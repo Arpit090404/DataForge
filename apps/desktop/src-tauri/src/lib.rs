@@ -15,8 +15,9 @@ mod investigation;
 mod evidence;
 mod audit;
 mod conversation;
+mod conversation_rpc;
 
-const SCHEMA_VERSION: i64 = 16;
+const SCHEMA_VERSION: i64 = 17;
 const MAX_SCAN_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_SCAN_ROWS: usize = 20_000;
 const MAX_COLUMNS: usize = 128;
@@ -106,6 +107,7 @@ fn db(project: &Path) -> Result<Connection> {
         audit::validation::create_tables(&conn)?;
         audit::advisory::create_tables(&conn)?;
         if current < 16 { conversation::create_tables(&conn)?; }
+        if current < 17 { conversation::provider::create_tables(&conn)?; }
         conn.pragma_update(None, "user_version", SCHEMA_VERSION).map_err(|_| storage_error())?;
         conn.execute_batch("COMMIT").map_err(|_| storage_error())?;
     } else if version != SCHEMA_VERSION {
@@ -161,6 +163,7 @@ fn create_project_inner(name: &str, location: &str) -> Result<ProjectState> {
     audit::validation::create_tables(&conn)?;
     audit::advisory::create_tables(&conn)?;
     conversation::create_tables(&conn)?;
+    conversation::provider::create_tables(&conn)?;
     conn.pragma_update(None, "user_version", SCHEMA_VERSION).map_err(|_| storage_error())?;
     conn.execute_batch("COMMIT").map_err(|_| storage_error())?;
     conn.execute("INSERT INTO project (id,name,created_at) VALUES (?1,?2,?3)",
@@ -176,6 +179,7 @@ fn open_project_inner(path: &str) -> Result<ProjectState> {
     investigation::recover(&conn)?;
     audit::recover(&conn)?;
     audit::advisory::recover(&conn)?;
+    conversation::provider::recover(&conn)?;
     let project = project_record(&conn, &project_path)?;
     let datasets = list_datasets_inner(&conn)?;
     Ok(ProjectState { project, datasets })
@@ -353,6 +357,7 @@ async fn create_project(name: String, location: String, state: State<'_, ActiveP
     if control.is_running() { return Err(error("analytics_busy", "Wait for the analytical operation to finish before switching projects.")); }
     if kernels.is_running() { return Err(error("python_busy", "Wait for the Python cell before switching projects.")); }
     let _review_slot = audit::advisory::switch_project()?;
+    conversation::provider::clear_grant()?;
     kernels.close();
     let result = tauri::async_runtime::spawn_blocking(move || create_project_inner(&name, &location)).await.map_err(|_| storage_error())??;
     *state.0.lock().map_err(|_| storage_error())? = Some(PathBuf::from(&result.project.path));
@@ -363,6 +368,7 @@ async fn open_project(path: String, state: State<'_, ActiveProject>, control: St
     if control.is_running() { return Err(error("analytics_busy", "Wait for the analytical operation to finish before switching projects.")); }
     if kernels.is_running() { return Err(error("python_busy", "Wait for the Python cell before switching projects.")); }
     let _review_slot = audit::advisory::switch_project()?;
+    conversation::provider::clear_grant()?;
     kernels.close();
     let result = tauri::async_runtime::spawn_blocking(move || open_project_inner(&path)).await.map_err(|_| storage_error())??;
     *state.0.lock().map_err(|_| storage_error())? = Some(PathBuf::from(&result.project.path));
@@ -604,6 +610,40 @@ async fn save_conversation_message_v1(
 }
 
 #[tauri::command]
+async fn prepare_conversation_turn_v1(
+    project_id: String, id: String, text: String, model: String, replace_thread: bool,
+    state: State<'_, ActiveProject>,
+) -> Result<conversation::provider::Preview> {
+    let active_project = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || conversation::provider::prepare(
+        || active_path(&active_project), &project_id, &id, text, model, replace_thread,
+    )).await.map_err(|_| storage_error())?
+}
+
+#[tauri::command]
+async fn start_conversation_turn_v1(
+    project_id: String, id: String, token: String, acknowledged_disclosure: bool,
+    automatic_reload_disabled: bool, events: tauri::ipc::Channel<conversation::provider::Progress>,
+    state: State<'_, ActiveProject>,
+) -> Result<conversation::ConversationDetail> {
+    let active_project = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || conversation::provider::start(
+        || active_path(&active_project), &project_id, &id, &token,
+        acknowledged_disclosure, automatic_reload_disabled,
+        |event| { let _ = events.send(event); },
+    )).await.map_err(|_| storage_error())?
+}
+
+#[tauri::command]
+async fn stop_conversation_turn_v1(
+    project_id: String, id: String, token: String, state: State<'_, ActiveProject>,
+) -> Result<()> {
+    let project = active(&state)?;
+    tauri::async_runtime::spawn_blocking(move || conversation::provider::stop(&project, &project_id, &id, &token))
+        .await.map_err(|_| storage_error())?
+}
+
+#[tauri::command]
 async fn create_investigation_v1(title: String, objective: String, state: State<'_, ActiveProject>) -> Result<investigation::Investigation> {
     let project = active(&state)?;
     tauri::async_runtime::spawn_blocking(move || investigation::create(&project, &title, &objective)).await.map_err(|_| storage_error())?
@@ -822,6 +862,7 @@ async fn cancel_audit_v1(id: String, state: State<'_, ActiveProject>) -> Result<
 }
 
 pub fn run() {
+    let mut draining_chat = false;
     tauri::Builder::default().plugin(tauri_plugin_dialog::init())
         .manage(ActiveProject::default())
         .manage(analytics::AnalyticsControl::default())
@@ -834,6 +875,7 @@ pub fn run() {
             add_block, update_block, update_result_block, delete_block, move_block, get_execution_result,
             list_conversations_v1, create_conversation_v1, open_conversation_v1,
             rename_conversation_v1, delete_conversation_v1, save_conversation_message_v1,
+            prepare_conversation_turn_v1, start_conversation_turn_v1, stop_conversation_turn_v1,
             create_investigation_v1, list_investigations_v1, get_investigation_v1, revise_investigation_objective_v1,
             transition_investigation_v1, add_investigation_step_v1, update_investigation_step_v1, move_investigation_step_v1,
             transition_investigation_step_v1, record_investigation_intervention_v1,
@@ -844,7 +886,27 @@ pub fn run() {
             list_investigation_findings_v1,
             create_audit_v1, get_audit_context_v1, suggest_audit_context_v1, update_audit_draft_v1, confirm_audit_scope_v1, get_audit_v1, list_audits_v1, list_audits_for_notebook_v1, run_audit_validation_v1, get_audit_validation_v1, cancel_audit_v1,
             probe_audit_codex_v1, prepare_audit_advisory_v1, run_audit_advisory_v1, get_audit_advisory_v1, cancel_audit_advisory_v1])
-        .run(tauri::generate_context!()).expect("DataForge could not start");
+        .build(tauri::generate_context!()).expect("DataForge could not start")
+        .run(move |app, event| {
+            if let tauri::RunEvent::ExitRequested { api, code, .. } = event {
+                if draining_chat && code.is_none() {
+                    api.prevent_exit();
+                }
+                if !draining_chat && conversation::provider::request_shutdown() {
+                    api.prevent_exit();
+                    draining_chat = true;
+                    let app = app.clone();
+                    std::thread::spawn(move || {
+                        // Allow a pending protocol request and interrupt to settle before forced exit.
+                        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(25);
+                        while conversation::provider::is_running() && std::time::Instant::now() < deadline {
+                            std::thread::sleep(std::time::Duration::from_millis(50));
+                        }
+                        app.exit(code.unwrap_or(0));
+                    });
+                }
+            }
+        });
 }
 
 #[cfg(test)]

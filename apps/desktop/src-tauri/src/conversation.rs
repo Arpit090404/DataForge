@@ -6,6 +6,9 @@ use uuid::Uuid;
 
 use crate::{db, error, investigation, now, storage_error, Result};
 
+#[path = "conversation_provider.rs"]
+pub(super) mod provider;
+
 const DEFAULT_TITLE: &str = "New conversation";
 const MAX_CONVERSATIONS: i64 = 200;
 const MAX_MESSAGES: i64 = 200;
@@ -332,11 +335,23 @@ pub(super) fn rename(project: &Path, project_id: &str, id: &str, title: &str) ->
 pub(super) fn delete(project: &Path, project_id: &str, id: &str) -> Result<()> {
     let conn = connected(project, project_id)?;
     let deleted = conn.execute(
-        "DELETE FROM conversations WHERE project_id=?1 AND id=?2",
+        "DELETE FROM conversations WHERE project_id=?1 AND id=?2 AND NOT EXISTS (
+            SELECT 1 FROM conversation_turns WHERE conversation_id=?2
+              AND status IN ('prepared','running','cancel_requested'))",
         params![project_id, id],
     ).map_err(|_| storage_error())?;
     if deleted == 0 {
-        return Err(missing());
+        summary(&conn, project_id, id)?;
+        return Err(error("conversation_busy", "Stop the active Codex turn before deleting this conversation."));
+    }
+    Ok(())
+}
+
+fn validate_message(text: &str) -> Result<()> {
+    if text.trim().is_empty() || text.len() > MAX_MESSAGE_BYTES
+        || text.chars().any(|ch| ch.is_control() && !matches!(ch, '\r' | '\n' | '\t'))
+    {
+        return Err(error("invalid_conversation_message", "Use a nonempty message of up to 16 KiB."));
     }
     Ok(())
 }
@@ -347,11 +362,7 @@ pub(super) fn save_message(
     if !Uuid::parse_str(message_id).is_ok_and(|uuid| uuid.to_string() == message_id) {
         return Err(error("invalid_message_id", "Use a canonical message UUID."));
     }
-    if text.trim().is_empty() || text.len() > MAX_MESSAGE_BYTES
-        || text.chars().any(|ch| ch.is_control() && !matches!(ch, '\r' | '\n' | '\t'))
-    {
-        return Err(error("invalid_conversation_message", "Use a nonempty message of up to 16 KiB."));
-    }
+    validate_message(text)?;
     let mut conn = connected(project, project_id)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|_| storage_error())?;
@@ -366,6 +377,14 @@ pub(super) fn save_message(
             return Err(error("conversation_message_conflict", "That message ID is already in use."));
         }
         return detail(&tx, current);
+    }
+    let running: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM conversation_turns WHERE conversation_id=?1
+                       AND status IN ('prepared','running','cancel_requested'))",
+        [id], |row| row.get(0),
+    ).map_err(|_| storage_error())?;
+    if running {
+        return Err(error("conversation_busy", "Wait for the active Codex turn to end before saving another message."));
     }
     let (count, last_sequence): (i64, i64) = tx.query_row(
         "SELECT COUNT(*), COALESCE(MAX(sequence), 0) FROM conversation_messages WHERE conversation_id=?1",

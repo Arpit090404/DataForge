@@ -1,8 +1,8 @@
 //! Trusted BYOH. Each launch requires host-bound consent and a fresh subscription preflight.
 #[path = "audit_advisory_codex.rs"]
-mod codex;
+pub(crate) mod codex;
 #[path = "audit_advisory_process.rs"]
-mod process;
+pub(crate) mod process;
 #[path = "audit_advisory_stream.rs"]
 mod stream;
 
@@ -37,7 +37,7 @@ impl ReviewControl {
 
     fn acquire(&self) -> Result<ReviewSlot<'_>> {
         self.active.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .map_err(|_| error(codex::BlockReason::ReviewInProgress.code(), "Another advisory review is active."))?;
+            .map_err(|_| error(codex::BlockReason::ReviewInProgress.code(), "Another Codex request is active."))?;
         Ok(ReviewSlot(self))
     }
 
@@ -66,6 +66,8 @@ impl Drop for ReviewSlot<'_> {
 }
 
 pub(crate) fn switch_project() -> Result<ReviewSlot<'static>> { REVIEWS.switch_project() }
+
+pub(crate) fn acquire_provider() -> Result<ReviewSlot<'static>> { REVIEWS.acquire() }
 
 struct ReviewConsent {
     id: Uuid,

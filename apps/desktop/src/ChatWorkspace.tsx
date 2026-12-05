@@ -1,6 +1,8 @@
 import { useLayoutEffect, useRef, useState } from 'react';
-import { ArrowUp, ChevronDown, Ellipsis, MessageSquare, Pencil, Plus, Trash2 } from 'lucide-react';
-import type { Conversations, ConversationSummary } from './conversations';
+import { ArrowUp, ChevronDown, Ellipsis, MessageSquare, Pencil, Plus, Square, Trash2 } from 'lucide-react';
+import type { Conversations, ConversationSummary, ConversationTurn } from './conversations';
+import { ConversationDisclosureDialog } from './ConversationDisclosureDialog';
+import { Badge } from './components/ui/badge';
 import { Button, IconButton } from './components/ui/button';
 import { ConfirmationDialog, Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader, DialogTitle } from './components/ui/dialog';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from './components/ui/dropdown-menu';
@@ -10,6 +12,13 @@ import { Textarea } from './components/ui/textarea';
 
 type ChatActions = Conversations & { start: () => void };
 type Edit = { kind: 'rename' | 'delete'; item: ConversationSummary };
+
+const turnNotice: Partial<Record<ConversationTurn['status'], { label: string; variant: 'outline' | 'changed' | 'missing' }>> = {
+  cancelled: { label: 'Stopped', variant: 'outline' },
+  failed: { label: 'Codex reply failed', variant: 'missing' },
+  interrupted: { label: 'Codex turn interrupted', variant: 'changed' },
+  outcome_unknown: { label: 'Codex turn outcome unknown', variant: 'changed' },
+};
 
 export function ChatSidebar({ chat, enabled, visible, onOpen, errorMessage }: {
   chat: ChatActions;
@@ -89,12 +98,20 @@ export function ChatSidebar({ chat, enabled, visible, onOpen, errorMessage }: {
 
 export function ChatWorkspace({ chat, onAddSource }: { chat: ChatActions; onAddSource?: () => void }) {
   const active = chat.active;
+  const [disclosure, setDisclosure] = useState<{ id: string; question: string } | null>(null);
   const transcript = useRef<HTMLDivElement>(null);
   const composer = useRef<HTMLTextAreaElement>(null);
+  const stopButton = useRef<HTMLButtonElement>(null);
   const messages = active?.messages;
+  const reply = chat.reply;
+  const replyToken = reply?.token;
   useLayoutEffect(() => {
     if (transcript.current) transcript.current.scrollTop = transcript.current.scrollHeight;
-  }, [active?.id, messages?.length]);
+  }, [active?.id, messages?.length, replyToken]);
+  useLayoutEffect(() => { setDisclosure(null); }, [active?.id]);
+  useLayoutEffect(() => {
+    if (reply?.ready) stopButton.current?.focus();
+  }, [reply?.ready, replyToken]);
 
   if (!active) return <div className="mode-empty chat-empty">
     <MessageSquare aria-hidden="true"/>
@@ -118,8 +135,11 @@ export function ChatWorkspace({ chat, onAddSource }: { chat: ChatActions; onAddS
       <h1 id="chat-title" title={active.title}>{active.title}</h1>
     </header>
     <div className="chat-transcript" ref={transcript} tabIndex={0} aria-label="Conversation messages">
-      {active.messages.length ? <ol className="chat-thread">
-        {active.messages.map(message => <li key={message.id} className="chat-message" data-role={message.role}>
+      {active.messages.length || reply ? <ol className="chat-thread">
+        {active.messages.map(message => {
+          const turn = active.turns.find(turn => turn.id === message.turn_id);
+          const notice = message.role === 'user' && turn ? turnNotice[turn.status] : undefined;
+          return <li key={message.id} className="chat-message" data-role={message.role}>
           <div className="chat-message-meta">
             <strong>{message.role === 'user' ? 'You' : 'Assistant'}</strong>
             <time dateTime={message.created_at} title={new Date(message.created_at).toLocaleString()}>
@@ -127,7 +147,13 @@ export function ChatWorkspace({ chat, onAddSource }: { chat: ChatActions; onAddS
             </time>
           </div>
           <div className="chat-message-body">{message.text}</div>
-        </li>)}
+          {notice && <div className="mt-[var(--space-1)] text-end"><Badge variant={notice.variant}>{notice.label}</Badge></div>}
+          </li>;
+        })}
+        {reply?.text && <li className="chat-message" data-role="assistant">
+          <div className="chat-message-meta"><strong>Assistant</strong><span>Draft reply</span></div>
+          <div className="chat-message-body">{reply.text}</div>
+        </li>}
       </ol> : <div className="mode-empty chat-empty">
         <MessageSquare aria-hidden="true"/>
         <h2>What are you investigating?</h2>
@@ -135,6 +161,7 @@ export function ChatWorkspace({ chat, onAddSource }: { chat: ChatActions; onAddS
       </div>}
     </div>
     <form className="chat-composer" onSubmit={event => { event.preventDefault(); save(); }}>
+      {chat.replyError && <p className="inline-error" role="alert">{chat.replyError.message}</p>}
       <div className="chat-composer-box">
         <Textarea ref={composer} aria-label="Message" aria-describedby="chat-local-status" rows={3} maxLength={16384} value={chat.draft}
           readOnly={chat.pending} placeholder="Write a question or note…"
@@ -145,13 +172,33 @@ export function ChatWorkspace({ chat, onAddSource }: { chat: ChatActions; onAddS
               save();
             }
           }}/>
-        <div className="chat-composer-actions">
-          <span id="chat-local-status">Saved locally · AI replies are unavailable</span>
-          <Button type="submit" variant="primary" size="small" loading={chat.pending} disabled={!chat.draft.trim()}>
-            <ArrowUp aria-hidden="true"/> Save message
-          </Button>
+        <div className="chat-composer-actions flex-wrap">
+          <span id="chat-local-status" role="status">
+            {reply ? reply.stopping ? 'Stop requested. Waiting for Codex.'
+              : reply.ready ? 'Codex turn in progress…' : 'Preparing Codex turn…'
+              : 'Save to this project or review a Codex send.'}
+          </span>
+          <div className="flex flex-wrap justify-end gap-[var(--space-2)]">
+            {reply ? <Button ref={stopButton} type="button" size="small" disabled={!reply.ready || reply.stopping} onClick={() => void chat.stopReply()}>
+              <Square aria-hidden="true"/> {reply.stopping ? 'Stopping…' : 'Stop reply'}
+            </Button> : <>
+              <Button type="submit" variant="secondary" size="small" loading={chat.pending} disabled={!chat.draft.trim()}>
+                Save locally
+              </Button>
+              <Button type="button" variant="primary" size="small" disabled={chat.pending || !chat.draft.trim()}
+                onClick={() => setDisclosure({ id: active.id, question: chat.draft })}>
+                <ArrowUp aria-hidden="true"/> Send to Codex
+              </Button>
+            </>}
+          </div>
         </div>
       </div>
     </form>
+    {disclosure?.id === active.id && <ConversationDisclosureDialog projectId={active.project_id} id={active.id}
+      question={disclosure.question} previousThreadUnavailable={chat.replyError?.code === 'conversation_thread_changed'}
+      onClose={() => setDisclosure(null)}
+      onAuthorize={(grant, reloadOff) => {
+        if (chat.startReply(active.id, disclosure.question, grant, reloadOff)) setDisclosure(null);
+      }}/>}
   </section>;
 }

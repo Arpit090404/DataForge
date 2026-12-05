@@ -1,6 +1,6 @@
 # Conversational Data Investigation
 
-**Status:** Phase 7.2 implements local conversation storage and Chat. Provider turns, evidence linking, and approved analytical tools are planned under [ADR 0013](DECISIONS/0013-conversational-investigation.md) and the [roadmap](../tasks/ROADMAP.md).
+**Status:** Phase 7.3 implements guarded App Server turns and Chat states, with synthetic verification. Production Chat sends remain disabled until installed Windows compatibility and an authorized live proof. Evidence linking and analytical tools remain planned under [ADR 0013](DECISIONS/0013-conversational-investigation.md) and the [roadmap](../tasks/ROADMAP.md).
 
 ## Purpose and scope
 
@@ -13,6 +13,10 @@ SQLite schema 16 stores a project-scoped conversation list and ordered messages 
 The composer saves a user message and its `local_only` turn in one transaction. A retry with the same message UUID and body returns the existing message. A `local_only` turn records a local save and carries no provider submission. The typed record also reserves statuses for subsequent provider lifecycle work. The app remembers the last selected conversation per project on this device. Saved messages survive restart and can be read after opening the project. Unsaved composer text stays in memory while switching views or conversations within the open project.
 
 ## Durable records for provider integration
+
+Phase 7.3 sends only the exact analyst-authored message shown in the preview. Resuming a thread also uses previously disclosed provider history. Replacing a thread starts with the newly approved message and sends no saved history. The five-minute grant binds the exact text in host memory, project, conversation, model, account, harness, and expected binding. The grant is consumed before preflight. The host checks native subscription eligibility on the same App Server connection before attaching to a thread and again before dispatch. Audit and Chat share one active provider slot.
+
+Each dispatch uses a fresh App Server process. The host checks the thread configuration, validates the bounded returned history and queue, and requires the history digest to match before resuming. A dispatch saves the question and quarantines the provider binding in one transaction. Matching terminal completion and validated final text allow one atomic answer publication and make the binding reusable. A failed, stopped, or uncertain turn leaves the local transcript available and requires a fresh-thread disclosure before the next dispatch. Reopening records unfinished outcomes without importing or retransmitting provider history. Application exit requests cancellation and allows up to 25 seconds for cleanup. The Windows Job Object bounds the child process lifetime if graceful exit cannot finish.
 
 - The Rust host owns a conversation ID, project and investigation IDs, title, created/updated times, archived state, and an optional provider binding. One investigation may have multiple conversations; a conversation belongs to exactly one investigation. The existing investigation record remains authoritative for objective, steps, executions, evidence, and audit links.
 - Store ordered user messages, terminal assistant answers, explicit evidence links, and bounded operation/approval summaries in project SQLite. Every message and turn has a stable app ID, schema version, timestamps, status, and an ordering key. Persist the submitted user text before transmission. Stream deltas are provisional UI state; commit one final answer only after the matching provider terminal event and validation. Avoid raw provider traces, hidden reasoning, credentials, and unbounded tool payloads in project records or logs.
