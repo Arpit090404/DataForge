@@ -662,6 +662,7 @@ input[type="checkbox"]{accent-color:var(--color-accent)}
 .audit-report-body:has(.audit-observation-summary){gap:var(--space-section)}
 .audit-report .audit-observation-summary h3,.audit-report .audit-advisory-finding h3{font-size:var(--font-size-component)}
 .audit-advisory-section{gap:var(--space-3)}
+.audit-advisory-section>[data-slot="trace"]{opacity:.8}
 .audit-advisory-finding{display:grid;gap:var(--space-2);min-width:0;padding-block:var(--space-1) var(--space-2)}
 .audit-advisory-finding+.audit-advisory-finding{border-top:1px solid var(--color-border);padding-block-start:var(--space-3)}
 .audit-advisory-recommendation strong{margin-inline-end:var(--space-1)}

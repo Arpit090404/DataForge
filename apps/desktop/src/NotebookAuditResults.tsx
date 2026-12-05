@@ -11,6 +11,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '.
 import { auditTitle, presentAdvisory, presentAudit, resolveAdvisoryEvidence } from './auditPresentation';
 import { advisoryError } from './aiProvidersStatus';
 import { NotebookAdvisoryDialog } from './NotebookAdvisoryDialog';
+import { NotebookAdvisoryTrace } from './NotebookAdvisoryTrace';
 import type { AdvisoryAttempt, AdvisoryProgress, AuditBlock, AuditFinding, AuditOutcome, AuditPackage, AuditReport, AuditRun, AuditStatus } from './notebookAudit';
 
 const statusLabel: Record<AuditStatus, string> = {
@@ -18,14 +19,6 @@ const statusLabel: Record<AuditStatus, string> = {
   completed: 'Completed', failed: 'Run failed', cancelled: 'Cancelled', interrupted: 'Interrupted',
 };
 const outcomeLabel: Record<AuditOutcome, string> = { failed: 'Failed', inconclusive: 'Inconclusive', passed: 'Passed' };
-const advisoryProgressText: Record<AdvisoryProgress, string> = {
-  preflight: 'Rechecking Codex account and subscription safeguards…',
-  claimed: 'Starting the approved Codex review…',
-  connected: 'Connected to the Codex harness.',
-  reviewing: 'Codex is reviewing the approved context.',
-  response_received: 'Response received. Waiting for the review to finish.',
-  finishing: 'Validating the response and its evidence…',
-};
 const ruleLabel: Record<string, string> = {
   missing_values: 'Missing values', duplicate_records: 'Duplicate records', candidate_key: 'Candidate key',
   output_schema: 'Output schema', data_types: 'Data types', pinned_source_schema: 'Pinned source schema',
@@ -328,7 +321,8 @@ export function NotebookAuditResults({ notebookId, blocks, active, inspectorTarg
     : advisoryLoading ? 'loading' : advisoryRead?.error ? 'unavailable' : advisory.status;
   const advisoryLabel = advisoryStatus === 'loading' ? 'Loading…' : advisoryStatus === 'unavailable' ? 'Unavailable'
     : livePhase && advisoryStatus === 'running' ? 'Running' : advisory.label;
-  const phaseText = livePhase && advisoryStatus === 'running' ? advisoryProgressText[livePhase] : undefined;
+  const showTrace = advisoryStatus === 'running' || !!publication;
+  const trace = { phase: livePhase, completed: !!publication, durationMs: publication?.technical?.duration_ms };
   const failedText = attempt?.status === 'failed' && attempt.failure_code ? advisoryError({ code: attempt.failure_code }) : undefined;
   const issue = advisoryIssue?.id === currentId ? advisoryIssue?.message : undefined;
 
@@ -421,13 +415,14 @@ export function NotebookAuditResults({ notebookId, blocks, active, inspectorTarg
           <strong>Limited audit coverage</strong>
           <p>{coverage.slice(0, 2).map(note => note.text).join(' ') || 'Some checks lacked enough evidence to reach a conclusion.'}</p>
         </div>}
-        <div className="audit-finding-summary" role="status">
+        <div className="audit-finding-summary" role={advisoryStatus === 'running' ? undefined : 'status'}>
           <div className="audit-advisory-heading">
             <strong className="audit-section-label"><Sparkles aria-hidden="true"/>AI review</strong>
-            <ReviewStatus status={advisoryStatus}>{advisoryLabel}</ReviewStatus>
+            {!showTrace && <ReviewStatus status={advisoryStatus}>{advisoryLabel}</ReviewStatus>}
           </div>
-          {(!advisoryLoading || phaseText) && <p>{!phaseText && advisoryRead?.error ? 'Refresh audit history to try again.' :
-            phaseText ?? failedText ?? (advisory.status === 'outdated' && publication ? `${advisory.headline} from an earlier scope.` : advisory.message)}</p>}
+          {showTrace ? <NotebookAdvisoryTrace {...trace} compact/> : !advisoryLoading &&
+            <p>{advisoryRead?.error ? 'Refresh audit history to try again.' : failedText ?? advisory.message}</p>}
+          {publication && advisory.status === 'outdated' && <p>{advisory.headline} from an earlier scope.</p>}
           {issue && <p className="inline-error" role="alert">{issue}</p>}
           {advisoryControls}
         </div>
@@ -492,12 +487,13 @@ export function NotebookAuditResults({ notebookId, blocks, active, inspectorTarg
         <section className="audit-report-section audit-advisory-section" aria-label="AI advisory review">
           <div className="audit-advisory-heading">
             <h2 className="audit-section-label"><Sparkles aria-hidden="true"/>{advisory.findings.length ? 'AI advisory findings' : 'AI review'}</h2>
-            <ReviewStatus status={advisoryStatus}>{advisoryLabel}</ReviewStatus>
+            {!showTrace && <ReviewStatus status={advisoryStatus}>{advisoryLabel}</ReviewStatus>}
           </div>
-          {phaseText ? <p role="status">{phaseText}</p> : advisoryLoading ? <p role="status">Loading AI review…</p> :
+          {showTrace && <NotebookAdvisoryTrace {...trace}/>}
+          {!publication && advisoryStatus !== 'running' && (advisoryLoading ? <p role="status">Loading AI review…</p> :
             advisoryRead?.error ? <p role="status">The saved AI review could not be loaded. Refresh audit history to try again.</p> :
-            (advisory.status !== 'completed' || !advisory.findings.length) &&
-              <p role="status">{failedText ?? advisory.message}</p>}
+            <p role="status">{failedText ?? advisory.message}</p>)}
+          {publication && (advisory.status === 'outdated' || !advisory.findings.length) && <p>{advisory.message}</p>}
           {issue && <p className="inline-error" role="alert">{issue}</p>}
           {advisoryControls && <div className="audit-actions">{advisoryControls}</div>}
           {publication && advisory.findings.map((finding, i) => {
