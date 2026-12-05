@@ -2,34 +2,36 @@
 name: DataForge
 description: A quiet, compact, technical desktop workbench for data investigation.
 colors:
-  app-bg: "#242424"
-  sidebar: "#292929"
-  surface: "#303030"
-  surface-secondary: "#343a3d"
-  surface-elevated: "#393f42"
-  hover: "#40494d"
-  selected: "#3b474d"
-  code-surface: "#22292d"
-  text: "#e5e5e5"
-  text-secondary: "#d0d0d0"
-  text-muted: "#c0c8cc"
-  text-subtle: "#b6b6b6"
-  border: "#484f52"
-  input-border: "#5a656b"
-  focus-ring: "#c7d7e6"
-  accent: "#a9cce5"
-  action: "#dedede"
-  action-hover: "#ffffff"
-  action-text: "#242424"
-  destructive: "#cf9a96"
-  success: "#a8c9b0"
-  warning: "#dfc091"
-  error: "#e5bab4"
-  error-surface: "#4b3433"
-  warning-surface: "#423a2d"
-  success-border: "#5b6f62"
-  warning-border: "#806b4e"
-  error-border: "#7f5353"
+  app-bg: "#1e1e2e"
+  sidebar: "#1e1e2e"
+  surface: "#313244"
+  surface-secondary: "#181825"
+  surface-elevated: "#313244"
+  hover: "#313244"
+  selected: "#45475a"
+  code-surface: "#181825"
+  text: "#cdd6f4"
+  text-secondary: "#bac2de"
+  text-muted: "#bac2de"
+  text-subtle: "#a6adc8"
+  border: "#45475a"
+  input-border: "#585b70"
+  focus-ring: "#b4befe"
+  accent: "#89b4fa"
+  action: "#ffffff"
+  action-hover: "#cdd6f4"
+  action-text: "#1e1e2e"
+  destructive: "#f38ba8"
+  success: "#a6e3a1"
+  warning: "#f9e2af"
+  error: "#f38ba8"
+  error-surface: "#313244"
+  warning-surface: "#313244"
+  success-border: "#a6e3a1"
+  warning-border: "#f9e2af"
+  error-border: "#f38ba8"
+  shadow: "#11111b99"
+  backdrop: "#11111bcc"
 typography:
   title:
     fontFamily: '"Inter Variable", Inter, "Segoe UI", Arial, sans-serif'
@@ -133,23 +135,23 @@ This file records the implemented visual system. [The repository design system](
 
 ## Colors
 
-The palette moves through charcoal and cool gray neutrals; pale steel blue is reserved for links and related cues. The frontmatter gives the exact implemented values.
+The palette uses Catppuccin Mocha surfaces, light Mocha text, blue accents, and lavender focus outlines. The frontmatter mirrors the semantic color variables in `apps/desktop/src/styles.css`.
 
 ### Primary
 
-- **Light action:** `action` and `action-text` make the primary button stand apart from dark working surfaces; `action-hover` signals hover.
-- **Pale steel blue:** `accent` marks links and native checkbox accents; `focus-ring` gives keyboard focus a distinct, lighter outline.
+- **White action:** `action` and `action-text` give primary buttons a white fill and dark text. `action-hover` supplies the light Mocha hover color.
+- **Blue and lavender:** `accent` marks links and related cues. `focus-ring` gives keyboard focus a lavender outline.
 
 ### Neutral
 
-- **Charcoal work area:** `app-bg`, `sidebar`, and `surface` distinguish window frame, side regions, and main workspace.
-- **Layered graphite:** `surface-secondary`, `surface-elevated`, `hover`, and `selected` separate controls, floating surfaces, pointer state, and selection.
-- **Readable gray:** `text`, `text-secondary`, `text-muted`, and `text-subtle` establish information priority without changing font families.
+- **Workbench surfaces:** `app-bg` and `sidebar` share Mocha Base. `surface` uses Surface 0, and `surface-secondary` uses Mantle.
+- **Interactive surfaces:** `surface-elevated` and `hover` share Surface 0. `selected` uses Surface 1.
+- **Light text:** `text` leads. `text-secondary` and `text-muted` share Subtext 1, and `text-subtle` uses Subtext 0.
 - **Working edges:** `border` and `input-border` define regions and editable fields. `code-surface` holds code content.
 
 ### Status
 
-- `success`, `warning`, `error`, and `destructive` appear with text or an icon. Their paired border and surface tokens support badges, warnings, and errors.
+- `success` uses green, `warning` uses yellow, and `error` and `destructive` share red. Status appears with text or an icon. Matching borders and Surface 0 warning and error fills support these cues.
 
 **The Semantic Color Rule.** Choose the existing role token for each new element; define a new role in `spec/DESIGN_SYSTEM.md` and the shared foundation before repeating it across screens.
 
@@ -181,6 +183,8 @@ The system has restrained floating surfaces. Panels, tables, and source rows are
 
 - **Dialog:** `0 20px 60px var(--color-shadow)` over the backdrop.
 - **Popover and tooltip:** `0 6px 18px var(--color-shadow)`.
+
+`shadow` and `backdrop` use the same Mocha Crust color at 60% and 80% opacity respectively.
 
 **The Restrained Float Rule.** Reserve shadow for a surface that actually floats above the workspace.
 
