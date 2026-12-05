@@ -119,6 +119,10 @@ fn rpc_result(message: Value, expected: u64) -> Result<Value> {
     }
 }
 
+fn disabled_remote_control(params: &Value) -> bool {
+    params["status"] == "disabled" && params["environmentId"].is_null()
+}
+
 fn base_history_digest() -> [u8; 32] {
     Sha256::digest(b"DataForge Codex opaque thread text history v1").into()
 }
@@ -270,10 +274,28 @@ impl AppServer {
         let id = self.begin(method, params, deadline)?;
         while Instant::now() < deadline {
             let frame = self.receive(deadline)?.ok_or(RpcError::Unavailable)?;
+            #[cfg(test)]
+            if std::env::var_os("DATAFORGE_CHAT_COMPAT_DIAGNOSTICS").is_some() {
+                let tag = match frame["method"].as_str() {
+                    Some(tag @ ("skills/changed" | "account/updated" | "account/rateLimits/updated"
+                        | "app/list/updated" | "configWarning" | "deprecationNotice" | "warning"
+                        | "thread/started" | "thread/status/changed" | "thread/settings/updated"
+                        | "thread/queue/changed" | "mcpServer/startupStatus/updated"
+                        | "remoteControl/status/changed" | "windows/worldWritableWarning")) => tag,
+                    Some(_) => "other notification",
+                    None => "response",
+                };
+                println!("{method}: {tag}, request_id_matches={}, error_code={:?}{}",
+                    frame["id"].as_u64() == Some(id), frame["error"]["code"].as_i64(),
+                    if tag == "remoteControl/status/changed" && disabled_remote_control(&frame["params"]) {
+                        ", remote_control_disabled=true"
+                    } else { "" });
+            }
             if frame.get("id").is_some() { return rpc_result(frame, id); }
             let params = &frame["params"];
             match frame["method"].as_str() {
                 Some("account/rateLimits/updated" | "configWarning" | "deprecationNotice") => (),
+                Some("remoteControl/status/changed") if disabled_remote_control(params) => (),
                 Some("thread/started") if matches!(method, "thread/start" | "thread/resume") => {
                     let thread = valid_id(&params["thread"]["id"])?;
                     if self.announced_thread.as_deref().is_some_and(|id| id != thread) {
@@ -402,6 +424,7 @@ mod tests {
             case 'initialized':
                 assert.equal(phase, 'ack');
                 assert.equal(id, undefined);
+                notify('remoteControl/status/changed', {status:'disabled', environmentId:null});
                 phase = 'thread';
                 break;
             case 'account/read':
@@ -464,6 +487,10 @@ mod tests {
                 if (mode === 'disconnect') { process.stdout.write('{"method":', () => process.exit(0)); break; }
                 if (mode === 'approval') {
                     send({id:'server-approval',method:'item/commandExecution/requestApproval',params:scoped});
+                    break;
+                }
+                if (mode === 'remote-control') {
+                    notify('remoteControl/status/changed', {status:'connected', environmentId:'unexpected'});
                     break;
                 }
                 if (mode === 'tool') {
@@ -561,7 +588,7 @@ mod tests {
 
     #[test]
     fn codex_rpc_fails_closed_on_unexpected_effects_and_lost_turns() {
-        for mode in ["approval", "tool", "foreign", "early-terminal", "changed-delta", "disconnect"] {
+        for mode in ["approval", "tool", "remote-control", "foreign", "early-terminal", "changed-delta", "disconnect"] {
             let mut server = fixture(mode);
             let thread = server.thread(None, MODEL).unwrap();
             assert_eq!(server.turn(&thread.id, INPUT, &AtomicBool::new(false), |_| ()),
@@ -611,6 +638,7 @@ impl Stream {
         let active_scope = params["threadId"] == thread_id && params["turnId"] == turn_id;
         match frame["method"].as_str() {
             Some("account/rateLimits/updated" | "configWarning" | "deprecationNotice") => (),
+            Some("remoteControl/status/changed") if disabled_remote_control(params) => (),
             Some("thread/status/changed") if params["threadId"] == thread_id => {
                 let status = &params["status"];
                 if status["type"] != "idle" && !(status["type"] == "active" &&

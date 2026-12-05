@@ -422,6 +422,67 @@ pub(crate) fn is_running() -> bool {
 mod tests {
     use super::*;
 
+    #[test]
+    #[ignore = "read-only installed Codex compatibility check; never starts a turn"]
+    fn installed_app_server_without_inference() {
+        use serde_json::{json, Value};
+        let (root, grant) = setup();
+        let model = "gpt-6.2-sol";
+        let diagnostic = serde_json::to_value(advisory::probe().unwrap()).unwrap();
+        println!("advisory diagnostic: {}", json!({
+            "installed":diagnostic["installed"], "version":diagnostic["version"],
+            "authentication":diagnostic["authentication"], "route":diagnostic["route"],
+            "globalInstructionsPresent":diagnostic["global_instructions_present"],
+            "modelInCatalog":diagnostic["models"].as_array().is_some_and(|models| models.iter().any(|entry| entry["model"] == model)),
+            "usageWindows": diagnostic["usage_windows"],
+            "blockers":diagnostic["blocking_reasons"],
+        }));
+        let started = Instant::now();
+        let result = (|| -> Result<()> {
+            let mut session = Session::launch(&grant.project)?;
+            println!("initialized in {} ms", started.elapsed().as_millis());
+            let identity = codex::admit_conversation(&session.harness, model, |method, params| {
+                let result = session.server.request(method, params).map_err(|_| provider_error())?;
+                if method == "config/read" {
+                    let effective = &result["config"];
+                    println!("config checks: {}", json!({
+                        "readOnly":effective["sandbox_mode"] == "read-only",
+                        "neverApprove":effective["approval_policy"] == "never",
+                        "webDisabled":effective["web_search"] == "disabled",
+                        "lowEffort":effective["model_reasoning_effort"] == "low",
+                        "standardTier":effective["service_tier"] == "default",
+                        "layers":result["layers"].as_array().map(Vec::len),
+                        "mcpCount":effective["mcp_servers"].as_object().map(serde_json::Map::len),
+                        "instructionOverrides":result["layers"].as_array().map(|layers| layers.iter().any(|layer| {
+                            ["model_instructions_file","developer_instructions","experimental_instructions_file"].iter()
+                                .any(|key| !layer["config"][*key].is_null())
+                        })),
+                        "missingLayers": result["layers"] == Value::Null
+                    }));
+                }
+                println!("{method}: response received");
+                Ok(result)
+            })?;
+            println!("same-process admission passed in {} ms", started.elapsed().as_millis());
+            let thread = session.server.thread(None, model).map_err(|_| provider_error())?;
+            println!("empty thread and queue verified in {} ms", started.elapsed().as_millis());
+            assert_eq!(session.admit(model, || false)?, identity);
+            session.server.shutdown();
+            let mut fresh = Session::launch(&grant.project)?;
+            assert_eq!(fresh.admit(model, || false)?, identity);
+            match fresh.server.thread(Some(&thread.id), model) {
+                Ok(resumed) if resumed.id == thread.id && resumed.history_digest == thread.history_digest =>
+                    println!("empty thread resumed with matching history in {} ms", started.elapsed().as_millis()),
+                Ok(_) => return Err(thread_changed()),
+                Err(cause) => println!("empty thread resume unavailable: {cause:?}"),
+            }
+            fresh.server.shutdown();
+            Ok(())
+        })();
+        let _ = fs::remove_dir_all(root);
+        result.unwrap_or_else(|cause| panic!("Compatibility blocker {} after {} ms", cause.code, started.elapsed().as_millis()));
+    }
+
     fn setup() -> (PathBuf, Grant) {
         let root = std::env::temp_dir().join(format!("dataforge-chat-test-{}", Uuid::new_v4()));
         fs::create_dir(&root).unwrap();
