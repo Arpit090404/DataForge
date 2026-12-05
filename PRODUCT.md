@@ -33,7 +33,7 @@ An analyst marks one or several Notebook cells as audit targets. The host sugges
 - Audit completion means the requested review finished; it is never a correctness certificate or proof of reproducibility.
 - Audit selection and provider disclosure are separate confirmations. Code, schemas, names, outputs, errors, and provenance may contain sensitive information.
 - Existing features include local projects, CSV inspection, typed DuckDB analytics, trusted-user Notebook SQL/Python, named results, and local investigation/evidence records. Trusted Python retains ordinary user privileges; no sandbox or complete Python lineage is claimed.
-- Analytical Audit, conversational investigation, and their provider integration are planned. ACP feasibility is paused; no provider transport is a prerequisite for local audit design. See [progress.md](progress.md).
+- Analytical Audit and its guarded Codex advisory review are implemented. Conversational investigation is planned separately; its provider transport has not been selected or implemented. ACP feasibility is paused. See [progress.md](progress.md) for verification and remaining acceptance.
 
 ## Product Principles
 

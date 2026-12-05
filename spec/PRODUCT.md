@@ -1,10 +1,10 @@
 # Product specification
 
-**Status:** Revised direction, 2026-12-01. Audit and conversational features are planned; implemented scope is recorded in [progress.md](../progress.md).
+**Status:** Revised direction, 2026-12-05. Analytical Audit and guarded Codex advisory review are implemented; conversational investigation is planned. Verification and remaining acceptance are recorded in [progress.md](../progress.md).
 
 ## Vision
 
-DataForge is an analyst-controlled workspace for authoring, running, and reviewing analysis. Its next product focus is an Analytical Audit Layer over Notebook work. A separate conversational data investigation feature supports questions and discussion of evidence; neither workflow grants AI authority to change cells or execute arbitrary code.
+DataForge is an analyst-controlled workspace for authoring, running, and reviewing analysis. Analytical Audit reviews selected Notebook work. The next milestone is a separate conversational data investigation feature for questions and discussion of evidence; neither workflow grants AI authority to change cells or execute arbitrary code.
 
 ## Problem and audience
 
@@ -22,7 +22,9 @@ Analysts, students, and researchers need to understand whether analytical method
 
 ## Separate conversational investigation
 
-Conversation supports user-directed questions, explanations, and navigation of project evidence. It owns a separate interaction history and disclosure scope. Sharing a project or investigation does not copy audit payloads or grants into a conversation. Explicit links may connect a conversation to an audit; a chat answer is not an audit finding. Future typed analytical actions require their own host authorization and design decision. Autonomous planning and execution are outside the active direction.
+Conversation supports user-directed questions, explanations, and navigation of project evidence. It owns a separate interaction history and disclosure scope. Sharing a project or investigation does not copy audit payloads or grants into a conversation. Explicit links may connect a conversation to an audit; a chat answer is not an audit finding. Proposed typed analytical actions require separate host authorization under ADR 0013. Autonomous planning and execution are outside the active direction.
+
+[The conversation specification](CONVERSATIONAL_INVESTIGATION.md) and [ADR 0013](DECISIONS/0013-conversational-investigation.md) define the planned persistent workflow, initial Codex App Server candidate, host-owned approval and evidence, and release gates.
 
 ## Principles and constraints
 

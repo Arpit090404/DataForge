@@ -45,6 +45,8 @@ A quiet, compact, technical desktop workbench. Avoid generic chatbot layouts, co
 ## Threads
 The Chats row is the future entry point for project conversations. Until conversation persistence and selection exist, its submenu shows an empty state and its new-chat action is disabled. Planned conversation management includes new, select, rename, archive, and delete.
 
+For the next milestone, create/select and archive are the initial durable actions. Chat shows persisted messages and evidence links, an exact disclosure preview before each provider send, provisional streaming with a clear final state, one active turn, and a Stop action that remains pending until terminal confirmation. A proposed typed analysis appears as an approval card with dataset, operation, bounds, and consequences; denial does not execute. Bounded results identify execution and provenance and state whether more rows exist. Evidence navigation opens the cited Notebook cell without replacing its source or losing Chat state. Design and compose these states under [CONVERSATIONAL_INVESTIGATION.md](CONVERSATIONAL_INVESTIGATION.md) using Impeccable and the shared shadcn foundation before enabling send.
+
 ## Sources
 List local files and database connections. Add-source action; import/connection status; expandable datasets/tables. Removing a registration must be distinct from deleting an original file.
 

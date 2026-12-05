@@ -1,6 +1,6 @@
 # ADR 0007: AI data disclosure
 
-- Status: Audit disclosure direction revised 2026-12-01 under ADR 0012; implementation and usability verification pending. Earlier agent defaults below are historical and do not grant audit or conversation disclosure.
+- Status: Guarded audit disclosure is implemented under ADR 0012; the analyst reports manual acceptance. Conversation disclosure is proposed under ADR 0013. Earlier agent defaults below are historical and grant neither workflow access.
 - Date: 2026-11-12
 
 ## Decision
@@ -10,6 +10,8 @@
 An audit requires separate confirmations for review scope and provider-bound content. No part of a selected cell, code, schema, dataset name, output, error, or provenance is automatically approved for transmission. The Rust host prepares a bounded disclosure manifest with exact content, omissions/redactions, destination, and request scope, bound to the immutable review package and payload hash. Changes require fresh confirmation. Suggested supporting context is opt-in and subject to the same disclosure controls. Check ownership and the unexpired, unrevoked grant immediately before every send; do not expand payloads, switch providers, or retry silently. Local deterministic review needs no provider access.
 
 Audit and conversational investigation grants are separate. Explicitly referencing a completed audit in chat does not disclose its package or renew its grant. Retention and credential handling depend on the eventual provider choice and require verification before implementation. Redaction is advisory and must not promise discovery of all secrets. The log minimization and revocation limits below continue to apply to all AI requests. ADR 0012 is the canonical audit lifecycle.
+
+For proposed conversation turns, the Rust host previews exact outbound message/history/context bytes and checks a separate short-lived, single-use grant on each provider send. Each host tool result sent back to Codex requires its own bound disclosure check; approving an analytical execution does not approve its result for cloud transmission. Provider thread continuity is not standing permission for new project content. See [ADR 0013](0013-conversational-investigation.md).
 
 ### Historical agent defaults (not active audit grants)
 
