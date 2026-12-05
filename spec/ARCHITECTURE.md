@@ -1,6 +1,6 @@
 # System architecture
 
-**Status:** Revised 2026-12-05. Notebook, investigation Phases 1–3, Analytical Audit, and guarded Codex advisory review are implemented. Conversation is planned under ADR 0013; ACP feasibility is paused. Full worker, storage ownership, and recovery gates remain open.
+**Status:** Notebook, investigation Phases 1–3, Analytical Audit, guarded Codex advisory review, and offline conversations are implemented. ADR 0013 covers future provider turns. ACP feasibility is paused. Full worker, storage ownership, and recovery gates remain open.
 
 ## Goals
 
@@ -12,8 +12,8 @@ Support analyst-authored work, manually initiated audit, and a separate conversa
 - **Tauri/Rust host:** project SQLite, Notebook records, named results, evidence, investigations, analytical authorization, embedded typed DuckDB operations, and the implemented audit module. Audit assembles pinned material, validates scope/disclosure and citations, runs deterministic checks, and derives freshness.
 - **Audit provider adapter (implemented):** sends one approved bounded package through trusted installed `codex exec` and publishes validated advisory findings after guarded subscription admission. It offers no DataForge edit or execution tools.
 - **Trusted Notebook execution (implemented):** explicit analyst Run actions use existing SQL child/Python kernel paths. Python retains ordinary user privileges; neither path is an autonomous-agent sandbox.
-- **Persistence:** existing SQLite schema 15 metadata, DuckDB representations, content-addressed result/output storage, and audit records. Conversation needs a future schema migration; it must not create a second evidence, result, or execution store.
-- **Conversational investigation (separate, planned):** durable project-owned turns, grants, and answers with installed Codex App Server as initial candidate. A replaceable provider thread supplies continuity; Rust owns records, disclosure, citations, authorization, and publication. See [ADR 0013](DECISIONS/0013-conversational-investigation.md).
+- **Persistence:** SQLite schema 16 includes offline conversations, ordered messages, and turns. DuckDB representations, content-addressed result/output storage, and audit records retain their existing roles.
+- **Conversational investigation:** the host owns project conversations and local messages. Future provider phases add a replaceable Codex App Server thread for continuity, plus host-owned disclosure, citations, authorization, and publication. See [ADR 0013](DECISIONS/0013-conversational-investigation.md).
 
 ## Audit event flow
 

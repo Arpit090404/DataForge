@@ -1,10 +1,10 @@
 # Product specification
 
-**Status:** Revised direction, 2026-12-05. Analytical Audit and guarded Codex advisory review are implemented; conversational investigation is planned. Verification and remaining acceptance are recorded in [progress.md](../progress.md).
+**Status:** Analytical Audit, guarded Codex advisory review, and offline conversations are implemented. Provider conversation turns and evidence integration are planned. See [progress.md](../progress.md) for verification and remaining acceptance.
 
 ## Vision
 
-DataForge is an analyst-controlled workspace for authoring, running, and reviewing analysis. Analytical Audit reviews selected Notebook work. The next milestone is a separate conversational data investigation feature for questions and discussion of evidence; neither workflow grants AI authority to change cells or execute arbitrary code.
+DataForge is an analyst-controlled workspace for authoring, running, and reviewing analysis. Analytical Audit reviews selected Notebook work. Chat saves project questions and notes locally. The next conversation phases add guarded provider turns and evidence discussion.
 
 ## Problem and audience
 

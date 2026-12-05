@@ -14,8 +14,9 @@ mod code_outputs;
 mod investigation;
 mod evidence;
 mod audit;
+mod conversation;
 
-const SCHEMA_VERSION: i64 = 15;
+const SCHEMA_VERSION: i64 = 16;
 const MAX_SCAN_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_SCAN_ROWS: usize = 20_000;
 const MAX_COLUMNS: usize = 128;
@@ -104,7 +105,9 @@ fn db(project: &Path) -> Result<Connection> {
         audit::context::create_tables(&conn)?;
         audit::validation::create_tables(&conn)?;
         audit::advisory::create_tables(&conn)?;
-        conn.execute_batch("PRAGMA user_version = 15; COMMIT").map_err(|_| storage_error())?;
+        if current < 16 { conversation::create_tables(&conn)?; }
+        conn.pragma_update(None, "user_version", SCHEMA_VERSION).map_err(|_| storage_error())?;
+        conn.execute_batch("COMMIT").map_err(|_| storage_error())?;
     } else if version != SCHEMA_VERSION {
         return Err(error("unsupported_project", "This project uses an unsupported metadata version."));
     }
@@ -157,7 +160,9 @@ fn create_project_inner(name: &str, location: &str) -> Result<ProjectState> {
     audit::context::create_tables(&conn)?;
     audit::validation::create_tables(&conn)?;
     audit::advisory::create_tables(&conn)?;
-    conn.execute_batch("PRAGMA user_version = 15; COMMIT;").map_err(|_| storage_error())?;
+    conversation::create_tables(&conn)?;
+    conn.pragma_update(None, "user_version", SCHEMA_VERSION).map_err(|_| storage_error())?;
+    conn.execute_batch("COMMIT").map_err(|_| storage_error())?;
     conn.execute("INSERT INTO project (id,name,created_at) VALUES (?1,?2,?3)",
         params![uuid::Uuid::new_v4().to_string(), name, now()]).map_err(|_| storage_error())?;
     Ok(ProjectState { project: project_record(&conn, &path)?, datasets: Vec::new() })
@@ -560,6 +565,45 @@ async fn get_execution_result(execution_id: String, page: Option<analytics::Resu
 }
 
 #[tauri::command]
+async fn list_conversations_v1(project_id: String, state: State<'_, ActiveProject>) -> Result<Vec<conversation::ConversationSummary>> {
+    let project = active(&state)?;
+    tauri::async_runtime::spawn_blocking(move || conversation::list(&project, &project_id))
+        .await.map_err(|_| storage_error())?
+}
+#[tauri::command]
+async fn create_conversation_v1(project_id: String, state: State<'_, ActiveProject>) -> Result<conversation::ConversationDetail> {
+    let project = active(&state)?;
+    tauri::async_runtime::spawn_blocking(move || conversation::create(&project, &project_id))
+        .await.map_err(|_| storage_error())?
+}
+#[tauri::command]
+async fn open_conversation_v1(project_id: String, id: String, state: State<'_, ActiveProject>) -> Result<conversation::ConversationDetail> {
+    let project = active(&state)?;
+    tauri::async_runtime::spawn_blocking(move || conversation::open(&project, &project_id, &id))
+        .await.map_err(|_| storage_error())?
+}
+#[tauri::command]
+async fn rename_conversation_v1(project_id: String, id: String, title: String, state: State<'_, ActiveProject>) -> Result<conversation::ConversationSummary> {
+    let project = active(&state)?;
+    tauri::async_runtime::spawn_blocking(move || conversation::rename(&project, &project_id, &id, &title))
+        .await.map_err(|_| storage_error())?
+}
+#[tauri::command]
+async fn delete_conversation_v1(project_id: String, id: String, state: State<'_, ActiveProject>) -> Result<()> {
+    let project = active(&state)?;
+    tauri::async_runtime::spawn_blocking(move || conversation::delete(&project, &project_id, &id))
+        .await.map_err(|_| storage_error())?
+}
+#[tauri::command]
+async fn save_conversation_message_v1(
+    project_id: String, id: String, message_id: String, text: String, state: State<'_, ActiveProject>,
+) -> Result<conversation::ConversationDetail> {
+    let project = active(&state)?;
+    tauri::async_runtime::spawn_blocking(move || conversation::save_message(&project, &project_id, &id, &message_id, &text))
+        .await.map_err(|_| storage_error())?
+}
+
+#[tauri::command]
 async fn create_investigation_v1(title: String, objective: String, state: State<'_, ActiveProject>) -> Result<investigation::Investigation> {
     let project = active(&state)?;
     tauri::async_runtime::spawn_blocking(move || investigation::create(&project, &title, &objective)).await.map_err(|_| storage_error())?
@@ -788,6 +832,8 @@ pub fn run() {
             list_executions, cancel_execution, active_execution, export_result,
             list_notebooks, get_notebook, get_notebook_code_outputs, clear_notebook_code_outputs, notebook_output_usage, cleanup_notebook_outputs, create_notebook, rename_notebook, delete_notebook,
             add_block, update_block, update_result_block, delete_block, move_block, get_execution_result,
+            list_conversations_v1, create_conversation_v1, open_conversation_v1,
+            rename_conversation_v1, delete_conversation_v1, save_conversation_message_v1,
             create_investigation_v1, list_investigations_v1, get_investigation_v1, revise_investigation_objective_v1,
             transition_investigation_v1, add_investigation_step_v1, update_investigation_step_v1, move_investigation_step_v1,
             transition_investigation_step_v1, record_investigation_intervention_v1,

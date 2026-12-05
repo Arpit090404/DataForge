@@ -1,12 +1,18 @@
 # Conversational Data Investigation
 
-**Status:** Design proposal, 2026-12-05. No conversation UI, persistence, App Server turn transport, or model-facing analytical tool is implemented. [ADR 0013](DECISIONS/0013-conversational-investigation.md) records the proposed architecture; [tasks/ROADMAP.md](../tasks/ROADMAP.md) owns phases and gates.
+**Status:** Phase 7.2 implements local conversation storage and Chat. Provider turns, evidence linking, and approved analytical tools are planned under [ADR 0013](DECISIONS/0013-conversational-investigation.md) and the [roadmap](../tasks/ROADMAP.md).
 
 ## Purpose and scope
 
 An analyst asks questions in a project-scoped conversation linked to an existing investigation. Messages, authorized analytical operations, results, and evidence links remain useful after Codex exits. Conversation does not start an Analytical Audit, inherit an audit disclosure grant, edit Notebook cells, or run Notebook SQL/Python. Local projects, sources, Notebook, typed analytics, evidence, and audit reports remain usable without Codex.
 
-## Durable records
+## Implemented offline slice
+
+SQLite schema 16 stores a project-scoped conversation list and ordered messages and turns. All offline conversations link to one investigation created on demand in the project. Deleting a conversation removes its messages and turns after confirmation and preserves the investigation. The host accepts up to 200 conversations per project and 200 messages per conversation. Titles are limited to 120 UTF-8 bytes and messages to 16 KiB.
+
+The composer saves a user message and its `local_only` turn in one transaction. A retry with the same message UUID and body returns the existing message. A `local_only` turn records a local save and carries no provider submission. The typed record also reserves statuses for subsequent provider lifecycle work. The app remembers the last selected conversation per project on this device. Saved messages survive restart and can be read after opening the project. Unsaved composer text stays in memory while switching views or conversations within the open project.
+
+## Durable records for provider integration
 
 - The Rust host owns a conversation ID, project and investigation IDs, title, created/updated times, archived state, and an optional provider binding. One investigation may have multiple conversations; a conversation belongs to exactly one investigation. The existing investigation record remains authoritative for objective, steps, executions, evidence, and audit links.
 - Store ordered user messages, terminal assistant answers, explicit evidence links, and bounded operation/approval summaries in project SQLite. Every message and turn has a stable app ID, schema version, timestamps, status, and an ordering key. Persist the submitted user text before transmission. Stream deltas are provisional UI state; commit one final answer only after the matching provider terminal event and validation. Avoid raw provider traces, hidden reasoning, credentials, and unbounded tool payloads in project records or logs.
