@@ -79,6 +79,8 @@ pub(crate) struct Diagnostic {
     models: Vec<ModelChoice>,
     harness_id: Option<String>,
     #[serde(skip)]
+    account_identity: Option<[u8; 32]>,
+    #[serde(skip)]
     executable: Option<PathBuf>,
     #[serde(skip)]
     auth_store: Option<&'static str>,
@@ -133,9 +135,15 @@ impl BlockReason {
 }
 
 impl Diagnostic {
+    pub(super) fn block_live_inference(&mut self) {
+        self.blocking_reasons.push(BlockReason::LiveInferenceDisabled);
+    }
+
     pub(super) fn harness_id(&self) -> Option<&str> {
         self.harness_id.as_deref()
     }
+
+    pub(super) fn account_identity(&self) -> Option<[u8; 32]> { self.account_identity }
 
     pub(super) fn admission_block(&self) -> Option<BlockReason> {
         self.blocking_reasons.iter().copied().find(|reason| *reason != BlockReason::LiveInferenceDisabled)
@@ -144,6 +152,28 @@ impl Diagnostic {
     pub(super) fn supports_model(&self, selected: &str) -> bool {
         self.models.iter().any(|choice| choice.model == selected)
     }
+}
+
+fn account_identity(account: &Value, usage: Option<&Value>) -> Option<[u8; 32]> {
+    let account = &account["account"];
+    if account["type"] != "chatgpt" { return None; }
+    let email = account["email"].as_str().map(|value| value.trim().to_ascii_lowercase());
+    let fields = [
+        account["id"].as_str(),
+        usage.and_then(|value| value["accountId"].as_str()),
+        email.as_deref(),
+    ].map(|field| field.filter(|value| !value.trim().is_empty() && value.len() <= 320));
+    if fields.iter().all(Option::is_none) { return None; }
+    let mut hash = Sha256::new();
+    hash.update(b"dataforge-advisory-account-v1\0");
+    // A change of workspace can matter even when the signed-in email is unchanged.
+    let workspace = account["workspaceName"].as_str().filter(|value| !value.trim().is_empty() && value.len() <= 320);
+    for field in fields.into_iter().chain([workspace]) {
+        let bytes = field.unwrap_or_default().as_bytes();
+        hash.update((bytes.len() as u16).to_le_bytes());
+        hash.update(bytes);
+    }
+    Some(hash.finalize().into())
 }
 
 fn trusted_path() -> Vec<PathBuf> {
@@ -551,6 +581,7 @@ pub(super) fn probe() -> Result<Diagnostic> {
         usage_windows: Vec::new(),
         models: Vec::new(),
         harness_id: None,
+        account_identity: None,
         executable,
         auth_store: None,
         environment,
@@ -569,6 +600,7 @@ pub(super) fn probe() -> Result<Diagnostic> {
                 return Ok(diagnostic);
             };
             (diagnostic.authentication, diagnostic.route) = classify(&account, &config["config"], requirements);
+            diagnostic.account_identity = account_identity(&account, usage.as_ref());
             diagnostic.restrictive_options_verified = restrictive_options_verified(&config, requirements);
             diagnostic.global_instructions_present = may_load_global_instructions(&diagnostic.environment);
             let now = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_| error("audit_provider_clock", "System clock is unavailable."))?.as_secs() as i64;
@@ -607,7 +639,6 @@ pub(super) fn probe() -> Result<Diagnostic> {
     if !diagnostic.restrictive_options_verified || diagnostic.global_instructions_present {
         diagnostic.blocking_reasons.push(BlockReason::ConfigurationUnsupported);
     }
-    diagnostic.blocking_reasons.push(BlockReason::LiveInferenceDisabled);
     Ok(diagnostic)
 }
 
@@ -635,8 +666,36 @@ pub(super) fn review_command(diagnostic: &Diagnostic, selected_model: &str, scra
 }
 
 #[cfg(test)]
+pub(super) fn synthetic_diagnostic(account: Option<&str>, harness: &str, model: &str, blocked: Option<BlockReason>) -> Diagnostic {
+    Diagnostic {
+        installed: true, version: Some("0.172.0".into()), authentication: Authentication::Chatgpt,
+        route: Route::NativeChatgpt, restrictive_options_verified: true, global_instructions_present: false,
+        usage_safeguards_passed: blocked.is_none(),
+        blocking_reasons: blocked.into_iter().collect(), usage_windows: vec![],
+        models: vec![ModelChoice { model: model.into(), display_name: "Synthetic model".into(), is_default: true }],
+        harness_id: Some(harness.into()),
+        account_identity: account.and_then(|email| account_identity(&json!({"account":{"type":"chatgpt","email":email}}), None)),
+        executable: None, auth_store: None, environment: vec![],
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn advisory_consent_account_identity_stays_private_and_tracks_the_workspace() {
+        let first = json!({"account":{"type":"chatgpt","email":"fixture@example.invalid","workspaceName":"One"}});
+        let second = json!({"account":{"type":"chatgpt","email":"fixture@example.invalid","workspaceName":"Two"}});
+        assert!(account_identity(&first, None).is_some());
+        assert_ne!(account_identity(&first, None), account_identity(&second, None));
+        let no_identity = json!({"account":{"type":"chatgpt","email":null,"workspaceName":"One"}});
+        assert!(account_identity(&no_identity, None).is_none());
+        assert!(account_identity(&no_identity, Some(&json!({"accountId":"synthetic-id"}))).is_some());
+        let value = serde_json::to_value(synthetic_diagnostic(Some("fixture@example.invalid"), "harness", "mock", None)).unwrap();
+        assert!(value.get("account_identity").is_none());
+        assert!(!value.to_string().contains("fixture@example.invalid"));
+    }
 
     fn healthy_usage() -> Value {
         json!({"ordinaryUsageAllowed":true, "accountId":"account-1", "rateLimits":{
@@ -716,7 +775,7 @@ mod tests {
             global_instructions_present: false, usage_safeguards_passed: true,
             blocking_reasons: vec![BlockReason::LiveInferenceDisabled], usage_windows: vec![],
             models: vec![ModelChoice { model: "codex-low".into(), display_name: "Codex Low".into(), is_default: true }],
-            harness_id: Some("synthetic-harness".into()), executable: Some(PathBuf::from("codex.exe")),
+            harness_id: Some("synthetic-harness".into()), account_identity: None, executable: Some(PathBuf::from("codex.exe")),
             auth_store: None, environment: vec![("CODEX_HOME".into(), scratch.0.as_os_str().into())],
         };
         assert!(diagnostic.supports_model("codex-low"));

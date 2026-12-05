@@ -6,7 +6,7 @@ mod process;
 #[path = "audit_advisory_stream.rs"]
 mod stream;
 
-use std::{collections::{BTreeMap, HashSet}, fmt::Write, fs, path::{Path, PathBuf}, sync::atomic::{AtomicBool, Ordering}, time::Duration};
+use std::{collections::{BTreeMap, HashSet}, fmt::Write, fs, path::{Path, PathBuf}, sync::{atomic::{AtomicBool, Ordering}, Mutex}, time::{Duration, Instant}};
 
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
@@ -22,24 +22,81 @@ pub(crate) use stream::Progress;
 const LIVE_INFERENCE: bool = false;
 const MARKDOWN_BYTES: usize = 48 * 1024;
 const SCHEMA: &str = include_str!("audit_advisory_schema.json");
-static ACTIVE_REVIEW: AtomicBool = AtomicBool::new(false);
+const RECIPIENT: &str = "OpenAI ChatGPT through the installed Codex CLI";
+const CONSENT_TTL: Duration = Duration::from_secs(300);
+static REVIEWS: ReviewControl = ReviewControl::new();
 
-struct ReviewSlot;
+struct ReviewControl {
+    active: AtomicBool,
+    consent: Mutex<Option<ReviewConsent>>,
+}
 
-impl ReviewSlot {
-    fn acquire() -> Result<Self> {
-        ACTIVE_REVIEW.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+impl ReviewControl {
+    const fn new() -> Self {
+        Self { active: AtomicBool::new(false), consent: Mutex::new(None) }
+    }
+
+    fn acquire(&self) -> Result<ReviewSlot<'_>> {
+        self.active.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .map_err(|_| error(codex::BlockReason::ReviewInProgress.code(), "Another advisory review is active."))?;
-        Ok(Self)
+        Ok(ReviewSlot(self))
+    }
+
+    fn switch_project(&self) -> Result<ReviewSlot<'_>> {
+        let slot = self.acquire()?;
+        *self.consent.lock().map_err(|_| storage_error())? = None;
+        Ok(slot)
+    }
+
+    fn take_consent(&self, project: &Path, audit_id: &str, consent_id: &str) -> Result<ReviewConsent> {
+        let consent_id = Uuid::parse_str(consent_id).map_err(|_| consent_required())?;
+        let mut current = self.consent.lock().map_err(|_| storage_error())?;
+        if !current.as_ref().is_some_and(|consent| consent.id == consent_id && consent.project == project && consent.audit_id == audit_id) {
+            return Err(consent_required());
+        }
+        let consent = current.take().ok_or_else(consent_required)?;
+        if Instant::now() >= consent.expires { return Err(consent_required()); }
+        Ok(consent)
     }
 }
 
-impl Drop for ReviewSlot {
-    fn drop(&mut self) { ACTIVE_REVIEW.store(false, Ordering::Release); }
+pub(crate) struct ReviewSlot<'a>(&'a ReviewControl);
+
+impl Drop for ReviewSlot<'_> {
+    fn drop(&mut self) { self.0.active.store(false, Ordering::Release); }
+}
+
+pub(crate) fn switch_project() -> Result<ReviewSlot<'static>> { REVIEWS.switch_project() }
+
+struct ReviewConsent {
+    id: Uuid,
+    expires: Instant,
+    project: PathBuf,
+    audit_id: String,
+    digest: String,
+    recipient: &'static str,
+    harness_id: String,
+    account_identity: [u8; 32],
+    selected_model: String,
+}
+
+fn consent_required() -> crate::AppError {
+    error("audit_advisory_consent_required", "Review a fresh disclosure and approve this AI advisory request.")
 }
 
 #[derive(Serialize)]
-pub(crate) struct Disclosure {
+pub(crate) struct ReviewPreview {
+    #[serde(flatten)]
+    disclosure: Disclosure,
+    consent_id: Option<String>,
+    harness_id: Option<String>,
+    selected_model: Option<String>,
+    expires_in_seconds: Option<u64>,
+    blocking_reason: Option<&'static str>,
+}
+
+#[derive(Serialize)]
+struct Disclosure {
     markdown: String,
     digest: String,
     conservative_token_budget: usize,
@@ -236,19 +293,93 @@ fn prepare_on(conn: &Connection, project: &Path, id: &str) -> Result<ReviewInput
     markdown_limit(&markdown)?;
     let disclosure = Disclosure {
         digest: digest(markdown.as_bytes()), conservative_token_budget: markdown.len(), markdown,
-        recipient: "OpenAI ChatGPT through the installed Codex CLI",
+        recipient: RECIPIENT,
         trust_notice: "Codex sends the approved Markdown to cloud inference. The trusted local harness may read files available to your Windows account. DataForge provides no execution or Notebook modification tools.",
     };
     Ok(ReviewInput { disclosure, evidence, pinned_hash, report_hash })
 }
 
-pub(crate) fn prepare(project: &Path, id: &str) -> Result<Disclosure> {
+fn prepare(project: &Path, id: &str) -> Result<Disclosure> {
     let mut conn = db(project)?;
     let tx = conn.transaction().map_err(|_| storage_error())?;
     Ok(prepare_on(&tx, project, id)?.disclosure)
 }
 
-pub(crate) fn probe() -> Result<Diagnostic> { codex::probe() }
+pub(crate) fn probe() -> Result<Diagnostic> {
+    let mut diagnostic = codex::probe()?;
+    if !LIVE_INFERENCE { diagnostic.block_live_inference(); }
+    Ok(diagnostic)
+}
+
+pub(crate) fn prepare_review(project: &Path, id: &str, selected_model: Option<&str>) -> Result<ReviewPreview> {
+    prepare_review_with(&REVIEWS, project, id, selected_model, probe)
+}
+
+fn prepare_review_with(control: &ReviewControl, project: &Path, id: &str,
+    selected_model: Option<&str>, check_provider: impl FnOnce() -> Result<Diagnostic>) -> Result<ReviewPreview> {
+    let disclosure = prepare(project, id)?;
+    let mut preview = ReviewPreview {
+        disclosure, consent_id: None, harness_id: None, selected_model: None,
+        expires_in_seconds: None, blocking_reason: None,
+    };
+    let _slot = match control.acquire() {
+        Ok(slot) => slot,
+        Err(failure) => {
+            preview.blocking_reason = Some(failure.code);
+            return Ok(preview);
+        }
+    };
+    *control.consent.lock().map_err(|_| storage_error())? = None;
+    let grant = (|| -> Result<ReviewConsent> {
+        if get(project, id)?.is_some() { return Err(already_claimed()); }
+        let model = selected_model.ok_or_else(model_required)?;
+        let diagnostic = check_provider()?;
+        let harness = admissible_harness(&diagnostic, model)?;
+        let account_identity = diagnostic.account_identity().ok_or_else(account_unavailable)?;
+        Ok(ReviewConsent {
+            id: Uuid::new_v4(), expires: Instant::now() + CONSENT_TTL,
+            project: project.to_owned(), audit_id: id.into(), digest: preview.disclosure.digest.clone(),
+            recipient: preview.disclosure.recipient, harness_id: harness.into(), account_identity, selected_model: model.into(),
+        })
+    })();
+    match grant {
+        Ok(grant) => {
+            preview.consent_id = Some(grant.id.to_string());
+            preview.harness_id = Some(grant.harness_id.clone());
+            preview.selected_model = Some(grant.selected_model.clone());
+            preview.expires_in_seconds = Some(CONSENT_TTL.as_secs());
+            preview.blocking_reason = (!LIVE_INFERENCE).then(|| codex::BlockReason::LiveInferenceDisabled.code());
+            *control.consent.lock().map_err(|_| storage_error())? = Some(grant);
+        }
+        Err(failure) => preview.blocking_reason = Some(failure.code),
+    }
+    Ok(preview)
+}
+
+fn model_required() -> crate::AppError {
+    error(codex::BlockReason::ModelSelectionRequired.code(),
+        "Select a current Codex model that supports low reasoning effort.")
+}
+
+fn account_unavailable() -> crate::AppError {
+    error(codex::BlockReason::AccountUnavailable.code(), "Codex did not report a verified ChatGPT account for this review.")
+}
+
+fn disclosure_mismatch() -> crate::AppError {
+    error("audit_advisory_disclosure_mismatch", "Approve the exact prepared advisory Markdown and installed Codex route before review.")
+}
+
+fn admissible_harness<'a>(diagnostic: &'a Diagnostic, model: &str) -> Result<&'a str> {
+    if let Some(reason) = diagnostic.admission_block() {
+        return Err(error(reason.code(), "Codex subscription usage checks blocked advisory review."));
+    }
+    if !diagnostic.supports_model(model) { return Err(model_required()); }
+    diagnostic.harness_id().ok_or_else(disclosure_mismatch)
+}
+
+fn already_claimed() -> crate::AppError {
+    error("audit_advisory_claimed", "This audit has already been submitted for advisory review.")
+}
 
 struct Scratch(PathBuf);
 
@@ -264,37 +395,50 @@ impl Drop for Scratch {
     fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
 }
 
-pub(crate) fn run(project: &Path, id: &str, approved_digest: &str, harness_id: &str,
-    selected_model: &str, automatic_reload_disabled_confirmed: bool, progress: impl FnMut(Progress)) -> Result<Attempt> {
+pub(crate) fn run(active_project: impl FnOnce() -> Result<PathBuf>, id: &str, consent_id: &str,
+    automatic_reload_disabled_confirmed: bool, progress: impl FnMut(Progress)) -> Result<Attempt> {
     if !LIVE_INFERENCE {
         return Err(error("audit_advisory_spending_disabled", "Live Codex advisory review is disabled pending the purchased-credit policy decision."));
     }
-    let _slot = ReviewSlot::acquire()?;
+    let slot = REVIEWS.acquire()?;
+    let project = active_project()?;
+    run_authorized(slot, &project, id, consent_id, automatic_reload_disabled_confirmed, progress, probe,
+        |diagnostic, selected_model, input, cancelled, progress, diagnostics| {
+            let scratch = Scratch::new()?;
+            if fs::canonicalize(&scratch.0).map_err(|_| storage_error())?
+                .starts_with(fs::canonicalize(&project).map_err(|_| storage_error())?) {
+                return Err(error("audit_advisory_scratch", "The Codex scratch directory must be outside the project."));
+            }
+            let schema = scratch.0.join("response-schema.json");
+            fs::write(&schema, SCHEMA).map_err(|_| storage_error())?;
+            let mut command = codex::review_command(diagnostic, selected_model, &scratch.0, &schema)?;
+            stream::review(&mut command, input, selected_model, Duration::from_secs(120), cancelled, progress, diagnostics)
+        })
+}
+
+fn run_authorized(
+    slot: ReviewSlot<'_>, project: &Path, id: &str, consent_id: &str,
+    automatic_reload_disabled_confirmed: bool, mut progress: impl FnMut(Progress),
+    check_provider: impl FnOnce() -> Result<Diagnostic>,
+    transport: impl FnOnce(&Diagnostic, &str, &ReviewInput, &mut dyn FnMut() -> Result<bool>,
+        &mut dyn FnMut(Progress), &mut stream::Diagnostics) -> Result<CompletedReview>,
+) -> Result<Attempt> {
     if !automatic_reload_disabled_confirmed {
         return Err(error(codex::BlockReason::AutomaticReloadConfirmationRequired.code(),
             "Confirm that automatic credit reload is disabled before advisory review."));
     }
-    let diagnostic = probe()?;
-    if let Some(reason) = diagnostic.admission_block() {
-        return Err(error(reason.code(), "Codex subscription usage checks blocked advisory review."));
+    let consent = slot.0.take_consent(project, id, consent_id)?;
+    progress(Progress::Preflight);
+    let diagnostic = check_provider()?;
+    if admissible_harness(&diagnostic, &consent.selected_model)? != consent.harness_id || consent.recipient != RECIPIENT {
+        return Err(disclosure_mismatch());
     }
-    if !diagnostic.supports_model(selected_model) {
-        return Err(error(codex::BlockReason::ModelSelectionRequired.code(),
-            "Select a current Codex model that supports low reasoning effort."));
+    if diagnostic.account_identity().ok_or_else(account_unavailable)? != consent.account_identity {
+        return Err(error("audit_advisory_account_changed", "The ChatGPT account changed. Review the disclosure and confirm the new account."));
     }
-    if diagnostic.harness_id().as_deref() != Some(harness_id) {
-        return Err(error("audit_advisory_disclosure_mismatch", "Approve the installed Codex harness and ChatGPT route before review."));
-    }
-    run_with(project, id, approved_digest, progress, |input, cancelled, progress, diagnostics| {
-        let scratch = Scratch::new()?;
-        if fs::canonicalize(&scratch.0).map_err(|_| storage_error())?
-            .starts_with(fs::canonicalize(project).map_err(|_| storage_error())?) {
-            return Err(error("audit_advisory_scratch", "The Codex scratch directory must be outside the project."));
-        }
-        let schema = scratch.0.join("response-schema.json");
-        fs::write(&schema, SCHEMA).map_err(|_| storage_error())?;
-        let mut command = codex::review_command(&diagnostic, selected_model, &scratch.0, &schema)?;
-        stream::review(&mut command, input, selected_model, Duration::from_secs(120), cancelled, progress, diagnostics)
+    if Instant::now() >= consent.expires { return Err(consent_required()); }
+    run_with(project, id, &consent.digest, progress, |input, cancelled, progress, diagnostics| {
+        transport(&diagnostic, &consent.selected_model, input, cancelled, progress, diagnostics)
     })
 }
 
@@ -307,17 +451,23 @@ fn run_with(
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|_| storage_error())?;
     let input = prepare_on(&tx, project, id)?;
     if input.disclosure.digest != approved_digest {
-        return Err(error("audit_advisory_disclosure_mismatch", "Approve the exact prepared advisory Markdown before review."));
+        return Err(disclosure_mismatch());
     }
     let inserted = tx.execute("INSERT INTO audit_advisory_attempts
         (id,audit_id,status,markdown_digest,package_hash,report_hash,updated_at) VALUES(?1,?2,'running',?3,?4,?5,?6)
         ON CONFLICT(audit_id) DO NOTHING",
         params![attempt_id, id, approved_digest, input.pinned_hash, input.report_hash, now()]).map_err(|_| storage_error())?;
-    if inserted == 0 { return Err(error("audit_advisory_claimed", "This audit has already been submitted for advisory review.")); }
+    if inserted == 0 { return Err(already_claimed()); }
     tx.commit().map_err(|_| storage_error())?;
+    progress(Progress::Claimed);
 
     let mut diagnostics = stream::Diagnostics::default();
-    let response = transport(&input, &mut || Ok(attempt_status(&conn, &attempt_id)? != "running"), &mut progress, &mut diagnostics);
+    let mut cancelled = || Ok(attempt_status(&conn, &attempt_id)? != "running");
+    let response = match cancelled() {
+        Ok(false) => transport(&input, &mut cancelled, &mut progress, &mut diagnostics),
+        Ok(true) => Err(error("audit_advisory_cancelled", "Advisory review was cancelled.")),
+        Err(failure) => Err(failure),
+    };
     if let Err(failure) = finish(&mut conn, project, id, &attempt_id, &input, response, &diagnostics) {
         // The failed transaction has rolled back. Give cancellation priority over a storage failure.
         finish(&mut conn, project, id, &attempt_id, &input, Err(failure), &diagnostics)?;

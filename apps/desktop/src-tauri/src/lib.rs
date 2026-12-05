@@ -1,4 +1,4 @@
-use std::{collections::HashSet, fs::{self, File}, io::{BufReader, Read}, path::{Path, PathBuf}, sync::Mutex, time::UNIX_EPOCH};
+use std::{collections::HashSet, fs::{self, File}, io::{BufReader, Read}, path::{Path, PathBuf}, sync::{Arc, Mutex}, time::UNIX_EPOCH};
 
 use rusqlite::{params, Connection, OpenFlags};
 use serde::Serialize;
@@ -23,7 +23,8 @@ const MAX_PREVIEW_ROWS: usize = 200;
 const MAX_PREVIEW_BYTES: usize = 1024 * 1024;
 const MAX_DISTINCT: usize = 10_000;
 
-struct ActiveProject(Mutex<Option<PathBuf>>);
+#[derive(Default)]
+struct ActiveProject(Arc<Mutex<Option<PathBuf>>>);
 
 #[derive(Debug, Serialize)]
 pub struct AppError { code: &'static str, message: String }
@@ -337,12 +338,16 @@ fn inspect_csv_inner(project: &Path, dataset_id: &str, limit: usize) -> Result<I
 }
 
 fn active(state: &State<'_, ActiveProject>) -> Result<PathBuf> {
-    state.0.lock().map_err(|_| storage_error())?.clone().ok_or_else(|| error("no_project", "Create or open a project first."))
+    active_path(&state.0)
+}
+fn active_path(project: &Mutex<Option<PathBuf>>) -> Result<PathBuf> {
+    project.lock().map_err(|_| storage_error())?.clone().ok_or_else(|| error("no_project", "Create or open a project first."))
 }
 #[tauri::command]
 async fn create_project(name: String, location: String, state: State<'_, ActiveProject>, control: State<'_, analytics::AnalyticsControl>, kernels: State<'_, python_kernel::PythonKernels>) -> Result<ProjectState> {
     if control.is_running() { return Err(error("analytics_busy", "Wait for the analytical operation to finish before switching projects.")); }
     if kernels.is_running() { return Err(error("python_busy", "Wait for the Python cell before switching projects.")); }
+    let _review_slot = audit::advisory::switch_project()?;
     kernels.close();
     let result = tauri::async_runtime::spawn_blocking(move || create_project_inner(&name, &location)).await.map_err(|_| storage_error())??;
     *state.0.lock().map_err(|_| storage_error())? = Some(PathBuf::from(&result.project.path));
@@ -352,6 +357,7 @@ async fn create_project(name: String, location: String, state: State<'_, ActiveP
 async fn open_project(path: String, state: State<'_, ActiveProject>, control: State<'_, analytics::AnalyticsControl>, kernels: State<'_, python_kernel::PythonKernels>) -> Result<ProjectState> {
     if control.is_running() { return Err(error("analytics_busy", "Wait for the analytical operation to finish before switching projects.")); }
     if kernels.is_running() { return Err(error("python_busy", "Wait for the Python cell before switching projects.")); }
+    let _review_slot = audit::advisory::switch_project()?;
     kernels.close();
     let result = tauri::async_runtime::spawn_blocking(move || open_project_inner(&path)).await.map_err(|_| storage_error())??;
     *state.0.lock().map_err(|_| storage_error())? = Some(PathBuf::from(&result.project.path));
@@ -738,18 +744,17 @@ async fn probe_audit_codex_v1() -> Result<audit::advisory::Diagnostic> {
 }
 
 #[tauri::command]
-async fn prepare_audit_advisory_v1(id: String, state: State<'_, ActiveProject>) -> Result<audit::advisory::Disclosure> {
+async fn prepare_audit_advisory_v1(id: String, selected_model: Option<String>, state: State<'_, ActiveProject>) -> Result<audit::advisory::ReviewPreview> {
     let project = active(&state)?;
-    tauri::async_runtime::spawn_blocking(move || audit::advisory::prepare(&project, &id)).await.map_err(|_| storage_error())?
+    tauri::async_runtime::spawn_blocking(move || audit::advisory::prepare_review(&project, &id, selected_model.as_deref())).await.map_err(|_| storage_error())?
 }
 
 #[tauri::command]
-async fn run_audit_advisory_v1(id: String, approved_digest: String, harness_id: String,
-    selected_model: String, automatic_reload_disabled_confirmed: bool,
+async fn run_audit_advisory_v1(id: String, consent_id: String, automatic_reload_disabled_confirmed: bool,
     progress: tauri::ipc::Channel<audit::advisory::Progress>, state: State<'_, ActiveProject>) -> Result<audit::advisory::Attempt> {
-    let project = active(&state)?;
+    let project = Arc::clone(&state.0);
     tauri::async_runtime::spawn_blocking(move || {
-        audit::advisory::run(&project, &id, &approved_digest, &harness_id, &selected_model,
+        audit::advisory::run(|| active_path(&project), &id, &consent_id,
             automatic_reload_disabled_confirmed, |event| { let _ = progress.send(event); })
     }).await.map_err(|_| storage_error())?
 }
@@ -774,7 +779,7 @@ async fn cancel_audit_v1(id: String, state: State<'_, ActiveProject>) -> Result<
 
 pub fn run() {
     tauri::Builder::default().plugin(tauri_plugin_dialog::init())
-        .manage(ActiveProject(Mutex::new(None)))
+        .manage(ActiveProject::default())
         .manage(analytics::AnalyticsControl::default())
         .manage(python_kernel::PythonKernels::default())
         .invoke_handler(tauri::generate_handler![create_project, open_project, register_csv, list_datasets, unregister_source_v1, inspect_csv,

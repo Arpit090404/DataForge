@@ -1,5 +1,15 @@
 # DataForge progress
 
+## Analytical Audit AI review workflow
+
+After current local checks complete, the executive report and sidebar can open the AI review disclosure. The dialog shows the exact bounded Markdown, selected Codex model, cloud recipient, trusted harness filesystem permissions, and residual spending risk. The analyst authorizes that disclosure and independently confirms that automatic credit reload is off. Existing local checks and saved reports remain available when Codex is blocked or unavailable.
+
+The Rust host issues a five-minute, single-use consent handle bound to the project, pinned audit scope, payload digest, recipient, model, harness, and private verified account identity. It consumes the handle, performs fresh subscription admission, and claims at most one attempt before starting the adapter. The report and sidebar show host progress and cancellation. A terminal result publishes validated findings and pinned citations atomically. Historical and outdated reviews remain inspectable. Submissions have no automatic retry.
+
+`cargo test --locked --offline --manifest-path apps/desktop/src-tauri/Cargo.toml --lib` passed all 100 tests. Synthetic subprocess tests covered exact Markdown delivery, progress, cancellation, evidence validation, publication, and rejection of expired, replayed, or mismatched consent. `npm.cmd run build` passed the frontend checks, TypeScript, and Vite. Rendered browser fixtures exercised disclosure, successful publication, fresh admission failure, execution failure, an unavailable launch, and sidebar cancellation. The dialog fit the 695 px viewport with its exact preview available. The browser fixtures mocked Tauri IPC. Impeccable's changed-file scan flagged one existing accent border outside this change.
+
+Production inference remains disabled under ADR 0003 pending the separate spending-policy decision. No live inference or native-window check was performed in this verification.
+
 ## Audit navigation cues and Notebook chrome (2026-12-05)
 
 The report and sidebar capitalize the first letter of the displayed audit objective. The report uses Lucide glyphs for its major sections, shared shadcn badges for local and AI review states, and semantic colors for check counts. Shared dropdown menus, context menus, and comboboxes use the app's selected surface on highlight. Native select pickers use the same theme where supported and a dark native fallback. The toolbar now spans the full Notebook editor, with scrollbar gutters reserved for the cell viewport below.

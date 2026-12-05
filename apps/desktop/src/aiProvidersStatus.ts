@@ -12,6 +12,11 @@ export type CodexDiagnostic = {
   harness_id: string | null;
 };
 
+export const AUDIT_MODEL_KEY = 'dataforge:codex-audit-model';
+export function storedAuditModel() {
+  try { return window.localStorage.getItem(AUDIT_MODEL_KEY) ?? ''; } catch { return ''; }
+}
+
 const blockCopy: Record<string, string> = {
   cli_unavailable: 'Install the official Codex CLI, then refresh status.',
   authentication_required: 'Sign in with ChatGPT using codex login. API-key sign-in is not supported.',
@@ -40,6 +45,21 @@ export function codexStatus(diagnostic: CodexDiagnostic | null): string {
 
 export function admissionMessage(reason: string): string {
   return blockCopy[reason] ?? 'Codex reported an unsupported admission state. Refresh status.';
+}
+
+export function advisoryError(failure: unknown): string {
+  if (failure && typeof failure === 'object' && 'code' in failure && typeof failure.code === 'string') {
+    const code = failure.code;
+    if (code.startsWith('audit_provider_')) return admissionMessage(code.slice('audit_provider_'.length));
+    if (code === 'audit_advisory_spending_disabled') return admissionMessage('live_inference_disabled');
+    if (code === 'audit_advisory_account_changed') return 'The ChatGPT account changed. Reopen the preview and verify the credit reload setting for this account.';
+    if (code === 'audit_advisory_consent_required') return 'Authorization expired or was already used. Reopen the preview to review it again.';
+    if ('message' in failure && typeof failure.message === 'string') return failure.message;
+    if (code === 'audit_advisory_timeout') return 'Codex did not finish before the review deadline.';
+    if (code === 'audit_advisory_model_rerouted') return 'Codex attempted to switch to an unapproved model.';
+    if (code === 'audit_advisory_invalid_response') return 'Codex returned findings or progress that DataForge could not validate.';
+  }
+  return 'The AI review could not be completed.';
 }
 
 export function selectedModel(diagnostic: CodexDiagnostic | null, preference: string): string {
