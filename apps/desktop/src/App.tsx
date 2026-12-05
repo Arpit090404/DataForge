@@ -6,6 +6,8 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import { open, save } from '@tauri-apps/plugin-dialog';
 import { Button, IconButton } from './components/ui/button';
 import { Input } from './components/ui/input';
+import { ChatSidebar, ChatWorkspace } from './ChatWorkspace';
+import { useConversations } from './conversations';
 import { InputGroupInput, SearchInputGroup } from './components/ui/input-group';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from './components/ui/dropdown-menu';
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from './components/ui/context-menu';
@@ -20,7 +22,7 @@ import AIProvidersSettings from './AIProvidersSettings';
 import {
   Activity, Archive, ArrowRight, Download,
   ChevronDown, CircleAlert, ClipboardCheck, Database, Ellipsis, FilePlus2, FileSpreadsheet, FolderOpen,
-  LayoutDashboard, MessageSquare, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen,
+  LayoutDashboard, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen,
   Plus, RefreshCw, Settings2, Table2, X, Minus, Square, Copy, Trash2,
 } from 'lucide-react';
 
@@ -136,7 +138,6 @@ export default function App() {
   const [auditReportOpen, setAuditReportOpen] = useState(false);
   const [resultRevision, setResultRevision] = useState(0);
   const [sidebarSearch, setSidebarSearch] = useState('');
-  const [chatsOpen, setChatsOpen] = useState(true);
   const [sourcesOpen, setSourcesOpen] = useState(true);
   useEffect(() => {
     const warn = (event: BeforeUnloadEvent) => { if (notebookDirty) { event.preventDefault(); event.returnValue = ''; } };
@@ -183,6 +184,8 @@ export default function App() {
   const [pendingSource, setPendingSource] = useState<Dataset | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const conversations = useConversations(project?.id, projectSession, cause => setError(errorMessage(cause)));
+  const chat = { ...conversations, start: () => { selectMode('Chat'); void conversations.create(); } };
   const requestSerial = useRef(0);
   const selected = datasets.find(item => item.id === selectedId) ?? null;
 
@@ -350,14 +353,8 @@ export default function App() {
         <SidebarContent>
           <SidebarGroup>
             <SidebarMenu>
-              <SidebarMenuItem>
-                <div className="sidebar-menu-row">
-                  <SidebarMenuButton aria-expanded={chatsOpen} aria-controls="sidebar-chats" onClick={() => setChatsOpen(value => !value)}><MessageSquare size={16}/><span>Chats</span></SidebarMenuButton>
-                  <IconButton label="New chat unavailable" disabled title="Chat conversations are not available in this version"><Plus size={16}/></IconButton>
-                  <IconButton label={chatsOpen ? 'Collapse chats' : 'Expand chats'} aria-expanded={chatsOpen} aria-controls="sidebar-chats" onClick={() => setChatsOpen(value => !value)}><ChevronDown size={16} className={chatsOpen ? 'sidebar-chevron open' : 'sidebar-chevron'}/></IconButton>
-                </div>
-                <SidebarMenuSub id="sidebar-chats" hidden={!chatsOpen}><SidebarMenuSubItem className="sidebar-menu-empty">No chats yet</SidebarMenuSubItem></SidebarMenuSub>
-              </SidebarMenuItem>
+              <ChatSidebar key={`chats-${projectSession}`} chat={chat} enabled={!!project && !busy} visible={mode === 'Chat' && !selected}
+                onOpen={id => { selectMode('Chat'); void conversations.open(id); }} errorMessage={errorMessage}/>
               <SidebarMenuItem>
                 <div className="sidebar-menu-row">
                   <SidebarMenuButton aria-expanded={sourcesOpen} aria-controls="sidebar-sources" onClick={() => setSourcesOpen(value => !value)}><Database size={16}/><span>Sources</span></SidebarMenuButton>
@@ -392,11 +389,10 @@ export default function App() {
       <main className="main-workspace">
         {error && <div className="error-banner" role="alert"><CircleAlert size={16}/><span>{error}</span><IconButton label="Dismiss error" onClick={() => setError(null)}><X size={16}/></IconButton></div>}
         <div className="workspace-content">
-          <TabsContent value="Chat" keepMounted className="workspace-panel">{!project ? welcome : selected ? <><DatasetWorkspace dataset={selected} inspection={inspection} busy={busy} onRefresh={() => selectDataset(selected.id)} />{inspection && <AnalyticsPanel key={selected.id} dataset={selected} columns={inspection.columns} onSelectExecution={setInspectedExecution} />}</> : <ModeEmpty mode="Chat" onAddSource={registerCsv} hasSources={datasets.length > 0} />}</TabsContent>
+          <TabsContent value="Chat" keepMounted className="workspace-panel">{!project ? welcome : selected ? <><DatasetWorkspace dataset={selected} inspection={inspection} busy={busy} onRefresh={() => selectDataset(selected.id)} />{inspection && <AnalyticsPanel key={selected.id} dataset={selected} columns={inspection.columns} onSelectExecution={setInspectedExecution} />}</> : <ChatWorkspace key={projectSession} chat={chat} onAddSource={datasets.length ? undefined : registerCsv}/>}</TabsContent>
           <TabsContent value="Notebook" keepMounted className="workspace-panel">{!project ? welcome : <div className="notebook-surface"><NotebookWorkspace key={projectSession} active={mode === 'Notebook'} projectId={project.id} projectName={project.name} auditInspectorTarget={inspectorVisible && inspectorTool === 'audit' ? auditInspectorTarget : null} onShowNotebook={() => setMode('Notebook')} onShowAudit={() => { if (!inspectorCanShow) return false; openInspectorTool('audit'); return true; }} sources={datasets} auditReportOpen={auditReportOpen} setAuditReportOpen={setAuditReportOpen} onDirtyChange={setNotebookDirty} onResultsChange={() => setResultRevision(value => value + 1)} /></div>}</TabsContent>
-          <TabsContent value="Dashboard" keepMounted className="workspace-panel">{!project ? welcome : <ModeEmpty mode="Dashboard" onAddSource={registerCsv} hasSources={datasets.length > 0} />}</TabsContent>
+          <TabsContent value="Dashboard" keepMounted className="workspace-panel">{!project ? welcome : <DashboardEmpty onAddSource={registerCsv} hasSources={datasets.length > 0} />}</TabsContent>
         </div>
-        {!notebookMode && <div className="composer"><div className="composer-box"><div className="composer-heading"><MessageSquare size={14}/> Agent workspace unavailable</div><div className="composer-row"><span>Connect an agent in a later release to investigate with chat.</span><Button variant="icon" disabled aria-label="Send unavailable"><ArrowRight size={16}/></Button></div></div><div className="composer-note">Chat sends no data to AI providers. Optional AI reviews start in Analytical Audit.</div></div>}
       </main>
 
       {inspectorVisible && <aside className="inspector" aria-label="Context inspector">
@@ -451,12 +447,9 @@ export default function App() {
   </ContextMenu>;
 }
 
-function ModeEmpty({ mode, onAddSource, hasSources }: { mode: Mode; onAddSource: () => void; hasSources: boolean }) {
+function DashboardEmpty({ onAddSource, hasSources }: { onAddSource: () => void; hasSources: boolean }) {
   if (!hasSources) return <div className="mode-empty"><div className="mode-empty-icon"><Database size={28}/></div><h1>Add your first data source.</h1><p>Choose a CSV file to see its preview and column profile. Then you can run an analysis.</p><Button variant="primary" size="small" onClick={onAddSource}><FilePlus2 size={16}/> Add CSV source</Button></div>;
-  const icon = mode === 'Chat' ? <MessageSquare size={28}/> : mode === 'Notebook' ? <Archive size={28}/> : <LayoutDashboard size={28}/>;
-  const heading = mode === 'Chat' ? 'Select a source to continue.' : mode === 'Notebook' ? 'No notebook entries yet.' : 'No dashboard yet.';
-  const copy = mode === 'Chat' ? 'Agent conversations are not available in this version.' : mode === 'Notebook' ? 'Analysis executions will appear here when analytical operations are available.' : 'Charts and findings will appear here when dashboard tools are available.';
-  return <div className="mode-empty"><div className="mode-empty-icon">{icon}</div><span className="eyebrow">{mode.toUpperCase()} WORKSPACE</span><h1>{heading}</h1><p>{copy}</p></div>;
+  return <div className="mode-empty"><div className="mode-empty-icon"><LayoutDashboard size={28}/></div><span className="eyebrow">DASHBOARD WORKSPACE</span><h1>No dashboard yet.</h1><p>Charts and findings will appear here when dashboard tools are available.</p></div>;
 }
 
 function DatasetWorkspace({ dataset, inspection, busy, onRefresh }: { dataset: Dataset; inspection: Inspection | null; busy: string | null; onRefresh: () => void }) {

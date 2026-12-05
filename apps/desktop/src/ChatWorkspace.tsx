@@ -1,0 +1,157 @@
+import { useLayoutEffect, useRef, useState } from 'react';
+import { ArrowUp, ChevronDown, Ellipsis, MessageSquare, Pencil, Plus, Trash2 } from 'lucide-react';
+import type { Conversations, ConversationSummary } from './conversations';
+import { Button, IconButton } from './components/ui/button';
+import { ConfirmationDialog, Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader, DialogTitle } from './components/ui/dialog';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from './components/ui/dropdown-menu';
+import { Input } from './components/ui/input';
+import { SidebarMenuButton, SidebarMenuItem, SidebarMenuSub, SidebarMenuSubItem } from './components/ui/sidebar';
+import { Textarea } from './components/ui/textarea';
+
+type ChatActions = Conversations & { start: () => void };
+type Edit = { kind: 'rename' | 'delete'; item: ConversationSummary };
+
+export function ChatSidebar({ chat, enabled, visible, onOpen, errorMessage }: {
+  chat: ChatActions;
+  enabled: boolean;
+  visible: boolean;
+  onOpen: (id: string) => void;
+  errorMessage: (error: unknown) => string;
+}) {
+  const [expanded, setExpanded] = useState(true);
+  const [edit, setEdit] = useState<Edit | null>(null);
+  const [title, setTitle] = useState('');
+  const [error, setError] = useState('');
+
+  function editConversation(kind: Edit['kind'], item: ConversationSummary) {
+    setEdit({ kind, item });
+    setTitle(item.title);
+    setError('');
+  }
+
+  const close = () => setEdit(null);
+  const failed = (cause: unknown) => setError(errorMessage(cause));
+
+  return <SidebarMenuItem>
+    <div className="sidebar-menu-row">
+      <SidebarMenuButton aria-expanded={expanded} aria-controls="sidebar-chats" onClick={() => setExpanded(value => !value)}>
+        <MessageSquare aria-hidden="true"/><span>Chats</span>
+      </SidebarMenuButton>
+      <IconButton label="New conversation" disabled={!enabled || chat.pending} onClick={() => { setExpanded(true); chat.start(); }}><Plus aria-hidden="true"/></IconButton>
+      <IconButton label={expanded ? 'Collapse chats' : 'Expand chats'} aria-expanded={expanded} aria-controls="sidebar-chats" onClick={() => setExpanded(value => !value)}>
+        <ChevronDown aria-hidden="true" className={`sidebar-chevron${expanded ? ' open' : ''}`}/>
+      </IconButton>
+    </div>
+    <SidebarMenuSub id="sidebar-chats" hidden={!expanded}>
+      {chat.list.map(item => {
+        const current = visible && item.id === chat.active?.id;
+        return <SidebarMenuSubItem key={item.id} className={`chat-sidebar-item${current ? ' selected' : ''}`}>
+          <SidebarMenuButton aria-current={current ? 'true' : undefined} title={item.title} disabled={chat.pending} onClick={() => onOpen(item.id)}>
+            <span>{item.title}</span>
+          </SidebarMenuButton>
+          <DropdownMenu>
+            <DropdownMenuTrigger render={<Button variant="icon" aria-label={`Actions for ${item.title}`} disabled={chat.pending}/>}><Ellipsis aria-hidden="true"/></DropdownMenuTrigger>
+            <DropdownMenuContent>
+              <DropdownMenuItem onClick={() => editConversation('rename', item)}><Pencil aria-hidden="true"/> Rename</DropdownMenuItem>
+              <DropdownMenuItem destructive onClick={() => editConversation('delete', item)}><Trash2 aria-hidden="true"/> Delete</DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </SidebarMenuSubItem>;
+      })}
+      {!chat.list.length && <SidebarMenuSubItem className="sidebar-menu-empty">
+        {chat.pending ? 'Loading chats…' : chat.loadError ? 'Chats unavailable' : 'No conversations yet'}
+      </SidebarMenuSubItem>}
+    </SidebarMenuSub>
+    <Dialog open={edit?.kind === 'rename'} onOpenChange={open => { if (!open && !chat.pending) close(); }}>
+      <DialogContent>
+        <form onSubmit={event => {
+          event.preventDefault();
+          if (edit && title.trim()) chat.rename(edit.item.id, title, close, failed);
+        }}>
+          <DialogHeader><DialogTitle>Rename conversation</DialogTitle></DialogHeader>
+          <DialogBody>
+            <Input aria-label="Conversation title" value={title} onChange={event => setTitle(event.target.value)} maxLength={120} readOnly={chat.pending}/>
+            {error && <p className="inline-error" role="alert">{error}</p>}
+          </DialogBody>
+          <DialogFooter>
+            <Button type="button" variant="ghost" disabled={chat.pending} onClick={close}>Cancel</Button>
+            <Button type="submit" variant="primary" disabled={!title.trim()} loading={chat.pending}>Save title</Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+    <ConfirmationDialog open={edit?.kind === 'delete'} title="Delete conversation?"
+      description={error || `“${edit?.item.title ?? ''}” and its saved messages will be permanently deleted.`}
+      confirmLabel="Delete conversation" destructive busy={chat.pending} onCancel={close}
+      onConfirm={() => { if (edit) chat.remove(edit.item.id, close, failed); }}/>
+  </SidebarMenuItem>;
+}
+
+export function ChatWorkspace({ chat, onAddSource }: { chat: ChatActions; onAddSource?: () => void }) {
+  const active = chat.active;
+  const transcript = useRef<HTMLDivElement>(null);
+  const composer = useRef<HTMLTextAreaElement>(null);
+  const messages = active?.messages;
+  useLayoutEffect(() => {
+    if (transcript.current) transcript.current.scrollTop = transcript.current.scrollHeight;
+  }, [active?.id, messages?.length]);
+
+  if (!active) return <div className="mode-empty chat-empty">
+    <MessageSquare aria-hidden="true"/>
+    <h1>{chat.pending ? 'Opening chats…' : chat.loadError ? 'Could not open chats' : 'Start a conversation'}</h1>
+    {!chat.pending && <>
+      <p>{chat.loadError ? 'Try loading the project’s conversations again.' : 'Keep analytical questions and notes together in this project.'}</p>
+      <div className="chat-empty-actions">
+        {chat.loadError ? <Button variant="primary" onClick={chat.retryLoad}>Retry</Button>
+          : <Button variant="primary" onClick={chat.start}><Plus aria-hidden="true"/> New conversation</Button>}
+        {onAddSource && <Button variant="secondary" onClick={onAddSource}>Add CSV source</Button>}
+      </div>
+    </>}
+  </div>;
+
+  function save() {
+    void chat.submit()?.then(() => composer.current?.focus());
+  }
+
+  return <section className="chat-workspace" aria-labelledby="chat-title">
+    <header className="chat-header">
+      <h1 id="chat-title" title={active.title}>{active.title}</h1>
+    </header>
+    <div className="chat-transcript" ref={transcript} tabIndex={0} aria-label="Conversation messages">
+      {active.messages.length ? <ol className="chat-thread">
+        {active.messages.map(message => <li key={message.id} className="chat-message" data-role={message.role}>
+          <div className="chat-message-meta">
+            <strong>{message.role === 'user' ? 'You' : 'Assistant'}</strong>
+            <time dateTime={message.created_at} title={new Date(message.created_at).toLocaleString()}>
+              {new Date(message.created_at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}
+            </time>
+          </div>
+          <div className="chat-message-body">{message.text}</div>
+        </li>)}
+      </ol> : <div className="mode-empty chat-empty">
+        <MessageSquare aria-hidden="true"/>
+        <h2>What are you investigating?</h2>
+        <p>Save a question or a note to start the conversation.</p>
+      </div>}
+    </div>
+    <form className="chat-composer" onSubmit={event => { event.preventDefault(); save(); }}>
+      <div className="chat-composer-box">
+        <Textarea ref={composer} aria-label="Message" aria-describedby="chat-local-status" rows={3} maxLength={16384} value={chat.draft}
+          readOnly={chat.pending} placeholder="Write a question or note…"
+          onChange={event => chat.setDraft(event.target.value)}
+          onKeyDown={event => {
+            if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.nativeEvent.isComposing) {
+              event.preventDefault();
+              save();
+            }
+          }}/>
+        <div className="chat-composer-actions">
+          <span id="chat-local-status">Saved locally · AI replies are unavailable</span>
+          <Button type="submit" variant="primary" size="small" loading={chat.pending} disabled={!chat.draft.trim()}>
+            <ArrowUp aria-hidden="true"/> Save message
+          </Button>
+        </div>
+      </div>
+    </form>
+  </section>;
+}

@@ -1,5 +1,13 @@
 # DataForge progress
 
+## Phase 7.2 durable offline conversations (2026-12-05)
+
+Project schema 16 stores project-owned conversations, ordered messages, and typed turns. The host creates one shared investigation on demand per project. Saving a message commits it with a `local_only` turn and deduplicates retry IDs. Confirmed deletion removes the conversation and its transcript while retaining the shared investigation. The Chats rail supports create, open, rename, and delete. The Chat workspace shows saved messages and a multiline local composer. It restores the last selected conversation when the project opens. Saved messages survive restart, and unsaved composer text stays in memory while switching views within the open project. Provider turns, evidence links, and analytical tools remain covered by later roadmap phases.
+
+- `cargo test --locked --offline --manifest-path apps/desktop/src-tauri/Cargo.toml --lib conversation::tests` passed all 4 focused tests. They cover migration, reopen and ordering, project scope, validation, duplicate submissions, rollback, and deletion. The same command without the filter passed all 104 Rust library tests.
+- `node node_modules/typescript/bin/tsc --noEmit` and `npm.cmd run build -- --configLoader runner` passed in `apps/desktop`. The Vite runner bypassed the sandbox error from the default config loader. The build reported the existing large-chunk warning. Impeccable's detector reported zero findings in the changed UI files.
+- The rendered production bundle exercised creation, multiline save, mode and chat switching, draft preservation, rename, project reopen after page reload, delete cancellation, confirmed deletion, and the empty state at 1280 × 800 and 900 × 600 against synthetic Tauri responses. The narrow view had no horizontal overflow. Rust tests verified the actual SQLite boundary separately. Native Windows application restart remains unverified.
+
 ## Conversational investigation handoff (2026-12-05)
 
 Documentation now identifies Analytical Audit and guarded Codex advisory review as implemented, and conversational investigation as the next separate milestone. Chat currently has an inactive Chats list and composer, with no conversation persistence or provider turn implementation. Existing project investigations, evidence links, bounded analytics, and Codex diagnostics offer reusable host infrastructure, but audit grants, payloads, findings, and `codex exec` runs do not grant conversation authority. No application code or tests changed in that documentation pass.
