@@ -6,6 +6,7 @@ const badgeVariants = cva('inline-flex items-center rounded-[var(--radius-small)
   variants: {
     variant: {
       outline: 'border-[var(--color-border)] text-[var(--color-text-secondary)]',
+      active: 'border-[var(--color-border)] text-[var(--color-accent)]',
       ready: 'border-[var(--color-success-border)] text-[var(--color-success)]',
       changed: 'border-[var(--color-warning-border)] text-[var(--color-warning)]',
       missing: 'border-[var(--color-error-border)] text-[var(--color-error)]',

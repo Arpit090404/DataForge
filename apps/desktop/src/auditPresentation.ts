@@ -1,6 +1,10 @@
 import { groupAuditFindings } from './notebookAudit';
 import type { AdvisoryAttempt, AdvisoryFinding, AuditFinding, AuditPackage, AuditReport } from './notebookAudit';
 
+export function auditTitle(objective: string) {
+  return objective.replace(/\p{L}/u, letter => letter.toLocaleUpperCase());
+}
+
 export function presentAdvisory(attempt: AdvisoryAttempt | null) {
   const unique = new Map<string, AdvisoryFinding>();
   const normalize = (text: string) => text.trim().replace(/\s+/g, ' ').toLowerCase().replace(/[.!?]+$/, '');

@@ -39,7 +39,11 @@ const presentationSource = fs.readFileSync(path.resolve(__dirname, '../src/audit
 const presentation = { exports: {} };
 const compiledPresentation = esbuild.transformSync(presentationSource, { loader: 'ts', format: 'cjs' }).code;
 new Function('module', 'exports', 'require', compiledPresentation)(presentation, presentation.exports, () => mod.exports);
-const { presentAdvisory, presentAudit, resolveAdvisoryEvidence } = presentation.exports;
+const { auditTitle, presentAdvisory, presentAudit, resolveAdvisoryEvidence } = presentation.exports;
+assert.equal(auditTitle('data consistency for NASA'), 'Data consistency for NASA');
+assert.equal(auditTitle('“échantillon”'), '“Échantillon”');
+assert.equal(auditTitle('2026: SQL'), '2026: SQL');
+assert.equal(auditTitle('123'), '123');
 const check = (rule, outcome, observation = {}, limitations = [], cell_id = 'first') =>
   ({ rule, outcome, observation, limitations, parameters: {}, evidence: { cell_id } });
 const missing = check('missing_values', 'failed', { null_values: 93 });

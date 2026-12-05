@@ -1,4 +1,5 @@
 :root{
+  color-scheme:dark;
   --color-app-bg:#1e1e2e;--color-sidebar:#1e1e2e;--color-surface:#313244;
   --color-surface-secondary:#181825;--color-surface-elevated:#313244;
   --color-hover:#313244;--color-selected:#45475a;--color-code-surface:#181825;
@@ -181,8 +182,9 @@
 .notebook-home-empty{padding:var(--space-10) var(--space-panel);display:flex;align-items:center;flex-direction:column;gap:var(--space-2);text-align:center;color:var(--color-text-secondary)}
 .notebook-home-empty h2{font-size:var(--font-size-section);font-weight:600;color:var(--color-text);margin:0}
 .notebook-home-empty p{font-size:var(--font-size-body);line-height:1.6;margin:0;max-width:380px}
-.notebook-editor{background:var(--color-surface)}
-.notebook-editor-toolbar{position:sticky;top:0;z-index:8;padding:var(--space-2) var(--space-page);border-bottom:1px solid var(--color-border);background:var(--color-surface)}
+.notebook-workspace.notebook-editor{flex:1;display:flex;flex-direction:column;overflow:hidden;scrollbar-gutter:auto;background:var(--color-surface)}
+.notebook-editor-content{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable both-edges}
+.notebook-editor-toolbar{flex:none;padding:var(--space-2) var(--space-page);border-bottom:1px solid var(--color-border);background:var(--color-app-bg)}
 .notebook-toolbar-inner{max-width:1120px;margin-inline:auto;display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-2)}
 .notebook-toolbar-identity{display:flex;align-items:center;gap:var(--space-1);min-width:0}
 .notebook-breadcrumb.ui-button{padding-inline:var(--space-1);font-size:var(--font-size-component);font-weight:var(--font-weight-normal);color:var(--color-text-secondary)}
@@ -651,8 +653,16 @@ input[type="checkbox"]{accent-color:var(--color-accent)}
 .audit-advisory-finding{display:grid;gap:var(--space-2);min-width:0;padding-block:var(--space-1) var(--space-2)}
 .audit-advisory-finding+.audit-advisory-finding{border-top:1px solid var(--color-border);padding-block-start:var(--space-3)}
 .audit-advisory-recommendation strong{margin-inline-end:var(--space-1)}
-.audit-advisory-finding h3{display:flex;align-items:baseline;gap:var(--space-2)}
-.audit-advisory-finding h3 svg{width:var(--icon-size-default);height:var(--icon-size-default);flex:none;align-self:center;color:var(--color-text-muted)}
+.audit-section-label,.audit-advisory-heading,.audit-report-meta{display:flex;align-items:center;gap:var(--space-2);min-width:0}
+.audit-advisory-heading,.audit-report-meta{flex-wrap:wrap}
+.audit-section-label>svg{width:var(--icon-size-default);height:var(--icon-size-default);flex:none;color:var(--color-text-muted)}
+.audit-advisory-heading .audit-section-label>svg{color:var(--color-accent)}
+.audit-attention>svg{color:var(--color-warning)}
+.audit-status-badge{gap:var(--space-1);align-self:center;white-space:nowrap;font-weight:var(--font-weight-medium)}
+.audit-status-badge svg{width:var(--space-2);height:var(--space-2);flex:none;fill:currentColor;stroke:none}
+.audit-executive-counts [data-tone="error"]{color:var(--color-error)}
+.audit-executive-counts [data-tone="warning"]{color:var(--color-warning)}
+.audit-executive-counts [data-tone="success"]{color:var(--color-success)}
 .audit-advisory-finding .audit-concern-controls .ui-button{font-size:var(--font-size-secondary);padding-inline:var(--space-1)}
 .audit-advisory-citation{display:grid;justify-items:start;gap:var(--space-1);min-width:0}
 .audit-advisory-citation+.audit-advisory-citation{border-top:1px solid var(--color-border);padding-block-start:var(--space-2)}
@@ -679,7 +689,7 @@ input[type="checkbox"]{accent-color:var(--color-accent)}
 .audit-fold{border-bottom:1px solid var(--color-border)}
 .ui-accordion-heading{margin:0}
 .ui-accordion-trigger.ui-button{width:100%;height:auto;min-height:var(--control-height-small);justify-content:space-between;text-align:start;white-space:normal;padding-inline:var(--space-1)}
-.ui-accordion-trigger[aria-expanded="true"] svg{rotate:180deg}
+.ui-accordion-trigger[aria-expanded="true"]>svg{rotate:180deg}
 .ui-accordion-panel:not([hidden]){display:grid;gap:var(--space-2);padding:var(--space-2) var(--space-panel) var(--space-3);min-width:0}
 .ui-accordion-panel>.ui-button{justify-self:start}
 .audit-fields{width:100%;margin:0}
@@ -717,6 +727,19 @@ input[type="checkbox"]{accent-color:var(--color-accent)}
 .sidebar-resize-handle--right::after{left:0;right:auto}
 .base-select-popup [role="option"]+[role="option"]{margin-top:var(--space-1);border-top:1px solid var(--color-border)}
 .base-select-popup [data-slot="select-item-text"]{display:grid;gap:var(--space-1);padding-block:var(--space-2)}
+
+/* Keep native select events and keyboard behavior while matching the shared menu surfaces. */
+select[data-slot="select"] option{background:var(--color-surface-elevated);color:var(--color-text)}
+@supports (appearance:base-select) and selector(::picker(select)){
+  select[data-slot="select"],select[data-slot="select"]::picker(select){appearance:base-select}
+  select[data-slot="select"]::picker(select){max-inline-size:calc(100vw - 2 * var(--space-panel));max-block-size:50vh;overflow:auto;border:1px solid var(--color-border);border-radius:var(--radius-small);padding:var(--space-1);background:var(--color-surface-elevated);color:var(--color-text);box-shadow:0 6px 18px var(--color-shadow);font-family:var(--font-family-ui);font-size:var(--font-size-body)}
+  select[data-slot="select"]::picker-icon{color:var(--color-text-muted)}
+  select[data-slot="select"] option{min-block-size:var(--control-height-small);padding:var(--space-1) var(--space-2);gap:var(--space-2);white-space:normal;overflow-wrap:anywhere;border-radius:var(--radius-small);color:var(--color-text-muted)}
+  select[data-slot="select"] option:checked{color:var(--color-text)}
+  select[data-slot="select"] option:is(:hover,:focus-visible):not(:disabled){background:var(--color-selected);color:var(--color-text)}
+  select[data-slot="select"] option:focus-visible{outline:2px solid var(--color-focus-ring);outline-offset:-2px}
+  select[data-slot="select"] option:disabled{opacity:.5}
+}
 .audit-option-meta{color:var(--color-text-subtle);font-size:var(--font-size-secondary)}
 .history-list button,.session-result-select.ui-button{height:auto;white-space:normal}
 .notebook-home-open.ui-button{height:auto;justify-content:flex-start}
