@@ -1,5 +1,13 @@
 # DataForge progress
 
+## AI review progress trace (2026-12-05)
+
+The full report trace uses 80% opacity while running and after completion.
+
+The audit report uses the official shadcn Base UI Trace and Collapsible components. It shows the Rust host stages reached during a review, while the sidebar shows just the current stage. After publication, a muted Worked for summary uses the saved execution duration and expands to show the completed trace. Older saved reviews without a duration show Review completed. Advisory findings and their evidence remain visible below the trace.
+
+`npm.cmd run build` and `npm.cmd run tauri:build` passed, including regression assertions for the running report, one-line sidebar, collapsed completion summary, and legacy fallback. The compiled CSS includes the official running shimmer and reduced-motion rules. The standard Windows executable includes the trace. Native interaction remains for manual verification. No live review ran.
+
 ## Desktop control consistency (2026-12-05)
 
 The welcome screen's Create project button now uses the same secondary variant and hover behavior as Open project. `npm.cmd run build` and `npm.cmd run tauri:build` passed, and Impeccable reported no findings on changed files. The standard Windows executable includes the fix.

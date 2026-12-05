@@ -24,6 +24,7 @@ const { Button } = require(path.join(ui, 'button.tsx'));
 const { Accordion, AccordionItem, AccordionTrigger, AccordionContent } = require(path.join(ui, 'accordion.tsx'));
 const { Combobox, ComboboxInput, ComboboxTrigger } = require(path.join(ui, 'combobox.tsx'));
 const { SearchInputGroup } = require(path.join(ui, 'input-group.tsx'));
+const { NotebookAdvisoryTrace } = require(path.resolve(__dirname, '../src/NotebookAdvisoryTrace.tsx'));
 const h = React.createElement;
 
 const compactButton = renderToStaticMarkup(h(Button, { size: 'xs', variant: 'primary', loading: true }, 'Creating project'));
@@ -57,6 +58,21 @@ assert.match(historySearch, /aria-label="Search audit history"/);
 assert.match(historySearch, /data-borderless="true"/);
 assert.match(historySearch, /input-group-input/);
 assert.match(historySearch, /input-group-addon/);
+
+const activeTrace = renderToStaticMarkup(h(NotebookAdvisoryTrace, { phase: 'reviewing' }));
+assert.equal((activeTrace.match(/data-slot="trace-line"/g) ?? []).length, 4);
+assert.match(activeTrace, /Checked account and subscription[\s\S]*Connected to Codex[\s\S]*Reviewing approved context/);
+assert.doesNotMatch(activeTrace, /Received the response|Validated findings/);
+const sidebarTrace = renderToStaticMarkup(h(NotebookAdvisoryTrace, { phase: 'reviewing', compact: true }));
+assert.equal((sidebarTrace.match(/data-slot="trace-line"/g) ?? []).length, 1);
+assert.match(sidebarTrace, /data-status="running"[\s\S]*Reviewing approved context/);
+const completedTrace = renderToStaticMarkup(h(NotebookAdvisoryTrace, { completed: true, durationMs: 61_900 }));
+assert.match(completedTrace, /aria-expanded="false"/);
+assert.match(completedTrace, /Worked for 1m 1s/);
+assert.doesNotMatch(completedTrace, /Validated findings and evidence/);
+const historicTrace = renderToStaticMarkup(h(NotebookAdvisoryTrace, { completed: true }));
+assert.match(historicTrace, /Review completed/);
+assert.doesNotMatch(historicTrace, /Worked for/);
 
 const input = renderToStaticMarkup(h(Input, { defaultValue: 'draft', required: true, 'aria-invalid': true, 'aria-describedby': 'name-error' }));
 assert.match(input, /<input\b[^>]*value="draft"/);
