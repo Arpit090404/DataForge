@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import { Channel, invoke } from '@tauri-apps/api/core';
+import type { ContextEvidence, ContextSelection } from './chatContext';
 
 export type ConversationSummary = {
   id: string;
@@ -40,6 +41,7 @@ export type TurnDisclosure = {
   text: string;
   recipient: string;
   includes_history: boolean;
+  evidence?: ContextEvidence[];
   expires_in_seconds?: number;
 };
 
@@ -225,6 +227,9 @@ export function useConversations(projectId: string | undefined, projectSession: 
     reply: reply?.id === active?.id && reply?.projectId === projectId ? reply : null,
     replyError: replyError?.id === active?.id ? replyError : null,
     startReply, stopReply,
+    setContext: (id: string, selections: ContextSelection[], after: () => void, onError: (error: unknown) => void) => {
+      if (active?.id === id) return run<void>('set_conversation_context_v1', { id, selections }, after, onError);
+    },
     retryLoad: () => setReload(value => value + 1),
     setDraft: (text: string) => { if (active) setDrafts(previous => ({ ...previous, [active.id]: text })); },
     create: () => run<Conversation>('create_conversation_v1', {}, detail => { updateSummary(detail); select(detail); setLoadError(false); }),

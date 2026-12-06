@@ -1,5 +1,19 @@
 # DataForge progress
 
+## Phase 7.4.2 analytical context attachments
+
+Chat’s plus menu opens a searchable context picker for datasets, Notebook cells, retained outputs, and session results. Its scoped host catalog returns metadata only and caps search results at 100. The composer shows removable chips and restores the host’s saved selections when changing conversations. The picker enforces the host’s eight-record limit. Missing records remain removable. Stale and partial context appears in the picker and disclosure, with request-budget truncation reported from the actual approved projection. The manual composer layout and provider transport are preserved.
+
+`cargo test --locked --offline --manifest-path apps/desktop/src-tauri/Cargo.toml --lib conversation:: -- --test-threads=1` passed 20 tests with one opt-in live test skipped. `npm.cmd run build -- --configLoader runner` passed the frontend checks, TypeScript, and Vite build. All nine rendered Chrome fixture scenarios passed. The attachment scenario verified search and selection, removal, restoration across conversations, stale and truncated notices, rejection of an outdated disclosure, and fresh approval. The picker was visually reviewed at 900 × 600. No live inference ran.
+
+## Phase 7.4.1 analytical context for Chat
+
+The host stores up to eight explicitly selected dataset registrations, Notebook cells, retained outputs, or analytical results per conversation. It builds the exact Codex disclosure within the existing 48 KiB request budget, reserving up to 24 KiB for evidence before adding recent conversation history. The Markdown includes stable evidence IDs and flags missing, stale, unverifiable, and truncated material. Recorded executions without retained rows provide provenance only. Assembly never replays analytics.
+
+Schema 18 stores the approved projections with the running turn and user message. A fresh disclosure is required when the selections or resolved projections change. Saved projections remain available to local callers after a source changes or backing output is released. The Chat UI and Codex exec transport are unchanged. Selection UI, citation rendering, execution tools, and App Server integration remain outside this phase.
+
+`cargo test --locked --offline --manifest-path apps/desktop/src-tauri/Cargo.toml --lib conversation:: -- --test-threads=1` passed 19 tests. The opt-in live test was skipped. The suite covers schema migration, selection isolation, disclosure invalidation, context limits, retained previews, durable pins, and delivery through a synthetic exec subprocess. No live inference ran.
+
 ## Chat interface components
 
 The Chat composer keeps its background color on focus. The empty-chat heading uses the 20 px section size. Synthetic Chrome checks passed for empty Chat at 900 × 600 and 1440 × 900 and for the guarded completion flow.

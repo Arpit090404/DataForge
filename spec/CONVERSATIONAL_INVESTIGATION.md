@@ -1,6 +1,6 @@
 # Conversational Data Investigation
 
-**Status:** Guarded Chat sends are enabled on Windows through the installed Codex exec transport after two-turn live acceptance. App Server conversation work is paused. Evidence linking and analytical tools remain planned under [ADR 0013](DECISIONS/0013-conversational-investigation.md) and the [roadmap](../tasks/ROADMAP.md).
+**Status:** Guarded Chat sends are enabled on Windows through the installed Codex exec transport after two-turn live acceptance. Phase 7.4.1 provides host-side analytical context assembly, and Phase 7.4.2 exposes it through Chat’s attachment picker. Answer citations and analytical tools remain planned. App Server conversation work is paused. [ADR 0013](DECISIONS/0013-conversational-investigation.md) · [Roadmap](../tasks/ROADMAP.md)
 
 ## Purpose and scope
 
@@ -14,7 +14,7 @@ The composer saves a user message and its `local_only` turn in one transaction. 
 
 ## Durable records for provider integration
 
-Each turn starts a fresh ephemeral Codex exec process outside the project. The host previews the exact Markdown, including the new question and recent saved messages within 48 KiB. The analyst can omit history. A five-minute single-use grant binds the outbound Markdown, project, conversation, model, account, and harness. Chat and Audit share one provider slot. The host repeats the native subscription admission immediately before dispatch.
+Each turn starts a fresh ephemeral Codex exec process outside the project. The host previews up to 48 KiB of exact Markdown containing the new question, explicitly selected analytical evidence, and the recent saved messages that fit. The analyst can omit history. A five-minute single-use grant binds the outbound Markdown, selection revision, pinned projections, project, conversation, model, account, and harness. Chat and Audit share one provider slot. The host repeats the native subscription admission immediately before dispatch.
 
 The host saves the question and then runs the managed subprocess. A successful CLI terminal event and exit permit one atomic assistant publication. Stop cancels the process tree and prevents a late answer from being published. Reopening preserves saved messages and records unfinished outcomes without resending them. Legacy App Server bindings remain unused.
 
@@ -24,10 +24,26 @@ The host saves the question and then runs the managed subprocess. A successful C
 
 ## Conversation and disclosure flow
 
-1. The analyst selects a conversation and types a question. The host previews its bounded Markdown payload. The current payload includes saved conversation messages and the new question. Project evidence and tools remain planned.
+1. The analyst selects a conversation and types a question. The host previews the exact bounded Markdown. By default it contains recent saved messages and the new question. When analytical records are selected through the host interface, it also contains their bounded projections and limitations.
 2. Show the recipient, model, exact context, and trusted-harness and spending disclosures. Bind approval to the one payload and confirm automatic credit reload is off. Recheck the transcript and subscription before launch.
 3. The host launches guarded Codex exec, waits for a verified terminal result, and publishes ordinary assistant Markdown. Cancellation uses the shared process manager. No project tools are exposed in this slice.
-4. The host validates the final answer and cited references against the exact material disclosed or host tool results delivered in that turn. Unsupported references become visibly unsupported claims or are rejected; they never become evidence-backed findings. An answer can link to a saved cell revision, execution, stable named result, audit observation, or investigation evidence when the reference is project-owned and inspectable. Missing/released material stays linked with an unavailable label. A conversation answer is not an audit finding or an analyst-authored investigation finding.
+4. In the planned citation slice, the host validates cited references against the exact material disclosed or host tool results delivered in that turn. Unsupported references become visibly unsupported claims or are rejected. Missing or released material stays linked with an unavailable label. A conversation answer is distinct from audit and analyst-authored findings.
+
+## Phase 7.4.1 analytical context
+
+The local-user `get_conversation_context_v1` and `set_conversation_context_v1` commands read and replace one conversation's ordered selection. Each selection contains a `kind` and a canonical UUID `id`. The supported selections are `dataset` (registration ID), `notebook_cell` (cell ID), `retained_output` (Notebook execution ID), and `analytical_result` (named result ID or recorded rows/group execution ID). A conversation starts with an empty selection. The host accepts up to eight distinct records and resolves only the selected records in the active project. Missing records produce explicit limitations. Dataset context uses registration metadata and matching cached schema. Cells contribute their saved revision. Retained outputs and named results supply bounded text or table previews where available. An execution with no retained rows contributes recorded provenance and limitations. Context preparation does not replay an operation or load a raw dataset for rows.
+
+The new message takes priority. Evidence can use up to 24 KiB, divided evenly among selections. If a record exceeds its share, the preview carries its ID and a limitation announcing the omitted content. The remaining budget fits the newest contiguous suffix of saved messages, with an explicit notice when history is truncated. Omitting history leaves the selected records in the disclosure. Text and metadata from project records are quoted as data in the Markdown.
+
+Schema 18 stores conversation selections and per-turn evidence snapshots. Stable `EV-chat-` IDs identify the typed record and its exact bounded projection. The host reassembles and compares the context when claiming the grant. It stores the approved snapshots in the same transaction as the running turn and user message. `get_conversation_turn_evidence_v1` reads the saved projections for that conversation and turn even after an edit, source change, or local output cleanup. Deleting the conversation removes its selections and snapshots. If a dispatch has an uncertain outcome, the pins describe the approved material and the turn retains its existing outcome status. Answer citation validation and rendering are separate work.
+
+The resolver rechecks file metadata and rehashes selected or referenced sources up to 8 MiB. Larger matching files have an explicit fingerprint verification limitation. Retained output reads are capped at 32 KiB per blob and table previews at 12 rows. Oversized, partial, or unsupported output is marked in the disclosure. The host excludes source paths from provenance and leaves image bytes and execution diagnostics out of retained-output projections.
+
+## Phase 7.4.2 attachment picker
+
+The composer’s plus menu opens **Attach context**. Search covers registered datasets, saved Notebook cells, retained outputs, and session results. `list_conversation_context_options_v1` searches labels and metadata without loading source content. It returns at most 100 matches and indicates when a narrower search is needed. `get_conversation_context_state_v1` restores saved selections and their current notices for the active conversation. The composer shows removable chips and the picker shows the host’s selection limit. Missing items remain removable.
+
+The disclosure’s exact Markdown remains the authority for what Codex receives. Its source list uses notices from the projections assembled for that preview, including request-budget truncation. Attachment edits require a fresh disclosure. Choosing **Omit saved messages** keeps the explicitly selected analytical records.
 
 ## Analytical tools and approval
 

@@ -3,6 +3,7 @@ import '@fontsource-variable/inter';
 import '../src/tailwind.css';
 import '../src/styles.css';
 import { ChatWorkspace } from '../src/ChatWorkspace';
+import { contextKey, type ContextOption, type ContextSelection } from '../src/chatContext';
 import { useConversations, type ConversationMessage, type ConversationTurn } from '../src/conversations';
 
 const fixtureMode = new URLSearchParams(location.search);
@@ -11,12 +12,23 @@ const projectId = 'synthetic-project';
 const id = 'synthetic-conversation';
 const summary = { id, project_id: projectId, title: 'Revenue investigation', investigation_id: 'synthetic-investigation',
   created_at: now, updated_at: now };
+const other = { ...summary, id: 'second-conversation', title: 'Second conversation' };
+const attachments: ContextOption[] = [
+  { selection: { kind: 'dataset', id: 'dataset' }, label: 'Sales.csv', status: 'stale' },
+  { selection: { kind: 'notebook_cell', id: 'cell' }, label: 'Forecast cell' },
+  { selection: { kind: 'retained_output', id: 'output' }, label: 'Saved output' },
+  { selection: { kind: 'analytical_result', id: 'result' }, label: 'Regional totals' },
+];
+const savedContext = new Map<string, ContextSelection[]>();
+let contextRevision = 0;
+const selectedContext = (owner: string) => (savedContext.get(owner) ?? []).map(selection =>
+  attachments.find(item => contextKey(item.selection) === contextKey(selection)) ?? { selection, label: 'Removed dataset', status: 'missing' });
 let messages: ConversationMessage[] = [];
 let turns: ConversationTurn[] = [];
 const detail = () => ({ ...summary, messages, turns });
 const callbacks = new Map<number, (event: unknown) => void>();
 let callbackId = 0;
-let grant: { text: string; token: string } | null = null;
+let grant: { text: string; token: string; revision: number } | null = null;
 let stopped = false;
 let finish: (() => void) | undefined;
 let dispatches = 0;
@@ -37,24 +49,37 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
   unregisterCallback: (handle: number) => callbacks.delete(handle),
   invoke: async (command: string, args?: Record<string, unknown>) => {
     if (command !== 'probe_audit_codex_v1' && args?.projectId !== projectId) throw Error('Wrong fixture project');
-    if (command !== 'probe_audit_codex_v1' && command !== 'list_conversations_v1' && args?.id !== id) throw Error('Wrong fixture conversation');
+    if (command !== 'probe_audit_codex_v1' && command !== 'list_conversations_v1' && args?.id !== id && args?.id !== other.id) throw Error('Wrong fixture conversation');
     switch (command) {
       case 'probe_audit_codex_v1': return {
         installed: true,
         models: [{ model: 'synthetic-model', display_name: 'Synthetic model', is_default: true }],
       };
-      case 'list_conversations_v1': return [summary];
-      case 'open_conversation_v1': return detail();
+      case 'list_conversations_v1': return fixtureMode.has('attachments') ? [summary, other] : [summary];
+      case 'open_conversation_v1': return args?.id === other.id ? { ...other, messages: [], turns: [] } : detail();
+      case 'get_conversation_context_state_v1': return { selected: selectedContext(String(args?.id)), limit: 8 };
+      case 'list_conversation_context_options_v1': return { has_more: false,
+        items: attachments.filter(item => item.label.toLowerCase().includes(String(args?.query).trim().toLowerCase())) };
+      case 'set_conversation_context_v1':
+        savedContext.set(String(args?.id), args?.selections as ContextSelection[]);
+        contextRevision++;
+        return;
       case 'prepare_conversation_turn_v1': {
         if (fixtureMode.has('blocked')) {
           throw { code: 'conversation_provider_unverified', message: 'Codex Chat is unavailable until this installation has been verified.' };
         }
-        grant = { text: String(args?.text), token: 'fixture-grant-' + callbackId };
-        return { ...grant, model: args?.model, recipient: 'Synthetic recipient', includes_history: !args?.replaceThread };
+        const evidence = selectedContext(String(args?.id)).map(item => ({ ...item, limitations: ['record_truncated_by_context_budget'] }));
+        const markdown = evidence.length ? `## Selected analytical evidence\n${evidence.map(item => item.label).join('\n')}\n\n${args?.text}` : String(args?.text);
+        grant = { text: markdown, token: 'fixture-grant-' + callbackId, revision: contextRevision };
+        return { ...grant, evidence, model: args?.model, recipient: 'Synthetic recipient', includes_history: !args?.replaceThread };
       }
       case 'start_conversation_turn_v1': {
         if (!grant || args?.token !== grant.token || !args.acknowledgedDisclosure || !args.automaticReloadDisabled) {
           throw Error('Invalid fixture authorization');
+        }
+        if (grant.revision !== contextRevision) {
+          grant = null;
+          throw { code: 'conversation_consent_required', message: 'Review and approve a fresh disclosure for this exact message.' };
         }
         dispatches += 1;
         const question = grant.text;
@@ -92,6 +117,10 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
 function Preview() {
   const conversations = useConversations(projectId, 1, error => { throw error; });
   return <div className="flex h-screen flex-col">
+    {fixtureMode.has('attachments') && <div>
+      <button type="button" onClick={() => conversations.open(id)}>Open first</button>
+      <button type="button" onClick={() => conversations.open(other.id)}>Open second</button>
+    </div>}
     <ChatWorkspace chat={{ ...conversations, start: () => {} }}/>
   </div>;
 }
@@ -114,6 +143,51 @@ if (fixtureMode.has('verify')) {
     throw Error('Timed out: ' + description);
   }
   const question = 'How was revenue calculated?';
+  function type(input: HTMLInputElement | HTMLTextAreaElement, value: string) {
+    const prototype = input instanceof HTMLInputElement ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype;
+    Object.getOwnPropertyDescriptor(prototype, 'value')?.set?.call(input, value);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+
+  async function verifyAttachments(composer: HTMLTextAreaElement) {
+    button('Prompt actions')?.click();
+    (await waitFor('Attach context action', () => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+      .find(item => item.textContent?.trim() === 'Attach context…'))).click();
+    const search = await waitFor('context search', () => document.querySelector<HTMLInputElement>('input[aria-label="Search context"]'));
+    await waitFor('all attachment categories', () => attachments.every(item => button(item.label)));
+    type(search, 'sale');
+    await waitFor('matching dataset only', () => !!button('Sales.csv') && !button('Forecast cell'));
+    (await waitFor('select dataset', () => !button('Sales.csv')?.disabled && button('Sales.csv'))).click();
+    await waitFor('saved selection', () => button('Sales.csv')?.getAttribute('aria-pressed') === 'true');
+    if (fixtureMode.has('picker')) return;
+    (await waitFor('close picker', () => !button('Done')?.disabled && button('Done'))).click();
+    await waitFor('attached chip', () => button('Remove Sales.csv'));
+    check(document.querySelector('[aria-label="Attached context"]')?.textContent?.includes('Stale'), 'Stale chip is unlabelled');
+    button('Open second')?.click();
+    await waitFor('second conversation', () => document.querySelector('#chat-title')?.textContent === other.title);
+    check(!button('Remove Sales.csv'), 'Selection leaked to another conversation');
+    button('Open first')?.click();
+    await waitFor('restored conversation context', () => button('Remove Sales.csv'));
+
+    type(composer, question);
+    (await waitFor('send attached context', () => !button('Send to Codex')?.disabled && button('Send to Codex'))).click();
+    await waitFor('exact evidence Markdown', () => document.querySelector('pre[aria-label="Message to send"]')?.textContent?.includes('Sales.csv'));
+    (await waitFor('attached source status', () => button('Context sources · 1 attached'))).click();
+    await waitFor('actual disclosure truncation', () => document.body.textContent?.includes('Sales.csv · Stale, Truncated'));
+    const boxes = [...document.querySelectorAll<HTMLInputElement>('[role="dialog"] input[type="checkbox"]')];
+    check(boxes.length === 2 && boxes.every(box => !box.checked), 'Consent was preselected');
+    boxes.forEach(box => box.click());
+    contextRevision++; // Simulates a concurrent change between preview and claim.
+    (await waitFor('authorize preview', () => !button('Authorize and send')?.disabled && button('Authorize and send'))).click();
+    await waitFor('stale grant rejection', () => document.body.textContent?.includes('Review and approve a fresh disclosure'));
+    check(dispatches === 0, 'Stale disclosure dispatched');
+    (await waitFor('remove attachment', () => !button('Remove Sales.csv')?.disabled && button('Remove Sales.csv'))).click();
+    await waitFor('no attachment chips', () => !document.querySelector('[aria-label="Attached context"]'));
+    (await waitFor('request new disclosure', () => !button('Send to Codex')?.disabled && button('Send to Codex'))).click();
+    await waitFor('new disclosure without removed attachment', () => document.querySelector('pre[aria-label="Message to send"]')?.textContent === question);
+    check(button('Authorize and send')?.disabled, 'New request reused a previous approval');
+  }
+
   void (async () => {
     const composer = await waitFor('composer', () => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]'));
     const frame = await waitFor('conversation frame', () => document.querySelector('.chat-conversation'));
@@ -153,8 +227,8 @@ if (fixtureMode.has('verify')) {
     check(Math.abs((firstPromptRect.top + formRect.bottom) - (frameRect.top + frameRect.bottom)) <= 4,
       'First prompt and composer were not centered together');
     if (fixtureMode.has('empty')) return;
-    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(composer, question);
-    composer.dispatchEvent(new Event('input', { bubbles: true }));
+    if (fixtureMode.has('attachments')) return verifyAttachments(composer);
+    type(composer, question);
     const send = await waitFor('Send enabled', () => !button('Send to Codex')?.disabled && button('Send to Codex'));
     check(composer.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', shiftKey: true, bubbles: true, cancelable: true })),
       'Shift+Enter prevented a newline');

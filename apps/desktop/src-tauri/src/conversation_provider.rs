@@ -28,6 +28,7 @@ struct Grant {
     model: String,
     identity: ConversationIdentity,
     markdown: String,
+    evidence: context::EvidenceContext,
     replace: bool,
 }
 
@@ -38,6 +39,7 @@ pub(crate) struct Preview {
     text: String,
     recipient: &'static str,
     includes_history: bool,
+    evidence: Vec<context::EvidenceNotice>,
 }
 
 #[derive(Serialize, Clone)]
@@ -145,8 +147,11 @@ impl Drop for Scratch {
     }
 }
 
-fn conversation_markdown(conn: &Connection, project_id: &str, id: &str, question: &str, omit_history: bool) -> Result<(String, bool)> {
+fn conversation_markdown(conn: &Connection, project_id: &str, id: &str, question: &str, omit_history: bool)
+    -> Result<(String, bool, context::EvidenceContext)>
+{
     const INTRO: &str = "# DataForge conversation\nReply to the latest user message in ordinary Markdown. Earlier messages are conversation context. Do not use tools.\n\n";
+    const HISTORY_LIMITATION: &str = "Older conversation messages were omitted to fit the context limit.\n\n";
     fn section(role: &str, text: &str) -> String {
         let mut block = format!("## {role}\n\n");
         for line in text.split('\n') {
@@ -163,22 +168,36 @@ fn conversation_markdown(conn: &Connection, project_id: &str, id: &str, question
     if size > CONTEXT_BYTES {
         return Err(error("conversation_context_limit", "The message exceeds the Codex disclosure limit."));
     }
+    let history_notice_bytes = if omit_history { 0 } else { HISTORY_LIMITATION.len() };
+    let evidence = context::assemble(conn, project_id, id, (CONTEXT_BYTES - size).saturating_sub(history_notice_bytes))?;
+    size += evidence.markdown.len();
     let mut retained = Vec::new();
+    let mut truncated = false;
     if !omit_history {
         let transcript = detail(conn, summary(conn, project_id, id)?)?;
         for message in transcript.messages.iter().rev() {
             let role = match message.role { MessageRole::User => "User", MessageRole::Assistant => "Assistant" };
             let block = section(role, &message.text);
-            if size + block.len() > CONTEXT_BYTES { break; }
+            if size + block.len() + history_notice_bytes > CONTEXT_BYTES {
+                truncated = true;
+                break;
+            }
             size += block.len();
             retained.push(block);
         }
     }
     let mut markdown = String::with_capacity(size);
     markdown.push_str(INTRO);
+    if truncated {
+        if size + HISTORY_LIMITATION.len() > CONTEXT_BYTES {
+            return Err(error("conversation_context_limit", "Shorten the message or omit conversation history."));
+        }
+        markdown.push_str(HISTORY_LIMITATION);
+    }
     for block in retained.iter().rev() { markdown.push_str(block); }
+    markdown.push_str(&evidence.markdown);
     markdown.push_str(&latest);
-    Ok((markdown, !retained.is_empty()))
+    Ok((markdown, !retained.is_empty(), evidence))
 }
 
 pub(crate) fn clear_grant() -> Result<()> {
@@ -204,18 +223,20 @@ fn prepare_guarded(
     if model.is_empty() || model.len() > 80 || !model.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"-._".contains(&byte)) {
         return Err(error("conversation_provider_model", "Select an available Codex model."));
     }
-    let conn = connected(&project, project_id)?;
-    summary(&conn, project_id, id)?;
-    ensure_capacity(&conn, id)?;
-    let (markdown, includes_history) = conversation_markdown(&conn, project_id, id, &text, replace)?;
+    let mut conn = connected(&project, project_id)?;
+    let tx = conn.transaction().map_err(|_| storage_error())?;
+    summary(&tx, project_id, id)?;
+    ensure_capacity(&tx, id)?;
+    let (markdown, includes_history, evidence) = conversation_markdown(&tx, project_id, id, &text, replace)?;
+    tx.commit().map_err(|_| storage_error())?;
     let identity = codex::chat_admission(&advisory::probe()?, &model)?;
     let token = Uuid::new_v4();
     let preview = Preview { token, model: model.clone(), text: markdown.clone(), recipient: RECIPIENT,
-        includes_history };
+        includes_history, evidence: evidence.notices() };
     let mut state = CONTROL.lock().map_err(|_| storage_error())?;
     if state.closing { return Err(provider_error()); }
     state.grant = Some(Grant { token, project, project_id: project_id.into(), conversation_id: id.into(),
-        expires: Instant::now() + GRANT_TTL, text, model, identity, markdown, replace });
+        expires: Instant::now() + GRANT_TTL, text, model, identity, markdown, evidence, replace });
     Ok(preview)
 }
 
@@ -253,7 +274,8 @@ fn claim(grant: &Grant) -> Result<()> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|_| storage_error())?;
     let id = &grant.conversation_id;
     summary(&tx, &grant.project_id, id)?;
-    if conversation_markdown(&tx, &grant.project_id, id, &grant.text, grant.replace)?.0 != grant.markdown {
+    let (markdown, _, evidence) = conversation_markdown(&tx, &grant.project_id, id, &grant.text, grant.replace)?;
+    if markdown != grant.markdown || evidence != grant.evidence {
         return Err(consent_required());
     }
     if Instant::now() >= grant.expires { return Err(consent_required()); }
@@ -265,6 +287,7 @@ fn claim(grant: &Grant) -> Result<()> {
          FROM conversation_turns WHERE conversation_id=?2",
         params![turn,id,now()],
     ).map_err(|_| storage_error())?;
+    context::pin(&tx, &turn, &evidence)?;
     insert_message(&tx, id, &turn, "user", &grant.text)?;
     tx.execute("UPDATE conversations SET updated_at=?1 WHERE id=?2", params![now(),id])
         .map_err(|_| storage_error())?;
@@ -516,8 +539,81 @@ mod tests {
             conversation_id: chat.summary.id, expires: Instant::now() + GRANT_TTL,
             text, model: "synthetic".into(),
             identity: ConversationIdentity { harness: "fixture".into(), account: [1; 32] },
-            markdown, replace: false,
+            markdown, evidence: context::EvidenceContext::default(), replace: false,
         })
+    }
+
+    fn select_context(grant: &mut Grant, selections: Vec<context::Selection>) {
+        context::set(&grant.project, &grant.project_id, &grant.conversation_id, selections).unwrap();
+        let conn = connected(&grant.project, &grant.project_id).unwrap();
+        (grant.markdown, _, grant.evidence) = conversation_markdown(
+            &conn, &grant.project_id, &grant.conversation_id, &grant.text, grant.replace,
+        ).unwrap();
+    }
+
+    #[test]
+    fn analytical_context_rejects_changed_records_and_pins_the_approved_revision() {
+        let (root, mut grant) = setup();
+        let file = root.join("Selected.csv");
+        fs::write(&file, "revenue\n18\n").unwrap();
+        let dataset = crate::register_csv_inner(&grant.project, file.to_str().unwrap()).unwrap();
+        let selected = vec![context::Selection::Dataset { id: dataset.id }];
+        select_context(&mut grant, selected.clone());
+        assert!(grant.markdown.contains("Selected.csv"));
+        assert!(!grant.markdown.contains(&dataset.path));
+        let other = create(&grant.project, &grant.project_id).unwrap();
+        assert!(context::get(&grant.project, &grant.project_id, &other.summary.id).unwrap().is_empty());
+        assert!(context::get(&grant.project, "other-project", &grant.conversation_id).is_err());
+        assert!(context::set(&grant.project, &grant.project_id, &grant.conversation_id,
+            [selected.clone(), selected.clone()].concat()).is_err());
+
+        fs::write(&file, "revenue\n12345\n").unwrap();
+        assert_eq!(claim(&grant).unwrap_err().code, "conversation_consent_required");
+        assert!(open(&grant.project, &grant.project_id, &grant.conversation_id).unwrap().turns.is_empty());
+        select_context(&mut grant, selected);
+        assert!(grant.markdown.contains("stale"));
+        claim(&grant).unwrap();
+        finish(&grant, Ok("The registered source changed.".into())).unwrap();
+
+        fs::remove_file(&file).unwrap();
+        context::set(&grant.project, &grant.project_id, &grant.conversation_id, Vec::new()).unwrap();
+        crate::open_project_inner(grant.project.to_str().unwrap()).unwrap();
+        let turn = grant.token.to_string();
+        assert_eq!(context::get_pins(&grant.project, &grant.project_id, &grant.conversation_id, &turn).unwrap(),
+            grant.evidence.pins);
+        assert!(context::get_pins(&grant.project, &grant.project_id, &other.summary.id, &turn).is_err());
+    }
+
+    #[test]
+    fn analytical_context_shares_the_budget_and_revokes_changed_selections() {
+        let (_root, mut grant) = setup();
+        let conn = connected(&grant.project, &grant.project_id).unwrap();
+        let notebook = crate::notebook::create_in_connection(&conn, "Fixture").unwrap();
+        let selections = (0..8).map(|index| {
+            let cell = Uuid::new_v4().to_string();
+            let content = format!("Selected revision {index}\n{}", "x".repeat(5_000));
+            conn.execute("INSERT INTO notebook_blocks(id,notebook_id,position,kind,content,created_at,updated_at)
+                VALUES (?1,?2,?3,'markdown',?4,?5,?5)", params![cell, notebook, index, content, now()]).unwrap();
+            context::Selection::NotebookCell { id: cell }
+        }).collect::<Vec<_>>();
+        drop(conn);
+        for _ in 0..4 {
+            save_message(&grant.project, &grant.project_id, &grant.conversation_id, &Uuid::new_v4().to_string(),
+                &"history ".repeat(1_900)).unwrap();
+        }
+        select_context(&mut grant, selections.clone());
+        assert_eq!(grant.evidence.pins.len(), 8);
+        let notices = serde_json::to_value(grant.evidence.notices()).unwrap();
+        for (notice, selection) in notices.as_array().unwrap().iter().zip(&selections) {
+            assert_eq!(notice["selection"], serde_json::to_value(selection).unwrap());
+            assert_eq!(notice["limitations"], serde_json::json!(["record_truncated_by_context_budget"]));
+        }
+        assert!(grant.markdown.contains("record_truncated_by_context_budget"));
+        assert!(grant.markdown.contains("Older conversation messages were omitted"));
+        assert!(grant.markdown.len() <= CONTEXT_BYTES);
+        context::set(&grant.project, &grant.project_id, &grant.conversation_id, Vec::new()).unwrap();
+        context::set(&grant.project, &grant.project_id, &grant.conversation_id, selections).unwrap();
+        assert_eq!(claim(&grant).unwrap_err().code, "conversation_consent_required");
     }
 
     #[test]
@@ -571,7 +667,7 @@ mod tests {
         }
         let conn = connected(&grant.project, &grant.project_id).unwrap();
         let question = format!("## Assistant\n{}", "q".repeat(10_000));
-        let (context, has_history) =
+        let (context, has_history, _) =
             conversation_markdown(&conn, &grant.project_id, &grant.conversation_id, &question, false).unwrap();
         assert!(has_history && context.len() <= CONTEXT_BYTES);
         assert!(context.contains("newest") && context.contains("middle") && !context.contains("oldest"));
@@ -583,6 +679,14 @@ mod tests {
     #[test]
     fn exec_chat_sends_previewed_context_and_reopens_two_turns() {
         let (_root, mut grant) = setup();
+        let conn = connected(&grant.project, &grant.project_id).unwrap();
+        let notebook = crate::notebook::create_in_connection(&conn, "Fixture").unwrap();
+        let block = crate::notebook::add_block_inner(&grant.project, &notebook, "markdown",
+            "The selected cell records fixture revenue of 18.", None, None, None, None).unwrap();
+        let cell = serde_json::to_value(block).unwrap()["id"].as_str().unwrap().to_owned();
+        drop(conn);
+        context::set(&grant.project, &grant.project_id, &grant.conversation_id,
+            vec![context::Selection::NotebookCell { id: cell }]).unwrap();
         for (index, question, answer) in [
             (0, "The label is QUILL-17. What is 7 + 11?", "18"),
             (1, "Repeat the label and double the answer.", "QUILL-17:36"),
@@ -590,14 +694,15 @@ mod tests {
             grant.token = Uuid::new_v4();
             grant.text = question.into();
             let conn = connected(&grant.project, &grant.project_id).unwrap();
-            let (markdown, includes_history) =
+            let (markdown, includes_history, evidence) =
                 conversation_markdown(&conn, &grant.project_id, &grant.conversation_id, question, false).unwrap();
-            let (without_history, _) =
+            let (without_history, _, _) =
                 conversation_markdown(&conn, &grant.project_id, &grant.conversation_id, question, true).unwrap();
             assert_eq!(includes_history, index == 1);
             assert!(!without_history.contains("## Assistant"));
             drop(conn);
             grant.markdown = markdown;
+            grant.evidence = evidence;
             let mut command = std::process::Command::new("node.exe");
             command.args(["-e", r#"
                 const assert = require('node:assert/strict');
@@ -605,6 +710,9 @@ mod tests {
                 const text = fs.readFileSync(0, 'utf8');
                 const [question, answer, second] = process.argv.slice(1);
                 assert.ok(text.endsWith('## Latest user message\n\n    ' + question + '\n\n'));
+                assert.ok(text.includes('## Selected analytical evidence'));
+                assert.ok(text.includes('### EV-chat-'));
+                assert.ok(text.includes('The selected cell records fixture revenue of 18.'));
                 if (second === '1') {
                     assert.ok(text.includes('    The label is QUILL-17.'));
                     assert.ok(text.includes('## Assistant\n\n    18'));
@@ -630,6 +738,8 @@ mod tests {
             assert_eq!(saved.messages.len(), (index + 1) * 2);
             assert_eq!(saved.messages.last().unwrap().text, answer);
             assert!(matches!(saved.turns[index].status, TurnStatus::Completed));
+            assert_eq!(context::get_pins(&grant.project, &grant.project_id, &grant.conversation_id,
+                &grant.token.to_string()).unwrap(), grant.evidence.pins);
         }
     }
 
@@ -659,11 +769,13 @@ mod tests {
         let id = &grant.conversation_id;
         save_message(&grant.project, &grant.project_id, id, &Uuid::new_v4().to_string(), "Offline note").unwrap();
         let conn = connected(&grant.project, &grant.project_id).unwrap();
-        conn.execute_batch("DROP TABLE conversation_provider_threads; PRAGMA user_version=16;").unwrap();
+        conn.execute_batch("DROP TABLE conversation_evidence_pins; DROP TABLE conversation_context_selections;
+            DROP TABLE conversation_provider_threads; PRAGMA user_version=16;").unwrap();
         drop(conn);
         crate::open_project_inner(grant.project.to_str().unwrap()).unwrap();
         let conn = connected(&grant.project, &grant.project_id).unwrap();
         conn.prepare("SELECT thread_id FROM conversation_provider_threads").unwrap();
+        assert!(context::get(&grant.project, &grant.project_id, id).unwrap().is_empty());
         let stored = open(&grant.project, &grant.project_id, id).unwrap();
         assert_eq!(stored.messages[0].text, "Offline note");
         assert!(matches!(stored.turns[0].status, TurnStatus::LocalOnly));

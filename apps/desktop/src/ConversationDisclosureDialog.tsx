@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { History, MessageSquare, Send } from 'lucide-react';
+import { History, MessageSquare, Paperclip, Send } from 'lucide-react';
+import { contextKey, contextKinds, contextNotices, type ContextOption } from './chatContext';
 import { selectedModel, storedAuditModel, type CodexDiagnostic } from './aiProvidersStatus';
 import { conversationError, type TurnDisclosure } from './conversations';
 import { Button } from './components/ui/button';
@@ -9,10 +10,11 @@ import { Item, ItemActions, ItemContent, ItemMedia, ItemTitle } from './componen
 import { ChoiceSelect } from './components/ui/select';
 import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceIcon, TraceLine, TraceTitle } from './components/ui/trace';
 
-export function ConversationDisclosureDialog({ projectId, id, question, onClose, onAuthorize }: {
+export function ConversationDisclosureDialog({ projectId, id, question, contextItems, onClose, onAuthorize }: {
   projectId: string;
   id: string;
   question: string;
+  contextItems: ContextOption[];
   onClose: () => void;
   onAuthorize: (disclosure: TurnDisclosure, automaticReloadDisabled: boolean) => void;
 }) {
@@ -78,6 +80,11 @@ export function ConversationDisclosureDialog({ projectId, id, question, onClose,
   }
 
   const grant = preview?.model === model && !!preview.token && !expired ? preview : undefined;
+  const context = (preview?.evidence ?? []).map(item => ({
+    key: contextKey(item.selection),
+    label: contextItems.find(option => contextKey(option.selection) === contextKey(item.selection))?.label ?? contextKinds[item.selection.kind],
+    notices: contextNotices(item),
+  }));
 
   return <Dialog open onOpenChange={open => { if (!open) onClose(); }}>
     <DialogContent className="audit-disclosure-dialog" initialFocus={close}>
@@ -98,10 +105,11 @@ export function ConversationDisclosureDialog({ projectId, id, question, onClose,
           <h3>Exact outbound context</h3>
           <p>{preview.recipient}</p>
           <pre tabIndex={0} aria-label="Message to send">{preview.text}</pre>
+          {context.some(item => item.notices.length) && <p>Some attached context is limited. Review the exact context and source statuses before sending.</p>}
           <Trace>
             <TraceCollapsible>
               <TraceCollapsibleTrigger>
-                <TraceLine><TraceTitle>Context sources</TraceTitle></TraceLine>
+                <TraceLine><TraceTitle>Context sources{context.length > 0 ? ` · ${context.length} attached` : ''}</TraceTitle></TraceLine>
               </TraceCollapsibleTrigger>
               <TraceCollapsibleContent>
                 <Trace>
@@ -109,11 +117,16 @@ export function ConversationDisclosureDialog({ projectId, id, question, onClose,
                   {preview.includes_history && <TraceLine>
                     <TraceIcon><History/></TraceIcon><TraceTitle>Recent saved messages from this conversation</TraceTitle>
                   </TraceLine>}
+                  {context.map(item => <TraceLine key={item.key} title={item.label}>
+                    <TraceIcon><Paperclip/></TraceIcon>
+                    <TraceTitle>{item.label}{item.notices.length > 0 ? ` · ${item.notices.join(', ')}` : ''}</TraceTitle>
+                  </TraceLine>)}
                 </Trace>
               </TraceCollapsibleContent>
             </TraceCollapsible>
           </Trace>
-          {!preview.includes_history && <p>This request includes the new message only.</p>}
+          {!preview.includes_history && <p>{context.length
+            ? 'No saved conversation messages are included.' : 'This request includes the new message only.'}</p>}
         </section> : !failure && <p role="status">Preparing disclosure…</p>}
         {!replaceThread && preview?.includes_history && <div>
           <Button type="button" variant="ghost" onClick={() => { resetPreview(); setReplaceThread(true); }}>
