@@ -129,6 +129,24 @@ if (fixtureMode.has('verify')) {
     check(submit.getBoundingClientRect().width === 32 && submit.getBoundingClientRect().height === 32,
       'Send button differs from the upstream icon-sm dimensions');
     check(getComputedStyle(composer).fontSize === '14px', 'Prompt text differs from Base Rhea desktop size');
+    check(inputGroup.getBoundingClientRect().width === 640, 'Prompt did not reach the wider desktop width');
+    const unfocusedGroupColor = getComputedStyle(inputGroup).backgroundColor;
+    const unfocusedTextColor = getComputedStyle(composer).backgroundColor;
+    composer.focus();
+    check(composer.matches(':focus-visible'), 'Prompt did not receive visible keyboard focus');
+    check(getComputedStyle(composer).outlineStyle === 'none', 'Focused textarea showed an outline');
+    const focusedGroup = getComputedStyle(inputGroup);
+    check(focusedGroup.backgroundColor === unfocusedGroupColor && getComputedStyle(composer).backgroundColor === unfocusedTextColor,
+      'Prompt background changed on focus');
+    check(focusedGroup.borderTopColor === 'rgba(0, 0, 0, 0)' && focusedGroup.boxShadow === 'none',
+      'Focused prompt showed a border or ring');
+    const promptActions = button('Prompt actions');
+    check(promptActions, 'Missing prompt action button');
+    const defaultButtonBorder = getComputedStyle(promptActions).borderTopColor;
+    promptActions.focus();
+    check(getComputedStyle(promptActions).outlineStyle === 'none' && getComputedStyle(promptActions).borderTopColor === defaultButtonBorder,
+      'Focused prompt action showed a new border or outline');
+    composer.focus();
     const firstPromptRect = firstPrompt.getBoundingClientRect();
     const frameRect = frame.getBoundingClientRect();
     const formRect = form.getBoundingClientRect();
