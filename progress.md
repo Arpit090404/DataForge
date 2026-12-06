@@ -1,5 +1,75 @@
 # DataForge progress
 
+## Live Turn 1 after final offline acceptance
+
+The user confirmed automatic credit reload was disabled and authorized exactly one live Turn 1 in a fresh fixture. The adapter passed the native ChatGPT route, account, model, spending, and effective configuration checks immediately before dispatch. The attached thread reported two disabled MCP entries. The observed stream and retained synthetic rollout showed no tool calls.
+
+The first answer delta arrived in 2,643 ms. The adapter rejected the live `turn/moderationMetadata` notification without logging its payload. This diagnostic identifies the method but does not distinguish its scope from its metadata fields. The turn ended unverified at 2,701 ms, with 23,317 ms elapsed from disclosure preflight through persistence. Codex's retained synthetic rollout contained the expected answer `18` and a turn abort. DataForge's reopened transcript contained only the user message, an `outcome_unknown` turn, and a non-reusable provider binding. Verified completion and atomic assistant publication did not pass on this live attempt.
+
+Five-hour account usage read 15% before and after. Weekly usage read 17% before and after. The adapter and retained rollout provided no per-turn numeric token counts.
+
+**Verdict: no-go for production Chat sends.** One live request was dispatched. No retry or Turn 2 was attempted, and both earlier fixtures remain `outcome_unknown` with no published assistant answers.
+
+## Final offline acceptance against Codex 0.172.0
+
+An isolated installed App Server used a loopback-only canned response. It emitted the inline moderation event and read-state notice, then completed with `itemsView: "summary"` and exactly one assistant item. Its ID and text matched the streamed item. The previous adapter rejected that summary by treating it as full history. The adapter now checks the summary directly against the validated final item, checks the digest for a full view, and requires an unloaded view to be empty. Unknown views and foreign, changed, or restricted assistant items fail closed. [Pinned terminal emitter](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/app-server/src/bespoke_event_handling.rs)
+
+Restarting the isolated App Server resumed the same completed thread with full history. The provider sent the known scoped startup warning and idle status before the resume reply, then emitted a usage notice for the last turn before responding to the queue read. The adapter now checks the startup notices against the requested thread and accepts historical usage only for the last validated turn. The replay rejects foreign startup and usage events. Both internal raw-response methods, unknown notifications, and unauthorized tools or requests remain fail closed.
+
+The offline tests cover blocking and unknown moderation in both the stream and terminal handling. A new SQLite failure fixture aborts assistant insertion and verifies that completion and binding reuse roll back together. Both prior live fixtures were checked read-only and retain `outcome_unknown` with no published assistant message or reusable binding.
+
+`cargo test --locked --offline --manifest-path apps/desktop/src-tauri/Cargo.toml -- --test-threads=1` passed all 124 regular Rust tests, with three opt-in installed checks skipped. The binary and doc-test targets also completed. The existing unused-function warning remains. Installed schema coverage matched 87 public notifications, two internal raw-response payloads, and 10 server requests.
+
+**Verdict: offline acceptance passed for a guarded synthetic retest.** A fresh two-turn fixture is reserved, with subscription admission required before dispatch. Live Turn 1 is awaiting explicit authorization. Production Chat sends remain disabled.
+
+## App Server envelope, notification, and moderation policy
+
+The second live attempt identified `turn/moderationMetadata` as the rejected method. Codex 0.172.0 marks the notification experimental and forwards an opaque value from Responses. The pinned runtime also reads `final_answer_moderation` from that value and applies targeted decisions to the answer item. That rules out treating every moderation notification as disposable display metadata. The adapter accepts the pinned inline presentation hint and explicit no-action decisions for the final item. It rejects unknown, malformed, foreign, or actionable moderation. Streamed text stays in the host until the successful terminal result is validated and its answer committed. [Pinned Responses parser](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/codex-api/src/sse/responses.rs) · [Pinned Core application](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/core/src/session/turn.rs)
+
+DataForge now separates replies, notifications, and server requests before dispatch. It shares validated informational handling between request and turn paths, allows additive display fields without granting authority, and keeps unknown methods, internal raw-response events, unsolicited tools, and server requests fail-closed. The classifications match all 87 public notification methods and all 10 server-request methods in the installed schemas. The protocol inventory also identifies both internal raw-response methods. T3 Code similarly separates envelope dispatch and can opt out of unused notifications. Its more permissive handling of unsupported notifications suits its broader provider runtime. DataForge keeps its existing strict terminal, identity, and spending decisions. [T3 Code client](https://github.com/pingdotgg/t3code/blob/main/packages/effect-codex-app-server/src/client.ts) · [T3 Code provider notes](https://github.com/pingdotgg/t3code/blob/main/docs/internals/providers.md)
+
+The offline fixtures replay the reconstructed read-state sequence and the confirmed moderation method using the pinned inline payload. The original first wire method and the second live metadata payload were never retained. Both original DataForge fixtures were checked read-only and still show `outcome_unknown`, no assistant publication, and a non-reusable binding.
+
+`cargo test --locked --offline --manifest-path apps/desktop/src-tauri/Cargo.toml --lib conversation -- --test-threads=1` passed 22 focused regressions with both installed-provider tests skipped. `cargo check --locked --offline --manifest-path apps/desktop/src-tauri/Cargo.toml --lib` passed with the existing unused-function warning for `run_notebook_sql_inner`. The moderation replay failed against the earlier adapter and passed after the policy change. Regressions cover unknown and internal notifications, server requests, authorized-scope display additions, tool activity, blocked or replaced answers, and invalid terminal completion.
+
+**Verdict: no-go for production Chat sends.** No live inference, retry, or Turn 2 ran. Production still requires a fresh, separately authorized compatibility proof.
+
+## Corrected adapter two-turn retest
+
+The prior synthetic fixture was reopened read-only and still has one `outcome_unknown` turn, no assistant publication, and a non-reusable provider binding. The retest uses a separate fixture. Each live turn requires its own authorization and fresh subscription admission. All 19 focused offline regressions passed, including the read-state replay and the production release gate.
+
+The user confirmed automatic credit reload was disabled and authorized one live request for the new Turn 1. Fresh admission passed for the native ChatGPT subscription before dispatch. The thread-scoped MCP runtime listed two entries, both disabled. Neither the observed stream nor the synthetic rollout showed tool invocation.
+
+The first answer delta arrived in 1,721 ms. The first rejected notification was `turn/moderationMetadata`, classified as security-sensitive. The diagnostic printed the method and category without its payload. The turn RPC returned an unverified outcome in 1,805 ms, and the dispatch path took 44,255 ms end to end. The synthetic Codex rollout contained the expected answer `18` and an abort, without a verified terminal completion. A read-only check confirmed that DataForge saved the user message, kept the fresh turn `outcome_unknown`, published no assistant message, and marked the binding non-reusable. The previous fixture retained the same state.
+
+Five-hour account usage moved from 76% to 77%. Weekly usage stayed at 12%. Neither the adapter nor the retained rollout provided numeric per-turn token counts.
+
+**Verdict: no-go for production Chat sends.** The answer and streaming were observed, but terminal completion and durable assistant-message publication failed verification. Exactly one live request was sent. No retry or Turn 2 was attempted.
+
+## App Server notification replay and filtering
+
+The installed Codex 0.172.0 reproduced a missing notification handler without inference. An isolated App Server pointed at a loopback responder emitted `thread/readState/changed` between the completed assistant item and `turn/completed`. The original adapter streamed the answer but rejected the reconstructed sequence at that read-state notification. The original synthetic turn's rollout retained the answer and an abort, and the provider's unread receipt and last published position both matched that turn. The original wire method was redacted by the old diagnostic. Codex can write the same receipt after an abort, so those retained records corroborate the reproduction without independently identifying the original wire frame. [Pinned read-state publisher](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/app-server/src/request_processors/thread_read_state.rs)
+
+Compared the diagnostic inventory with all 87 methods in the installed `ServerNotification.json` union. Informational notices cover presentation, counters, and advisories. Read-state, name, and section updates are accepted only for the attached thread and with valid fields. Lifecycle notices remain subject to the request and turn state machine. Security-sensitive notices include tools, approvals, permissions and settings changes, routing or account changes, and external integrations. They remain fail-closed except for the existing narrowly validated startup conditions. The two separately generated internal raw-response payloads are also classified as security-sensitive and rejected. Failure diagnostics log the stage and a fixed schema method label, or a bounded fingerprint for unknown methods. They omit payloads and actual request IDs. [Pinned protocol notification definitions](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/app-server-protocol/src/protocol/common.rs)
+
+The original DataForge attempt remains `outcome_unknown` with the saved question and no published assistant answer. Production Chat sends remain disabled. No live request, retry, or Turn 2 was made during this investigation.
+
+The new replay test reproduced the rejection before the fix. Afterward, `cargo test --locked --offline --manifest-path apps/desktop/src-tauri/Cargo.toml --lib conversation -- --test-threads=1` passed 19 tests, with both installed-provider tests skipped. The regression fixtures also reject foreign or malformed read-state notices, invalid terminal identity, tools, and approval requests.
+
+## Synthetic two-turn Chat compatibility
+
+The opt-in Windows fixture uses the guarded Chat adapter, the documented synthetic messages, and a temporary project with no datasets. It records allowance snapshots, turn timing, token metadata, and rejected provider events. Each attempt requires its own authorization and reload confirmation. The fixture checks thread-scoped MCP status before dispatch, preserves the first turn in the local project for a fresh process, and refuses a second attempt for the same fixture turn.
+
+`cargo test --locked --offline --manifest-path apps/desktop/src-tauri/Cargo.toml --lib conversation -- --test-threads=1` passed all 16 offline regressions, including the production release gate. Both installed-provider tests were skipped in that run. `cargo check --locked --offline --manifest-path apps/desktop/src-tauri/Cargo.toml --lib` passed with the existing unused-function warning for `run_notebook_sql_inner`. No model turns were sent.
+
+The user confirmed automatic credit reload was disabled and authorized one live Turn 1 request. The installed adapter passed native ChatGPT route, account identity, model, and allowance checks before dispatch. The thread-scoped MCP catalog showed two configured entries, both disabled, and no active server. The observed turn events and the synthetic provider rollout contained no tool invocation.
+
+Turn 1 delivered its first answer delta in 3,177 ms. The adapter rejected an unrecognized notification before it could verify terminal completion. The turn RPC returned an unverified outcome in 3,311 ms, and the end-to-end dispatch path took 45,402 ms. The synthetic Codex rollout contained the correct assistant item, `18`, and a `turn_aborted` event. A read-only reopen of the DataForge database confirmed the question persisted, the turn was recorded as `outcome_unknown`, no assistant answer was published, and the provider binding was marked non-reusable.
+
+Five-hour allowance usage moved from 59% before dispatch to 60% afterward. Weekly usage stayed at 9%. These are account-level snapshots. The adapter captured no per-turn token counts, and the synthetic rollout provided no numeric token breakdown.
+
+**Verdict: no-go for production Chat sends.** Answer accuracy and streaming were observed, but terminal compatibility and completed transcript persistence did not pass. One live request was sent. No retry or Turn 2 was attempted.
+
 ## DataForge-specific Codex MCP configuration (2026-12-06)
 
 Chat uses the installed Codex CLI 0.172.0 and its existing credentials. A scratch App Server process reads configuration without opening a thread. The guarded process uses `--config mcp_servers.<name>.enabled=false` for each discovered entry and disables remote control alongside the existing integration restrictions. Admission checks the resulting effective values and layer provenance. Managed or system MCP definitions still block admission. The scoped flags leave global Codex settings and the Analytical Audit launcher untouched. [Pinned CLI override parser](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/utils/cli/src/config_override.rs) · [Pinned MCP runtime](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/codex-mcp/src/mcp/mod.rs)

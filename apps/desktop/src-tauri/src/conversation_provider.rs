@@ -207,6 +207,13 @@ pub(crate) fn prepare(
     text: String, model: String, replace: bool,
 ) -> Result<Preview> {
     production_gate()?;
+    prepare_guarded(active_project, project_id, id, text, model, replace)
+}
+
+fn prepare_guarded(
+    active_project: impl FnOnce() -> Result<PathBuf>, project_id: &str, id: &str,
+    text: String, model: String, replace: bool,
+) -> Result<Preview> {
     let _slot = advisory::acquire_provider()?;
     let project = active_project()?;
     validate_message(&text)?;
@@ -331,9 +338,17 @@ fn finish(grant: &Grant, thread: &str, outcome: std::result::Result<TurnOutcome,
 
 pub(crate) fn start(
     active_project: impl FnOnce() -> Result<PathBuf>, project_id: &str, id: &str, token: &str,
-    consent: bool, reload_disabled: bool, mut emit: impl FnMut(Progress),
+    consent: bool, reload_disabled: bool, emit: impl FnMut(Progress),
 ) -> Result<ConversationDetail> {
     production_gate()?;
+    start_guarded(active_project, project_id, id, token, consent, reload_disabled, emit, #[cfg(test)] false)
+}
+
+fn start_guarded(
+    active_project: impl FnOnce() -> Result<PathBuf>, project_id: &str, id: &str, token: &str,
+    consent: bool, reload_disabled: bool, mut emit: impl FnMut(Progress),
+    #[cfg(test)] live_diagnostics: bool,
+) -> Result<ConversationDetail> {
     let _slot = advisory::acquire_provider()?;
     let project = active_project()?;
     let (grant, cancel, _active) = consume(&CONTROL, &project, project_id, id, token, consent, reload_disabled)?;
@@ -351,6 +366,11 @@ pub(crate) fn start(
         if resume.is_some_and(|value| value.thread != thread.id || value.digest != thread.history_digest) {
             return Err(thread_changed());
         }
+        #[cfg(test)]
+        if live_diagnostics {
+            session.server.disabled_mcp_runtime(&thread.id).map_err(|_| provider_error())?;
+            println!("provider thread and history verified (resumed={})", resume.is_some());
+        }
         if session.admit(&grant.model, cancelled)? != grant.identity { return Err(consent_required()); }
         Ok((session, thread))
     })();
@@ -365,20 +385,41 @@ pub(crate) fn start(
         }
         claim(&grant, &thread.id, thread.history_digest)?;
     }
-    let mut provisional = String::new();
-    let mut last_update = None;
-    let outcome = session.server.turn(&thread.id, &grant.text, &cancel, |delta| {
-        if cancel.load(Ordering::Acquire) || provisional.len() + delta.len() > MAX_ANSWER_BYTES { return; }
-        provisional.push_str(delta);
-        if last_update.is_none_or(|at: Instant| at.elapsed() >= Duration::from_millis(40)) {
-            emit(Progress::Progress { text: provisional.clone() });
-            last_update = Some(Instant::now());
+    let mut streamed = false;
+    #[cfg(test)]
+    let turn_started = Instant::now();
+    let outcome = session.server.turn(&thread.id, &grant.text, &cancel, || {
+        #[cfg(test)]
+        if live_diagnostics && !streamed {
+            println!("first answer delta: {} ms", turn_started.elapsed().as_millis());
         }
+        streamed = true;
     });
+    #[cfg(test)]
+    if live_diagnostics {
+        println!("turn RPC duration: {} ms; outcome: {}", turn_started.elapsed().as_millis(), match &outcome {
+            Ok(TurnOutcome::Completed { .. }) => "completed",
+            Ok(TurnOutcome::Cancelled) => "cancelled",
+            Ok(TurnOutcome::Failed) => "failed",
+            Err(RpcError::Rejected) => "rejected",
+            Err(_) => "unverified",
+        });
+    }
     session.server.shutdown();
     let state = CONTROL.lock().map_err(|_| storage_error())?;
     if state.closing { mark_stop(&project, project_id, id, token)?; }
-    finish(&grant, &thread.id, outcome)
+    let detail = finish(&grant, &thread.id, outcome)?;
+    drop(state);
+    // The display channel must never carry an answer that can still be moderated.
+    if streamed {
+        let turn = grant.token.to_string();
+        if let Some(message) = detail.messages.last().filter(|message| {
+            message.turn_id == turn && matches!(message.role, MessageRole::Assistant)
+        }) {
+            emit(Progress::Progress { text: message.text.clone() });
+        }
+    }
+    Ok(detail)
 }
 
 fn mark_stop(project: &Path, project_id: &str, id: &str, token: &str) -> Result<()> {
@@ -421,6 +462,73 @@ pub(crate) fn is_running() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires explicit authorization for each synthetic live Chat turn"]
+    fn installed_app_server_synthetic_turn() {
+        let Ok(number) = std::env::var("DATAFORGE_CHAT_LIVE_TURN") else { return };
+        assert_eq!(std::env::var("DATAFORGE_CHAT_RELOAD_DISABLED").as_deref(), Ok("confirmed"));
+        let run = Uuid::parse_str(&std::env::var("DATAFORGE_CHAT_FIXTURE").unwrap()).unwrap();
+        let root = std::env::temp_dir().join(format!("dataforge-chat-live-{run}"));
+        let project = root.join("Chat protocol");
+        let model = "gpt-6.2-sol";
+        let (project_id, id, text, expected, index) = match number.as_str() {
+            "1" => {
+                fs::create_dir(&root).unwrap();
+                let state = crate::create_project_inner("Chat protocol", root.to_str().unwrap()).unwrap();
+                let chat = create(&project, &state.project.id).unwrap();
+                (state.project.id, chat.summary.id,
+                    "In this synthetic test, the label is QUILL-17 and the values are 7 and 11. Reply with only their sum.",
+                    "18", 0)
+            }
+            "2" => {
+                let state = crate::open_project_inner(project.to_str().unwrap()).unwrap();
+                assert!(state.datasets.is_empty());
+                let mut chats = list(&project, &state.project.id).unwrap();
+                assert_eq!(chats.len(), 1);
+                let id = chats.pop().unwrap().id;
+                let chat = open(&project, &state.project.id, &id).unwrap();
+                assert_eq!(chat.turns.len(), 1);
+                assert!(matches!(chat.turns[0].status, TurnStatus::Completed));
+                assert_eq!(chat.messages.len(), 2);
+                assert_eq!(chat.messages[1].text.trim(), "18");
+                (state.project.id, id,
+                    "Using the label and sum from my previous message, reply with the label, a colon, and twice the sum.",
+                    "QUILL-17:36", 1)
+            }
+            _ => panic!("select one authorized fixture turn"),
+        };
+        fs::OpenOptions::new().write(true).create_new(true)
+            .open(root.join(format!("turn-{number}-attempted"))).unwrap();
+        let started = Instant::now();
+        let preview = prepare_guarded(|| Ok(project.clone()), &project_id, &id, text.into(), model.into(), false)
+            .unwrap_or_else(|cause| panic!("disclosure preflight blocked: {}", cause.code));
+        assert_eq!(preview.text, text);
+        assert_eq!(preview.model, model);
+        assert_eq!(preview.recipient, RECIPIENT);
+        assert_eq!(preview.resumes_thread, index == 1);
+        let mut streamed = false;
+        let result = start_guarded(|| Ok(project.clone()), &project_id, &id, &preview.token.to_string(),
+            true, true, |event| {
+                if matches!(event, Progress::Progress { .. }) { streamed = true; }
+            }, true);
+        println!("end-to-end elapsed: {} ms", started.elapsed().as_millis());
+        match advisory::probe().and_then(|diagnostic| serde_json::to_value(diagnostic).map_err(|_| provider_error())) {
+            Ok(diagnostic) => println!("post-turn allowance: {}", diagnostic["usage_windows"]),
+            Err(_) => println!("post-turn allowance unavailable"),
+        }
+        let result = result.unwrap_or_else(|cause| panic!("send preflight blocked: {}", cause.code));
+        assert!(matches!(result.turns[index].status, TurnStatus::Completed), "{:?}", result.turns[index].status);
+        assert!(streamed);
+        crate::open_project_inner(project.to_str().unwrap()).unwrap();
+        let reopened = open(&project, &project_id, &id).unwrap();
+        assert_eq!(reopened.messages.len(), (index + 1) * 2);
+        assert_eq!(reopened.messages[index * 2].text, text);
+        assert_eq!(reopened.messages[index * 2 + 1].text.trim(), expected);
+        assert!(matches!(reopened.turns[index].status, TurnStatus::Completed));
+        println!("streamed, completed, and persisted expected synthetic answer: {expected}");
+    }
 
     #[test]
     #[ignore = "read-only installed Codex compatibility check; never starts a turn"]
@@ -561,6 +669,31 @@ mod tests {
         grant.previous = None;
         assert!(claim(&grant, "thread-1", [2; 32]).is_err());
         assert!(open(&grant.project, &grant.project_id, &other).unwrap().messages.is_empty());
+    }
+
+    #[test]
+    fn assistant_insert_failure_rolls_back_binding_and_completion() {
+        let (_root, grant) = setup();
+        claim(&grant, "thread-1", [0; 32]).unwrap();
+        let conn = connected(&grant.project, &grant.project_id).unwrap();
+        conn.execute_batch(
+            "CREATE TRIGGER fixture_reject_assistant BEFORE INSERT ON conversation_messages
+             WHEN NEW.role='assistant' BEGIN SELECT RAISE(ABORT, 'fixture write failure'); END;"
+        ).unwrap();
+        assert!(finish(&grant, "thread-1", Ok(TurnOutcome::Completed {
+            turn_id: "provider-turn".into(), text: "The final answer.".into(), history_digest: [2; 32],
+        })).is_err());
+        let stored = open(&grant.project, &grant.project_id, &grant.conversation_id).unwrap();
+        assert_eq!(stored.messages.len(), 1);
+        assert!(matches!(stored.turns[0].status, TurnStatus::Running));
+        let stored_binding = binding(&conn, &grant.conversation_id).unwrap().unwrap();
+        assert!(!stored_binding.reusable);
+        assert_eq!(stored_binding.digest, [0; 32]);
+        drop(conn);
+        crate::open_project_inner(grant.project.to_str().unwrap()).unwrap();
+        let recovered = open(&grant.project, &grant.project_id, &grant.conversation_id).unwrap();
+        assert_eq!(recovered.messages.len(), 1);
+        assert!(matches!(recovered.turns[0].status, TurnStatus::OutcomeUnknown));
     }
 
     #[test]

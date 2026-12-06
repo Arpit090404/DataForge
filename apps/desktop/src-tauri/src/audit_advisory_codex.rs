@@ -665,6 +665,10 @@ pub(crate) fn admit_conversation(
         return Err(error("conversation_provider_subscription_route", "Chat requires the native ChatGPT subscription route."));
     }
     let usage = request("account/rateLimits/read", json!({}))?;
+    #[cfg(test)]
+    if std::env::var_os("DATAFORGE_CHAT_LIVE_TURN").is_some() {
+        println!("admission allowance: {}", serde_json::to_value(usage_windows(&usage)).unwrap());
+    }
     let now = SystemTime::now().duration_since(UNIX_EPOCH)
         .map_err(|_| error("conversation_provider_clock", "System clock is unavailable."))?.as_secs() as i64;
     if let Some(reason) = usage_block(&usage, &account, now) {
