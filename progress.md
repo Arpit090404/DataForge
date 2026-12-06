@@ -1,5 +1,49 @@
 # DataForge progress
 
+## Guarded Codex exec Chat
+
+Chat now uses the guarded exec launch and bounded JSONL subprocess reader already used by Analytical Audit. The Audit schema and evidence validation remain in its review path. Chat receives ordinary assistant text after a successful terminal event and exit. The host verifies fresh native ChatGPT subscription admission and provider identity, claims the exact disclosure in SQLite, and saves the assistant answer atomically. Stop terminates the managed process tree. App Server conversation compatibility work is paused, with legacy binding records left in place. The shared provider probe still uses metadata-only App Server requests for subscription and configuration checks.
+
+Each Chat request contains the new question and a recent suffix of saved messages within 48 KiB of Markdown. The disclosure shows the exact outbound payload, and the analyst can omit history. The offline two-turn fixture checked that the second subprocess received the preserved first exchange and that each assistant reply was durable before being delivered to the UI. Additional checks covered context bounds, changed-disclosure rejection and tool notifications. Codex exec projects an assistant item to text, so the client does not receive the App Server moderation notification.
+
+The full Rust suite passed 128 tests with two opt-in checks skipped. The frontend build passed TypeScript and its regressions. All six rendered Chat fixture cases passed in headless Chrome, including the omit-history choice. Installed Codex exec returned plain assistant text and a usage-bearing terminal against one isolated canned loopback response. No live inference ran.
+
+**Verdict: live synthetic Turn 1 passed.** The single authorized Codex exec request used `gpt-6.2-sol` after fresh subscription, routing, account identity, model, allowance, and configuration checks. The user confirmed automatic credit reload was disabled. The test observed progress and successful terminal completion, then reopened the synthetic project and verified the completed turn and saved assistant answer of `18`. Only synthetic fixture content was disclosed.
+
+Codex exec took 3,926 ms. The fixture took 21,657 ms from disclosure preparation through the saved result, before the post-turn allowance check. Codex reported 11,955 input tokens (9,088 cached), 5 output tokens, and 0 reasoning output tokens. The reported five-hour allowance used moved from 75% to 76%. The weekly allowance used stayed at 26%.
+
+**Live synthetic Turn 2 passed semantic acceptance.** Fresh subscription safeguards cleared for the single separately authorized request. A new Codex exec subprocess received the saved first exchange and returned `QUILL-17: 36`, confirming the label and doubled sum. Progress and terminal completion succeeded. Reopening the project and a read-only SQLite check confirmed both completed turns and all four messages, including the verbatim reply. The original fixture flagged the space after the colon. The revised criterion checks the requested label and numeric result. No retry ran.
+
+Turn 2 took 4,991 ms in Codex exec and 23,222 ms from disclosure preparation through the saved result. Codex reported 11,999 input tokens (9,088 cached), 11 output tokens, and 0 reasoning output tokens. Reported five-hour allowance used moved from 76% to 77%, and weekly allowance used stayed at 26%.
+
+**Release verdict: PASS.** Production Chat sends are enabled on Windows through the existing per-turn disclosure consent and subscription safeguards. Analytical operations and audit replies retain strict structured-output validation. App Server conversation work remains paused. No additional inference ran for the acceptance revision.
+
+The offline Rust suite passed 129 tests with 2 opt-in tests skipped. It verified that the Windows production send path rejects missing or forged consent before provider preflight, and that the synthetic criterion accepts either colon spacing while rejecting an incorrect label or value.
+
+The local Windows release executable was rebuilt on 2026-12-06. `npm.cmd run tauri:build -- --config <temporary override>` passed the frontend checks, TypeScript, Vite, and optimized Rust build. The override selected Vite's runner config loader after the default loader hit a filesystem permission error. The executable is `apps/desktop/src-tauri/target/release/dataforge.exe` (43,127,296 bytes, SHA-256 `561DA571C09C44A4FBAE3E52DDF985E0BBC6D5CDBCDA6438D21D789A7658368B`).
+
+**Future latency optimization:** Profile preparation and admission. The two turns took 21.66 s and 23.22 s through persistence, with 3.93 s and 4.99 s in Codex exec. Keep the fresh subscription checks and consent binding when optimizing.
+
+## Simplified adapter two-turn compatibility retest
+
+Reserved a fresh synthetic fixture and verified all three previous attempts read-only. Each remains `outcome_unknown` with no published assistant answer or reusable provider binding. Moderation rejections now report the failed condition, known field types, and counts of extra fields. Provider values, IDs, and unknown field names stay out of the diagnostic. The acceptance rules are identical.
+
+`cargo test --locked --offline --manifest-path apps/desktop/src-tauri/Cargo.toml --lib conversation -- --test-threads=1` passed 25 tests, including the diagnostic redaction regression. Both installed-provider checks were skipped.
+
+The user confirmed automatic credit reload was disabled and authorized one live Turn 1. Fresh native ChatGPT subscription admission passed before dispatch. Both configured MCP entries were disabled. The first assistant delta arrived at 2,139 ms. At 2,240 ms the adapter returned an unverified outcome after rejecting `turn/moderationMetadata` with `UnknownMetadataField`. Both scope IDs passed validation. The metadata object had four unrecognized fields and omitted both `presentation` and `final_answer_moderation`. The diagnostic retained neither field names outside the contract nor their values. The dispatch path took 21,100 ms end to end.
+
+Codex's local rollout contained `18` and an abort, with no completed terminal record or numeric token breakdown. Reopening the DataForge transcript found the saved question, `outcome_unknown`, no assistant message, and a non-reusable binding. Account snapshots remained at 45% usage for five hours and 21% for the week.
+
+**Verdict: no-go for production Chat sends.** Live terminal completion and atomic assistant publication did not pass. Exactly one live request was sent. No retry or Turn 2 was attempted.
+
+## Selective App Server dispatch
+
+Chat opts out of read-state, name, and section notifications and tolerates them for the attached thread if delivered. The adapter consumes scoped progress and usage, validates moderation and tool boundaries, and uses the correlated terminal result for completion. It no longer reconstructs assistant text from deltas or requires internal item-start ordering. The final assistant item comes from the terminal result, or from one bounded `thread/turns/list` read of the exact completed turn when items are unloaded. The existing resume digest, subscription checks, release gate, and atomic publication stay in place.
+
+An isolated installed Codex 0.172.0 session with a canned loopback response honored the opt-out, streamed a delta, emitted the documented inline moderation notice, and returned matching assistant items through the terminal summary and the bounded full-turn read. No live inference ran. This does not identify the payload from the earlier live moderation rejection. The production verdict remains no-go pending a separate live compatibility proof.
+
+`cargo test --locked --offline --manifest-path apps/desktop/src-tauri/Cargo.toml -- --test-threads=1` passed 124 tests with three opt-in checks skipped. The transport fixtures cover completed summaries without internal start notifications, authoritative answers that differ from provisional output, bounded retrieval, and rejection of foreign turns, restricted moderation, and unauthorized tools.
+
 ## Live Turn 1 after final offline acceptance
 
 The user confirmed automatic credit reload was disabled and authorized exactly one live Turn 1 in a fresh fixture. The adapter passed the native ChatGPT route, account, model, spending, and effective configuration checks immediately before dispatch. The attached thread reported two disabled MCP entries. The observed stream and retained synthetic rollout showed no tool calls.

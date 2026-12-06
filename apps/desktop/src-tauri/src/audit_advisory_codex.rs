@@ -15,6 +15,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use super::process::Process;
+#[cfg(test)]
 use crate::conversation_rpc::AppServer;
 use crate::{error, Result};
 
@@ -46,7 +47,9 @@ const BASE_CONFIG: &[&str] = &[
     r#"otel.metrics_exporter="none""#,
     "notify=[]",
 ];
+#[cfg(test)]
 const CHAT_DISABLED_FEATURES: &[&str] = &["remote_control"];
+#[cfg(test)]
 const CHAT_INSTRUCTION_KEYS: &[&str] = &[
     "model_instructions_file", "developer_instructions", "experimental_instructions_file",
 ];
@@ -555,15 +558,18 @@ pub(crate) struct ConversationIdentity {
     pub(crate) account: [u8; 32],
 }
 
+#[cfg(test)]
 fn conversation_configuration_error() -> crate::AppError {
     error("conversation_provider_configuration", "The effective Codex configuration does not meet Chat's launch requirements.")
 }
 
+#[cfg(test)]
 fn mcp_table(value: &Value) -> Option<Option<&serde_json::Map<String, Value>>> {
     if value.is_null() { Some(None) } else { value.as_object().map(Some) }
 }
 
 // The CLI interprets a dotted key path. Only allow a single bare server-name segment.
+#[cfg(test)]
 fn conversation_mcp_overrides(config: &Value) -> Result<Vec<String>> {
     if !config["config"].is_object() { return Err(conversation_configuration_error()); }
     let table = mcp_table(&config["config"]["mcp_servers"]).ok_or_else(conversation_configuration_error)?;
@@ -575,6 +581,7 @@ fn conversation_mcp_overrides(config: &Value) -> Result<Vec<String>> {
     }).collect()
 }
 
+#[cfg(test)]
 fn conversation_configuration_verified(status: &Value, requirements: &Value) -> bool {
     let effective = &status["config"];
     let Some(effective_mcp) = mcp_table(&effective["mcp_servers"]) else { return false };
@@ -605,6 +612,7 @@ fn conversation_configuration_verified(status: &Value, requirements: &Value) -> 
 
 // The first process only reads configuration. Only the second may open a thread,
 // after admission confirms the launch overrides took effect.
+#[cfg(test)]
 fn chat_app_server_command(mut command: Command) -> Command {
     command.args(["app-server", "--stdio"]);
     restrictive_config(&mut command);
@@ -614,6 +622,7 @@ fn chat_app_server_command(mut command: Command) -> Command {
     command
 }
 
+#[cfg(test)]
 fn disable_inherited_mcp(launch: impl Fn() -> Command) -> Result<Command> {
     let mut probe = AppServer::launch(launch()).map_err(|_| conversation_configuration_error())?;
     let config = probe.request("config/read", json!({"includeLayers":false}))
@@ -626,25 +635,11 @@ fn disable_inherited_mcp(launch: impl Fn() -> Command) -> Result<Command> {
     Ok(command)
 }
 
-pub(crate) fn conversation_command(scratch: &Path) -> Result<(Command, String)> {
-    let path = trusted_path();
-    let environment = environment(&path);
-    let binary = locate(&path).ok_or_else(|| error("conversation_provider_missing", "Install Codex and sign in with ChatGPT."))?;
-    if may_load_global_instructions(&environment) {
-        return Err(error("conversation_provider_configuration", "Codex can load global instructions outside this disclosure."));
-    }
-    let version = cli_version(command(&binary, &environment, scratch))
-        .filter(|value| value == "0.172.0")
-        .ok_or_else(|| error("conversation_provider_version", "Conversation requires Codex CLI 0.172.0."))?;
-    let harness = harness_id(&binary, &version, None).ok_or_else(storage_identity_error)?;
-    let command = disable_inherited_mcp(|| chat_app_server_command(command(&binary, &environment, scratch)))?;
-    Ok((command, harness))
-}
-
 fn storage_identity_error() -> crate::AppError {
     error("conversation_provider_identity", "DataForge could not verify the installed Codex binary or ChatGPT account.")
 }
 
+#[cfg(test)]
 pub(crate) fn admit_conversation(
     harness: &str, selected_model: &str, mut request: impl FnMut(&str, Value) -> Result<Value>,
 ) -> Result<ConversationIdentity> {
@@ -780,6 +775,31 @@ pub(super) fn probe() -> Result<Diagnostic> {
 }
 
 pub(super) fn review_command(diagnostic: &Diagnostic, selected_model: &str, scratch: &Path, schema: &Path) -> Result<Command> {
+    let mut command = guarded_exec_command(diagnostic, selected_model, scratch)?;
+    command.arg("--output-schema").arg(schema).arg("-");
+    Ok(command)
+}
+
+pub(crate) fn chat_admission(diagnostic: &Diagnostic, model: &str) -> Result<ConversationIdentity> {
+    if let Some(reason) = diagnostic.admission_block() {
+        return Err(error(reason.code(), "Codex subscription or configuration checks blocked this turn."));
+    }
+    if !diagnostic.supports_model(model) {
+        return Err(error("conversation_provider_model", "Select an available Codex model."));
+    }
+    Ok(ConversationIdentity {
+        harness: diagnostic.harness_id().ok_or_else(storage_identity_error)?.into(),
+        account: diagnostic.account_identity().ok_or_else(storage_identity_error)?,
+    })
+}
+
+pub(crate) fn chat_command(diagnostic: &Diagnostic, selected_model: &str, scratch: &Path) -> Result<Command> {
+    let mut command = guarded_exec_command(diagnostic, selected_model, scratch)?;
+    command.arg("-");
+    Ok(command)
+}
+
+fn guarded_exec_command(diagnostic: &Diagnostic, selected_model: &str, scratch: &Path) -> Result<Command> {
     if may_load_global_instructions(&diagnostic.environment) {
         return Err(error("audit_provider_configuration", "Codex can load global instructions outside the approved audit package."));
     }
@@ -798,7 +818,7 @@ pub(super) fn review_command(diagnostic: &Diagnostic, selected_model: &str, scra
     if let Some(store) = diagnostic.auth_store {
         command.args(["--config", &format!("cli_auth_credentials_store=\"{store}\"")]);
     }
-    command.arg("--model").arg(selected_model).arg("-C").arg(scratch).arg("--output-schema").arg(schema).arg("-");
+    command.arg("--model").arg(selected_model).arg("-C").arg(scratch);
     Ok(command)
 }
 

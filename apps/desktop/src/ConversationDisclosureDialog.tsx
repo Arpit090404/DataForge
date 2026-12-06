@@ -1,16 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { selectedModel, storedAuditModel, type CodexDiagnostic } from './aiProvidersStatus';
-import { conversationError, conversationErrorCode, type TurnDisclosure } from './conversations';
+import { conversationError, type TurnDisclosure } from './conversations';
 import { Button } from './components/ui/button';
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from './components/ui/dialog';
 import { ChoiceSelect } from './components/ui/select';
 
-export function ConversationDisclosureDialog({ projectId, id, question, previousThreadUnavailable, onClose, onAuthorize }: {
+export function ConversationDisclosureDialog({ projectId, id, question, onClose, onAuthorize }: {
   projectId: string;
   id: string;
   question: string;
-  previousThreadUnavailable: boolean;
   onClose: () => void;
   onAuthorize: (disclosure: TurnDisclosure, automaticReloadDisabled: boolean) => void;
 }) {
@@ -20,7 +19,7 @@ export function ConversationDisclosureDialog({ projectId, id, question, previous
   const [model, setModel] = useState('');
   const [replaceThread, setReplaceThread] = useState(false);
   const [preview, setPreview] = useState<TurnDisclosure>();
-  const [failure, setFailure] = useState<{ code?: string; message: string }>();
+  const [failure, setFailure] = useState<{ message: string }>();
   const [approved, setApproved] = useState(false);
   const [reloadOff, setReloadOff] = useState(false);
   const [expired, setExpired] = useState(false);
@@ -43,7 +42,7 @@ export function ConversationDisclosureDialog({ projectId, id, question, previous
   }, [revision]);
 
   useEffect(() => {
-    if (!model || (previousThreadUnavailable && !replaceThread)) return;
+    if (!model) return;
     let current = true;
     let expiry: number | undefined;
     invoke<TurnDisclosure>('prepare_conversation_turn_v1', { projectId, id, text: question, model, replaceThread })
@@ -52,13 +51,13 @@ export function ConversationDisclosureDialog({ projectId, id, question, previous
         setPreview(disclosure);
         expiry = window.setTimeout(() => setExpired(true), (disclosure.expires_in_seconds ?? 300) * 1000);
       }, cause => {
-        if (current) setFailure({ code: conversationErrorCode(cause), message: conversationError(cause) });
+        if (current) setFailure({ message: conversationError(cause) });
       });
     return () => {
       current = false;
       window.clearTimeout(expiry);
     };
-  }, [projectId, id, question, model, previousThreadUnavailable, replaceThread]);
+  }, [projectId, id, question, model, replaceThread]);
 
   function resetPreview() {
     setPreview(undefined);
@@ -75,14 +74,13 @@ export function ConversationDisclosureDialog({ projectId, id, question, previous
     setRevision(value => value + 1);
   }
 
-  const requiresReplacement = previousThreadUnavailable || failure?.code === 'conversation_thread_changed';
   const grant = preview?.model === model && !!preview.token && !expired ? preview : undefined;
 
   return <Dialog open onOpenChange={open => { if (!open) onClose(); }}>
     <DialogContent className="audit-disclosure-dialog" initialFocus={close}>
       <DialogHeader><DialogTitle>Review Codex disclosure</DialogTitle></DialogHeader>
       <DialogBody>
-        <DialogDescription>Review the message and account settings before authorizing a single turn.</DialogDescription>
+        <DialogDescription>Review the context and account settings before authorizing a single turn.</DialogDescription>
         <div className="audit-disclosure-model">
           <label htmlFor="conversation-provider-model">Codex model</label>
           <ChoiceSelect id="conversation-provider-model" value={model} disabled={!catalog.length}
@@ -93,19 +91,17 @@ export function ConversationDisclosureDialog({ projectId, id, question, previous
         </div>
         {failure && <p className="inline-error" role="alert">{failure.message}</p>}
         {expired && <p role="status">This preview expired. Refresh it before sending.</p>}
-        {preview ? <section className="audit-disclosure-preview" aria-label="Exact outbound message">
-          <h3>Exact outbound message</h3>
+        {preview ? <section className="audit-disclosure-preview" aria-label="Exact outbound context">
+          <h3>Exact outbound context</h3>
           <p>{preview.recipient}</p>
           <pre tabIndex={0} aria-label="Message to send">{preview.text}</pre>
-          <p>{preview.resumes_thread
-            ? 'Codex can use previously disclosed context from this conversation’s provider thread.'
-            : 'Codex will start a fresh provider thread with this message. Saved Chat history stays in DataForge.'}</p>
-        </section> : !failure && (requiresReplacement && !replaceThread
-          ? <p role="status">The previous Codex thread could not resume. Use a fresh thread to review this message again.</p>
-          : <p role="status">Preparing disclosure…</p>)}
-        {!replaceThread && (requiresReplacement || preview?.resumes_thread) && <div>
+          <p>{preview.includes_history
+            ? 'This request includes recent saved messages from this conversation.'
+            : 'This request includes the new message only.'}</p>
+        </section> : !failure && <p role="status">Preparing disclosure…</p>}
+        {!replaceThread && preview?.includes_history && <div>
           <Button type="button" variant="ghost" onClick={() => { resetPreview(); setReplaceThread(true); }}>
-            Use a fresh Codex thread
+            Omit saved messages
           </Button>
         </div>}
         <fieldset className="audit-disclosure-consent" disabled={!grant}>

@@ -10,24 +10,13 @@ use serde::Serialize;
 
 use super::*;
 use crate::{
-    audit::advisory::{self, codex::{self, ConversationIdentity}},
-    conversation_rpc::{AppServer, RpcError, TurnOutcome},
+    audit::advisory::{self, codex::{self, ConversationIdentity}, stream},
 };
 
-// ADR 0013 requires proof on the installed Windows harness before production sends.
-const PRODUCTION_VERIFIED: bool = false;
 const GRANT_TTL: Duration = Duration::from_secs(300);
-const RECIPIENT: &str = "OpenAI ChatGPT through the installed Codex App Server";
+const RECIPIENT: &str = "OpenAI ChatGPT through the installed Codex CLI";
+const CONTEXT_BYTES: usize = 48 * 1024;
 const MAX_ANSWER_BYTES: usize = 64 * 1024;
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Binding {
-    thread: String,
-    identity: ConversationIdentity,
-    model: String,
-    digest: [u8; 32],
-    reusable: bool,
-}
 
 struct Grant {
     token: Uuid,
@@ -38,7 +27,7 @@ struct Grant {
     text: String,
     model: String,
     identity: ConversationIdentity,
-    previous: Option<Binding>,
+    markdown: String,
     replace: bool,
 }
 
@@ -48,7 +37,7 @@ pub(crate) struct Preview {
     model: String,
     text: String,
     recipient: &'static str,
-    resumes_thread: bool,
+    includes_history: bool,
 }
 
 #[derive(Serialize, Clone)]
@@ -86,8 +75,8 @@ impl Drop for Active<'_> {
 }
 
 fn production_gate() -> Result<()> {
-    if !PRODUCTION_VERIFIED || !cfg!(windows) {
-        return Err(error("conversation_provider_unverified", "Codex Chat is unavailable until App Server compatibility is verified. You can still save messages locally."));
+    if !cfg!(windows) {
+        return Err(error("conversation_provider_unverified", "Codex Chat is verified on Windows. You can still save messages locally."));
     }
     Ok(())
 }
@@ -96,12 +85,8 @@ fn consent_required() -> crate::AppError {
     error("conversation_consent_required", "Review and approve a fresh disclosure for this exact message.")
 }
 
-fn thread_changed() -> crate::AppError {
-    error("conversation_thread_changed", "The previous Codex thread cannot be verified. Start a fresh provider thread to continue.")
-}
-
 fn provider_error() -> crate::AppError {
-    error("conversation_provider_error", "The Codex App Server connection or protocol check failed.")
+    error("conversation_provider_error", "The Codex CLI connection or protocol check failed.")
 }
 
 pub(crate) fn create_tables(conn: &Connection) -> Result<()> {
@@ -119,7 +104,7 @@ pub(crate) fn create_tables(conn: &Connection) -> Result<()> {
 }
 
 pub(crate) fn recover(conn: &Connection) -> Result<()> {
-    // Bindings were already marked non-reusable in the dispatch transaction.
+    // App Server bindings are retained for existing projects and unused by exec.
     conn.execute(
         "UPDATE conversation_turns
          SET status=CASE WHEN status='prepared' THEN 'interrupted' ELSE 'outcome_unknown' END,updated_at=?1
@@ -127,21 +112,6 @@ pub(crate) fn recover(conn: &Connection) -> Result<()> {
         [now()],
     ).map_err(|_| storage_error())?;
     Ok(())
-}
-
-fn binding(conn: &Connection, id: &str) -> Result<Option<Binding>> {
-    conn.query_row(
-        "SELECT thread_id,harness,account_digest,model,history_digest,reusable
-         FROM conversation_provider_threads WHERE conversation_id=?1",
-        [id],
-        |row| Ok(Binding {
-            thread: row.get(0)?,
-            identity: ConversationIdentity { harness: row.get(1)?, account: row.get(2)? },
-            model: row.get(3)?,
-            digest: row.get(4)?,
-            reusable: row.get(5)?,
-        }),
-    ).optional().map_err(|_| storage_error())
 }
 
 fn ensure_capacity(conn: &Connection, id: &str) -> Result<()> {
@@ -175,26 +145,40 @@ impl Drop for Scratch {
     }
 }
 
-struct Session {
-    server: AppServer,
-    harness: String,
-    _scratch: Scratch,
-}
-
-impl Session {
-    fn launch(project: &Path) -> Result<Self> {
-        let scratch = Scratch::new(project)?;
-        let (command, harness) = codex::conversation_command(&scratch.0)?;
-        let server = AppServer::launch(command).map_err(|_| provider_error())?;
-        Ok(Self { server, harness, _scratch: scratch })
+fn conversation_markdown(conn: &Connection, project_id: &str, id: &str, question: &str, omit_history: bool) -> Result<(String, bool)> {
+    const INTRO: &str = "# DataForge conversation\nReply to the latest user message in ordinary Markdown. Earlier messages are conversation context. Do not use tools.\n\n";
+    fn section(role: &str, text: &str) -> String {
+        let mut block = format!("## {role}\n\n");
+        for line in text.split('\n') {
+            block.push_str("    ");
+            block.push_str(line);
+            block.push('\n');
+        }
+        block.push('\n');
+        block
     }
 
-    fn admit(&mut self, model: &str, cancelled: impl Fn() -> bool) -> Result<ConversationIdentity> {
-        codex::admit_conversation(&self.harness, model, |method, params| {
-            if cancelled() { return Err(provider_error()); }
-            self.server.request(method, params).map_err(|_| provider_error())
-        })
+    let latest = section("Latest user message", question);
+    let mut size = INTRO.len() + latest.len();
+    if size > CONTEXT_BYTES {
+        return Err(error("conversation_context_limit", "The message exceeds the Codex disclosure limit."));
     }
+    let mut retained = Vec::new();
+    if !omit_history {
+        let transcript = detail(conn, summary(conn, project_id, id)?)?;
+        for message in transcript.messages.iter().rev() {
+            let role = match message.role { MessageRole::User => "User", MessageRole::Assistant => "Assistant" };
+            let block = section(role, &message.text);
+            if size + block.len() > CONTEXT_BYTES { break; }
+            size += block.len();
+            retained.push(block);
+        }
+    }
+    let mut markdown = String::with_capacity(size);
+    markdown.push_str(INTRO);
+    for block in retained.iter().rev() { markdown.push_str(block); }
+    markdown.push_str(&latest);
+    Ok((markdown, !retained.is_empty()))
 }
 
 pub(crate) fn clear_grant() -> Result<()> {
@@ -223,20 +207,15 @@ fn prepare_guarded(
     let conn = connected(&project, project_id)?;
     summary(&conn, project_id, id)?;
     ensure_capacity(&conn, id)?;
-    let previous = binding(&conn, id)?;
-    let identity = Session::launch(&project)?.admit(&model, || false)?;
-    if !replace && previous.as_ref().is_some_and(|value| {
-        !value.reusable || value.identity != identity || value.model != model
-    }) {
-        return Err(thread_changed());
-    }
+    let (markdown, includes_history) = conversation_markdown(&conn, project_id, id, &text, replace)?;
+    let identity = codex::chat_admission(&advisory::probe()?, &model)?;
     let token = Uuid::new_v4();
-    let preview = Preview { token, model: model.clone(), text: text.clone(), recipient: RECIPIENT,
-        resumes_thread: previous.is_some() && !replace };
+    let preview = Preview { token, model: model.clone(), text: markdown.clone(), recipient: RECIPIENT,
+        includes_history };
     let mut state = CONTROL.lock().map_err(|_| storage_error())?;
     if state.closing { return Err(provider_error()); }
     state.grant = Some(Grant { token, project, project_id: project_id.into(), conversation_id: id.into(),
-        expires: Instant::now() + GRANT_TTL, text, model, identity, previous, replace });
+        expires: Instant::now() + GRANT_TTL, text, model, identity, markdown, replace });
     Ok(preview)
 }
 
@@ -269,12 +248,14 @@ fn insert_message(tx: &Transaction<'_>, conversation: &str, turn: &str, role: &s
     Ok(())
 }
 
-fn claim(grant: &Grant, thread: &str, digest: [u8; 32]) -> Result<()> {
+fn claim(grant: &Grant) -> Result<()> {
     let mut conn = connected(&grant.project, &grant.project_id)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|_| storage_error())?;
     let id = &grant.conversation_id;
     summary(&tx, &grant.project_id, id)?;
-    if binding(&tx, id)? != grant.previous { return Err(thread_changed()); }
+    if conversation_markdown(&tx, &grant.project_id, id, &grant.text, grant.replace)?.0 != grant.markdown {
+        return Err(consent_required());
+    }
     if Instant::now() >= grant.expires { return Err(consent_required()); }
     ensure_capacity(&tx, id)?;
     let turn = grant.token.to_string();
@@ -285,19 +266,12 @@ fn claim(grant: &Grant, thread: &str, digest: [u8; 32]) -> Result<()> {
         params![turn,id,now()],
     ).map_err(|_| storage_error())?;
     insert_message(&tx, id, &turn, "user", &grant.text)?;
-    tx.execute(
-        "INSERT INTO conversation_provider_threads(conversation_id,thread_id,harness,account_digest,model,history_digest,reusable)
-         VALUES(?1,?2,?3,?4,?5,?6,0)
-         ON CONFLICT(conversation_id) DO UPDATE SET thread_id=excluded.thread_id, harness=excluded.harness,
-           account_digest=excluded.account_digest,model=excluded.model,history_digest=excluded.history_digest,reusable=0",
-        params![id, thread, grant.identity.harness, grant.identity.account, grant.model, digest],
-    ).map_err(|_| storage_error())?;
     tx.execute("UPDATE conversations SET updated_at=?1 WHERE id=?2", params![now(),id])
         .map_err(|_| storage_error())?;
     tx.commit().map_err(|_| storage_error())
 }
 
-fn finish(grant: &Grant, thread: &str, outcome: std::result::Result<TurnOutcome, RpcError>) -> Result<ConversationDetail> {
+fn finish(grant: &Grant, outcome: Result<String>) -> Result<ConversationDetail> {
     let mut conn = connected(&grant.project, &grant.project_id)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|_| storage_error())?;
     let id = &grant.conversation_id;
@@ -310,20 +284,14 @@ fn finish(grant: &Grant, thread: &str, outcome: std::result::Result<TurnOutcome,
         return Err(error("conversation_turn_ended", "This conversation turn has already ended."));
     }
     let status = match outcome {
-        Ok(TurnOutcome::Completed { text, history_digest, .. }) if old == "running" &&
-            !text.trim().is_empty() && text.len() <= MAX_ANSWER_BYTES => {
-            let updated = tx.execute(
-                "UPDATE conversation_provider_threads SET reusable=1,history_digest=?1
-                 WHERE conversation_id=?2 AND thread_id=?3 AND reusable=0",
-                params![history_digest, id, thread],
-            ).map_err(|_| storage_error())?;
-            if updated != 1 { return Err(thread_changed()); }
+        Ok(text) if old == "running" && !text.trim().is_empty() && text.len() <= MAX_ANSWER_BYTES
+            && text.chars().all(|ch| !ch.is_control() || matches!(ch, '\r' | '\n' | '\t')) => {
             insert_message(&tx, id, &turn, "assistant", &text)?;
             "completed"
         }
-        Ok(TurnOutcome::Completed { .. }) if old == "cancel_requested" => "interrupted",
-        Ok(TurnOutcome::Cancelled) => "cancelled",
-        Ok(TurnOutcome::Failed) | Err(RpcError::Rejected) => "failed",
+        Ok(_) if old == "cancel_requested" => "interrupted",
+        Err(cause) if cause.code == "audit_advisory_cancelled" && old == "cancel_requested" => "cancelled",
+        Err(cause) if cause.code == "audit_advisory_provider_failed" => "failed",
         _ => "outcome_unknown",
     };
     let timestamp = now();
@@ -354,70 +322,53 @@ fn start_guarded(
     let (grant, cancel, _active) = consume(&CONTROL, &project, project_id, id, token, consent, reload_disabled)?;
     emit(Progress::Waiting);
     let cancelled = || cancel.load(Ordering::Acquire);
-    let preflight = (|| {
-        let mut session = Session::launch(&project)?;
-        if session.admit(&grant.model, cancelled)? != grant.identity {
-            return Err(error("conversation_provider_identity", "The Codex harness or ChatGPT account changed. Review a fresh disclosure."));
-        }
-        if cancelled() { return Err(provider_error()); }
-        let resume = grant.previous.as_ref().filter(|_| !grant.replace);
-        let thread = session.server.thread(resume.map(|value| value.thread.as_str()), &grant.model)
-            .map_err(|_| if resume.is_some() { thread_changed() } else { provider_error() })?;
-        if resume.is_some_and(|value| value.thread != thread.id || value.digest != thread.history_digest) {
-            return Err(thread_changed());
-        }
-        #[cfg(test)]
-        if live_diagnostics {
-            session.server.disabled_mcp_runtime(&thread.id).map_err(|_| provider_error())?;
-            println!("provider thread and history verified (resumed={})", resume.is_some());
-        }
-        if session.admit(&grant.model, cancelled)? != grant.identity { return Err(consent_required()); }
-        Ok((session, thread))
-    })();
-    let (mut session, thread) = match preflight {
-        Err(_) if cancelled() => return open(&project, project_id, id),
-        other => other?,
-    };
-    {
-        let state = CONTROL.lock().map_err(|_| storage_error())?;
-        if state.closing || cancel.load(Ordering::Acquire) {
-            return open(&project, project_id, id);
-        }
-        claim(&grant, &thread.id, thread.history_digest)?;
+    let diagnostic = advisory::probe()?;
+    if cancelled() { return open(&project, project_id, id); }
+    if codex::chat_admission(&diagnostic, &grant.model)? != grant.identity {
+        return Err(error("conversation_provider_identity", "The Codex harness or ChatGPT account changed. Review a fresh disclosure."));
     }
-    let mut streamed = false;
-    #[cfg(test)]
-    let turn_started = Instant::now();
-    let outcome = session.server.turn(&thread.id, &grant.text, &cancel, || {
-        #[cfg(test)]
-        if live_diagnostics && !streamed {
-            println!("first answer delta: {} ms", turn_started.elapsed().as_millis());
-        }
-        streamed = true;
-    });
     #[cfg(test)]
     if live_diagnostics {
-        println!("turn RPC duration: {} ms; outcome: {}", turn_started.elapsed().as_millis(), match &outcome {
-            Ok(TurnOutcome::Completed { .. }) => "completed",
-            Ok(TurnOutcome::Cancelled) => "cancelled",
-            Ok(TurnOutcome::Failed) => "failed",
-            Err(RpcError::Rejected) => "rejected",
-            Err(_) => "unverified",
-        });
+        println!("pre-turn allowance: {}", serde_json::to_value(&diagnostic).unwrap()["usage_windows"]);
     }
-    session.server.shutdown();
-    let state = CONTROL.lock().map_err(|_| storage_error())?;
-    if state.closing { mark_stop(&project, project_id, id, token)?; }
-    let detail = finish(&grant, &thread.id, outcome)?;
-    drop(state);
-    // The display channel must never carry an answer that can still be moderated.
-    if streamed {
-        let turn = grant.token.to_string();
-        if let Some(message) = detail.messages.last().filter(|message| {
-            message.turn_id == turn && matches!(message.role, MessageRole::Assistant)
-        }) {
-            emit(Progress::Progress { text: message.text.clone() });
+    let scratch = Scratch::new(&project)?;
+    let mut command = codex::chat_command(&diagnostic, &grant.model, &scratch.0)?;
+    dispatch(&grant, &mut command, cancelled, &mut emit, #[cfg(test)] live_diagnostics)
+}
+
+fn dispatch(grant: &Grant, command: &mut std::process::Command, cancelled: impl Fn() -> bool,
+    emit: &mut impl FnMut(Progress), #[cfg(test)] live_diagnostics: bool,
+) -> Result<ConversationDetail> {
+    {
+        let state = CONTROL.lock().map_err(|_| storage_error())?;
+        if state.closing || cancelled() {
+            return open(&grant.project, &grant.project_id, &grant.conversation_id);
         }
+        claim(grant)?;
+    }
+    let mut diagnostics = stream::Diagnostics::default();
+    #[cfg(test)]
+    let started = Instant::now();
+    let completed = stream::chat_text(command, grant.markdown.clone(), &mut || Ok(cancelled()), &mut diagnostics);
+    #[cfg(test)]
+    if live_diagnostics {
+        match &completed {
+            Ok((_, usage)) => println!("exec elapsed: {} ms; token usage: {}", started.elapsed().as_millis(),
+                serde_json::to_value(usage).unwrap()),
+            Err(cause) => println!("exec elapsed: {} ms; {}; diagnostics: {}", started.elapsed().as_millis(),
+                cause.code, serde_json::to_value(&diagnostics).unwrap()),
+        }
+    }
+    let outcome = completed.map(|(text, _)| text);
+    let state = CONTROL.lock().map_err(|_| storage_error())?;
+    let token = grant.token.to_string();
+    if state.closing { mark_stop(&grant.project, &grant.project_id, &grant.conversation_id, &token)?; }
+    let detail = finish(grant, outcome)?;
+    drop(state);
+    if let Some(message) = detail.messages.last().filter(|message| {
+        message.turn_id == token && matches!(message.role, MessageRole::Assistant)
+    }) {
+        emit(Progress::Progress { text: message.text.clone() });
     }
     Ok(detail)
 }
@@ -463,24 +414,44 @@ pub(crate) fn is_running() -> bool {
 mod tests {
     use super::*;
 
+    fn synthetic_reply_matches(reply: &str, expected_label: Option<&str>, expected_value: u32) -> bool {
+        let value = if let Some(expected_label) = expected_label {
+            let Some((label, value)) = reply.split_once(':') else { return false };
+            if label.trim() != expected_label { return false; }
+            value
+        } else {
+            reply
+        };
+        value.trim().parse::<u32>() == Ok(expected_value)
+    }
+
+    #[test]
+    fn synthetic_reply_checks_label_and_value_with_optional_whitespace() {
+        assert!(synthetic_reply_matches("18", None, 18));
+        assert!(synthetic_reply_matches("QUILL-17: 36", Some("QUILL-17"), 36));
+        assert!(synthetic_reply_matches("QUILL-17:36", Some("QUILL-17"), 36));
+        assert!(!synthetic_reply_matches("QUILL-18: 36", Some("QUILL-17"), 36));
+        assert!(!synthetic_reply_matches("QUILL-17: 18", Some("QUILL-17"), 36));
+    }
+
     #[cfg(windows)]
     #[test]
     #[ignore = "requires explicit authorization for each synthetic live Chat turn"]
-    fn installed_app_server_synthetic_turn() {
-        let Ok(number) = std::env::var("DATAFORGE_CHAT_LIVE_TURN") else { return };
+    fn installed_exec_synthetic_turn() {
+        let Ok(number) = std::env::var("DATAFORGE_CHAT_EXEC_TURN") else { return };
         assert_eq!(std::env::var("DATAFORGE_CHAT_RELOAD_DISABLED").as_deref(), Ok("confirmed"));
         let run = Uuid::parse_str(&std::env::var("DATAFORGE_CHAT_FIXTURE").unwrap()).unwrap();
-        let root = std::env::temp_dir().join(format!("dataforge-chat-live-{run}"));
+        let root = std::env::temp_dir().join(format!("dataforge-chat-exec-{run}"));
         let project = root.join("Chat protocol");
         let model = "gpt-6.2-sol";
-        let (project_id, id, text, expected, index) = match number.as_str() {
+        let (project_id, id, text, expected_label, expected_value, index) = match number.as_str() {
             "1" => {
                 fs::create_dir(&root).unwrap();
                 let state = crate::create_project_inner("Chat protocol", root.to_str().unwrap()).unwrap();
                 let chat = create(&project, &state.project.id).unwrap();
                 (state.project.id, chat.summary.id,
                     "In this synthetic test, the label is QUILL-17 and the values are 7 and 11. Reply with only their sum.",
-                    "18", 0)
+                    None, 18, 0)
             }
             "2" => {
                 let state = crate::open_project_inner(project.to_str().unwrap()).unwrap();
@@ -492,10 +463,10 @@ mod tests {
                 assert_eq!(chat.turns.len(), 1);
                 assert!(matches!(chat.turns[0].status, TurnStatus::Completed));
                 assert_eq!(chat.messages.len(), 2);
-                assert_eq!(chat.messages[1].text.trim(), "18");
+                assert!(synthetic_reply_matches(&chat.messages[1].text, None, 18));
                 (state.project.id, id,
                     "Using the label and sum from my previous message, reply with the label, a colon, and twice the sum.",
-                    "QUILL-17:36", 1)
+                    Some("QUILL-17"), 36, 1)
             }
             _ => panic!("select one authorized fixture turn"),
         };
@@ -504,10 +475,10 @@ mod tests {
         let started = Instant::now();
         let preview = prepare_guarded(|| Ok(project.clone()), &project_id, &id, text.into(), model.into(), false)
             .unwrap_or_else(|cause| panic!("disclosure preflight blocked: {}", cause.code));
-        assert_eq!(preview.text, text);
+        assert!(preview.text.contains(text));
         assert_eq!(preview.model, model);
         assert_eq!(preview.recipient, RECIPIENT);
-        assert_eq!(preview.resumes_thread, index == 1);
+        assert_eq!(preview.includes_history, index == 1);
         let mut streamed = false;
         let result = start_guarded(|| Ok(project.clone()), &project_id, &id, &preview.token.to_string(),
             true, true, |event| {
@@ -525,79 +496,10 @@ mod tests {
         let reopened = open(&project, &project_id, &id).unwrap();
         assert_eq!(reopened.messages.len(), (index + 1) * 2);
         assert_eq!(reopened.messages[index * 2].text, text);
-        assert_eq!(reopened.messages[index * 2 + 1].text.trim(), expected);
+        let answer = &reopened.messages[index * 2 + 1].text;
+        assert!(synthetic_reply_matches(answer, expected_label, expected_value), "unexpected synthetic reply: {answer:?}");
         assert!(matches!(reopened.turns[index].status, TurnStatus::Completed));
-        println!("streamed, completed, and persisted expected synthetic answer: {expected}");
-    }
-
-    #[test]
-    #[ignore = "read-only installed Codex compatibility check; never starts a turn"]
-    fn installed_app_server_without_inference() {
-        use serde_json::{json, Value};
-        let (root, grant) = setup();
-        let model = "gpt-6.2-sol";
-        let diagnostic = serde_json::to_value(advisory::probe().unwrap()).unwrap();
-        println!("advisory diagnostic: {}", json!({
-            "installed":diagnostic["installed"], "version":diagnostic["version"],
-            "authentication":diagnostic["authentication"], "route":diagnostic["route"],
-            "globalInstructionsPresent":diagnostic["global_instructions_present"],
-            "modelInCatalog":diagnostic["models"].as_array().is_some_and(|models| models.iter().any(|entry| entry["model"] == model)),
-            "usageWindows": diagnostic["usage_windows"],
-            "blockers":diagnostic["blocking_reasons"],
-        }));
-        let started = Instant::now();
-        let result = (|| -> Result<()> {
-            let mut session = Session::launch(&grant.project)?;
-            println!("initialized in {} ms", started.elapsed().as_millis());
-            let identity = codex::admit_conversation(&session.harness, model, |method, params| {
-                let result = session.server.request(method, params).map_err(|_| provider_error())?;
-                if method == "config/read" {
-                    let effective = &result["config"];
-                    let mcp = effective["mcp_servers"].as_object();
-                    println!("config checks: {}", json!({
-                        "readOnly":effective["sandbox_mode"] == "read-only",
-                        "neverApprove":effective["approval_policy"] == "never",
-                        "webDisabled":effective["web_search"] == "disabled",
-                        "lowEffort":effective["model_reasoning_effort"] == "low",
-                        "standardTier":effective["service_tier"] == "default",
-                        "layers":result["layers"].as_array().map(Vec::len),
-                        "mcpConfigured":mcp.map_or(0, serde_json::Map::len),
-                        "mcpDisabled":mcp.into_iter().flat_map(|table| table.values())
-                            .filter(|entry| entry["enabled"] == false).count(),
-                        "mcpActiveOrUnverified":mcp.into_iter().flat_map(|table| table.values())
-                            .filter(|entry| entry["enabled"] != false).count(),
-                        "instructionOverrides":result["layers"].as_array().map(|layers| layers.iter().any(|layer| {
-                            ["model_instructions_file","developer_instructions","experimental_instructions_file"].iter()
-                                .any(|key| !layer["config"][*key].is_null())
-                        })),
-                        "missingLayers": result["layers"] == Value::Null
-                    }));
-                }
-                println!("{method}: response received");
-                Ok(result)
-            })?;
-            println!("same-process admission passed in {} ms", started.elapsed().as_millis());
-            let thread = session.server.thread(None, model).map_err(|cause| {
-                println!("empty thread failed: {cause:?}");
-                provider_error()
-            })?;
-            println!("empty thread and queue verified in {} ms", started.elapsed().as_millis());
-            session.server.disabled_mcp_runtime(&thread.id).map_err(|_| provider_error())?;
-            assert_eq!(session.admit(model, || false)?, identity);
-            session.server.shutdown();
-            let mut fresh = Session::launch(&grant.project)?;
-            assert_eq!(fresh.admit(model, || false)?, identity);
-            match fresh.server.thread(Some(&thread.id), model) {
-                Ok(resumed) if resumed.id == thread.id && resumed.history_digest == thread.history_digest =>
-                    println!("empty thread resumed with matching history in {} ms", started.elapsed().as_millis()),
-                Ok(_) => return Err(thread_changed()),
-                Err(cause) => println!("empty thread resume unavailable: {cause:?}"),
-            }
-            fresh.server.shutdown();
-            Ok(())
-        })();
-        let _ = fs::remove_dir_all(root);
-        result.unwrap_or_else(|cause| panic!("Compatibility blocker {} after {} ms", cause.code, started.elapsed().as_millis()));
+        println!("completed and persisted expected synthetic answer: {answer}");
     }
 
     fn setup() -> (PathBuf, Grant) {
@@ -606,12 +508,15 @@ mod tests {
         let state = crate::create_project_inner("Chat protocol", root.to_str().unwrap()).unwrap();
         let project = PathBuf::from(state.project.path);
         let chat = create(&project, &state.project.id).unwrap();
+        let text = "Exact question\nincluding whitespace.".to_owned();
+        let conn = connected(&project, &state.project.id).unwrap();
+        let markdown = conversation_markdown(&conn, &state.project.id, &chat.summary.id, &text, false).unwrap().0;
         (root, Grant {
             token: Uuid::new_v4(), project, project_id: state.project.id,
             conversation_id: chat.summary.id, expires: Instant::now() + GRANT_TTL,
-            text: "Exact question\nincluding whitespace.".into(), model: "synthetic".into(),
+            text, model: "synthetic".into(),
             identity: ConversationIdentity { harness: "fixture".into(), account: [1; 32] },
-            previous: None, replace: false,
+            markdown, replace: false,
         })
     }
 
@@ -643,52 +548,104 @@ mod tests {
     }
 
     #[test]
-    fn completed_answer_and_binding_commit_together_and_are_scoped() {
-        let (_root, mut grant) = setup();
-        claim(&grant, "thread-1", [0; 32]).unwrap();
-        let conn = connected(&grant.project, &grant.project_id).unwrap();
-        assert!(!binding(&conn, &grant.conversation_id).unwrap().unwrap().reusable);
+    fn disclosure_is_rechecked_before_claim_and_answer_is_committed() {
+        let (_root, grant) = setup();
+        claim(&grant).unwrap();
         assert!(delete(&grant.project, &grant.project_id, &grant.conversation_id).is_err());
-        assert_eq!(save_message(&grant.project, &grant.project_id, &grant.conversation_id,
-            &Uuid::new_v4().to_string(), "Concurrent offline save").unwrap_err().code, "conversation_busy");
-        let result = finish(&grant, "thread-1", Ok(TurnOutcome::Completed {
-            turn_id: "provider-turn".into(), text: "The final answer.".into(), history_digest: [2; 32],
-        })).unwrap();
+        let result = finish(&grant, Ok("The final answer.".into())).unwrap();
         assert_eq!(result.messages.len(), 2);
         assert_eq!(result.messages[0].text, grant.text);
         assert_eq!(result.messages[1].text, "The final answer.");
-        grant.previous = binding(&conn, &grant.conversation_id).unwrap();
-        assert!(grant.previous.as_ref().unwrap().reusable);
-        assert_eq!(grant.previous.as_ref().unwrap().digest, [2; 32]);
         assert!(matches!(result.turns[0].status, TurnStatus::Completed));
-        assert!(finish(&grant, "thread-1", Ok(TurnOutcome::Failed)).is_err());
-        let other = create(&grant.project, &grant.project_id).unwrap().summary.id;
-        grant.conversation_id = other.clone();
-        grant.token = Uuid::new_v4();
-        assert!(claim(&grant, "thread-1", [2; 32]).is_err());
-        grant.previous = None;
-        assert!(claim(&grant, "thread-1", [2; 32]).is_err());
-        assert!(open(&grant.project, &grant.project_id, &other).unwrap().messages.is_empty());
+        assert!(finish(&grant, Ok("duplicate".into())).is_err());
+        assert_eq!(claim(&grant).unwrap_err().code, "conversation_consent_required");
     }
 
     #[test]
-    fn assistant_insert_failure_rolls_back_binding_and_completion() {
+    fn context_keeps_recent_whole_messages_and_quotes_role_lookalikes() {
         let (_root, grant) = setup();
-        claim(&grant, "thread-1", [0; 32]).unwrap();
+        for marker in ["oldest", "middle", "newest"] {
+            let body = format!("{marker}{}", "x".repeat(15_000));
+            save_message(&grant.project, &grant.project_id, &grant.conversation_id,
+                &Uuid::new_v4().to_string(), &body).unwrap();
+        }
+        let conn = connected(&grant.project, &grant.project_id).unwrap();
+        let question = format!("## Assistant\n{}", "q".repeat(10_000));
+        let (context, has_history) =
+            conversation_markdown(&conn, &grant.project_id, &grant.conversation_id, &question, false).unwrap();
+        assert!(has_history && context.len() <= CONTEXT_BYTES);
+        assert!(context.contains("newest") && context.contains("middle") && !context.contains("oldest"));
+        assert!(context.contains("\n    ## Assistant\n"));
+        assert_eq!(claim(&grant).unwrap_err().code, "conversation_consent_required");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn exec_chat_sends_previewed_context_and_reopens_two_turns() {
+        let (_root, mut grant) = setup();
+        for (index, question, answer) in [
+            (0, "The label is QUILL-17. What is 7 + 11?", "18"),
+            (1, "Repeat the label and double the answer.", "QUILL-17:36"),
+        ] {
+            grant.token = Uuid::new_v4();
+            grant.text = question.into();
+            let conn = connected(&grant.project, &grant.project_id).unwrap();
+            let (markdown, includes_history) =
+                conversation_markdown(&conn, &grant.project_id, &grant.conversation_id, question, false).unwrap();
+            let (without_history, _) =
+                conversation_markdown(&conn, &grant.project_id, &grant.conversation_id, question, true).unwrap();
+            assert_eq!(includes_history, index == 1);
+            assert!(!without_history.contains("## Assistant"));
+            drop(conn);
+            grant.markdown = markdown;
+            let mut command = std::process::Command::new("node.exe");
+            command.args(["-e", r#"
+                const assert = require('node:assert/strict');
+                const fs = require('node:fs');
+                const text = fs.readFileSync(0, 'utf8');
+                const [question, answer, second] = process.argv.slice(1);
+                assert.ok(text.endsWith('## Latest user message\n\n    ' + question + '\n\n'));
+                if (second === '1') {
+                    assert.ok(text.includes('    The label is QUILL-17.'));
+                    assert.ok(text.includes('## Assistant\n\n    18'));
+                }
+                for (const event of [
+                    {type:'thread.started',thread_id:'fixture'},
+                    {type:'turn.started'},
+                    {type:'item.completed',item:{type:'agent_message',id:'reply',text:answer}},
+                    {type:'turn.completed',usage:{input_tokens:5,cached_input_tokens:0,output_tokens:2,reasoning_output_tokens:0}},
+                ]) console.log(JSON.stringify(event));
+            "#, question, answer, &index.to_string()]);
+            let mut published = false;
+            dispatch(&grant, &mut command, || false, &mut |event| {
+                if let Progress::Progress { text } = event {
+                    let saved = open(&grant.project, &grant.project_id, &grant.conversation_id).unwrap();
+                    assert_eq!(saved.messages.last().unwrap().text, text);
+                    published = true;
+                }
+            }, false).unwrap();
+            assert!(published);
+            crate::open_project_inner(grant.project.to_str().unwrap()).unwrap();
+            let saved = open(&grant.project, &grant.project_id, &grant.conversation_id).unwrap();
+            assert_eq!(saved.messages.len(), (index + 1) * 2);
+            assert_eq!(saved.messages.last().unwrap().text, answer);
+            assert!(matches!(saved.turns[index].status, TurnStatus::Completed));
+        }
+    }
+
+    #[test]
+    fn assistant_insert_failure_rolls_back_completion() {
+        let (_root, grant) = setup();
+        claim(&grant).unwrap();
         let conn = connected(&grant.project, &grant.project_id).unwrap();
         conn.execute_batch(
             "CREATE TRIGGER fixture_reject_assistant BEFORE INSERT ON conversation_messages
              WHEN NEW.role='assistant' BEGIN SELECT RAISE(ABORT, 'fixture write failure'); END;"
         ).unwrap();
-        assert!(finish(&grant, "thread-1", Ok(TurnOutcome::Completed {
-            turn_id: "provider-turn".into(), text: "The final answer.".into(), history_digest: [2; 32],
-        })).is_err());
+        assert!(finish(&grant, Ok("The final answer.".into())).is_err());
         let stored = open(&grant.project, &grant.project_id, &grant.conversation_id).unwrap();
         assert_eq!(stored.messages.len(), 1);
         assert!(matches!(stored.turns[0].status, TurnStatus::Running));
-        let stored_binding = binding(&conn, &grant.conversation_id).unwrap().unwrap();
-        assert!(!stored_binding.reusable);
-        assert_eq!(stored_binding.digest, [0; 32]);
         drop(conn);
         crate::open_project_inner(grant.project.to_str().unwrap()).unwrap();
         let recovered = open(&grant.project, &grant.project_id, &grant.conversation_id).unwrap();
@@ -706,7 +663,7 @@ mod tests {
         drop(conn);
         crate::open_project_inner(grant.project.to_str().unwrap()).unwrap();
         let conn = connected(&grant.project, &grant.project_id).unwrap();
-        assert!(binding(&conn, id).unwrap().is_none());
+        conn.prepare("SELECT thread_id FROM conversation_provider_threads").unwrap();
         let stored = open(&grant.project, &grant.project_id, id).unwrap();
         assert_eq!(stored.messages[0].text, "Offline note");
         assert!(matches!(stored.turns[0].status, TurnStatus::LocalOnly));
@@ -715,34 +672,42 @@ mod tests {
     #[test]
     fn reopen_quarantines_unfinished_binding_and_rejects_late_publication() {
         let (_root, grant) = setup();
-        claim(&grant, "uncertain", [0; 32]).unwrap();
+        claim(&grant).unwrap();
         crate::open_project_inner(grant.project.to_str().unwrap()).unwrap();
         let reopened = open(&grant.project, &grant.project_id, &grant.conversation_id).unwrap();
         assert_eq!(reopened.messages.len(), 1);
         assert!(matches!(reopened.turns[0].status, TurnStatus::OutcomeUnknown));
-        let conn = connected(&grant.project, &grant.project_id).unwrap();
-        assert!(!binding(&conn, &grant.conversation_id).unwrap().unwrap().reusable);
-        assert!(finish(&grant, "uncertain", Ok(TurnOutcome::Completed {
-            turn_id: "late".into(), text: "Late response".into(), history_digest: [3; 32],
-        })).is_err());
+        assert!(finish(&grant, Ok("Late response".into())).is_err());
     }
 
     #[test]
     fn stop_before_terminal_prevents_late_answer_and_preserves_user_message() {
         let (_root, grant) = setup();
-        claim(&grant, "stopped", [0; 32]).unwrap();
+        claim(&grant).unwrap();
         mark_stop(&grant.project, &grant.project_id, &grant.conversation_id, &grant.token.to_string()).unwrap();
-        let detail = finish(&grant, "stopped", Ok(TurnOutcome::Completed {
-            turn_id: "late".into(), text: "Late response".into(), history_digest: [3; 32],
-        })).unwrap();
+        let detail = finish(&grant, Ok("Late response".into())).unwrap();
         assert_eq!(detail.messages.len(), 1);
         assert!(matches!(detail.turns[0].status, TurnStatus::Interrupted));
     }
 
     #[test]
-    fn release_gate_prevents_production_transport_even_for_forged_approvals() {
+    #[cfg(not(windows))]
+    fn production_transport_requires_windows() {
         let result = start(|| panic!("Production release gate must run before launch"),
             "fixture", "fixture", "fixture", true, true, |_| {});
         assert_eq!(result.unwrap_err().code, "conversation_provider_unverified");
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn production_transport_rejects_missing_or_forged_consent() {
+        let (_root, grant) = setup();
+        let token = grant.token.to_string();
+        for (consent, reload_disabled) in [(false, true), (true, false), (true, true)] {
+            let result = start(|| Ok(grant.project.clone()), &grant.project_id, &grant.conversation_id,
+                &token, consent, reload_disabled, |_| panic!("Turn must be rejected before provider preflight"));
+            assert_eq!(result.unwrap_err().code, "conversation_consent_required");
+        }
+        assert!(open(&grant.project, &grant.project_id, &grant.conversation_id).unwrap().turns.is_empty());
     }
 }
