@@ -6,6 +6,8 @@ use uuid::Uuid;
 
 use crate::{db, error, investigation, now, storage_error, Result};
 
+#[path = "conversation_context.rs"]
+pub(super) mod context;
 #[path = "conversation_provider.rs"]
 pub(super) mod provider;
 

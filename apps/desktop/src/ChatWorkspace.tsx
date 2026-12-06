@@ -1,5 +1,8 @@
 import { useLayoutEffect, useRef, useState } from 'react';
-import { ArrowUp, ChevronDown, CircleCheck, Ellipsis, MessageSquare, Pencil, Plus, Save, Square, Trash2 } from 'lucide-react';
+import { ArrowUp, ChevronDown, CircleCheck, Ellipsis, MessageSquare, Paperclip, Pencil, Plus, Save, Square, Trash2 } from 'lucide-react';
+import { ChatContextChips, ChatContextPicker } from './ChatContextPicker';
+import { contextKey, useChatContext, type ContextOption } from './chatContext';
+import { conversationError } from './conversations';
 import type { Conversations, ConversationSummary, ConversationTurn } from './conversations';
 import { ConversationDisclosureDialog } from './ConversationDisclosureDialog';
 import { Markdown } from './Markdown';
@@ -103,12 +106,20 @@ export function ChatSidebar({ chat, enabled, visible, onOpen, errorMessage }: {
 
 export function ChatWorkspace({ chat, onAddSource }: { chat: ChatActions; onAddSource?: () => void }) {
   const active = chat.active;
+  const context = useChatContext(active?.project_id, active?.id);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [contextError, setContextError] = useState<string>();
   const [disclosure, setDisclosure] = useState<{ id: string; question: string } | null>(null);
   const composer = useRef<HTMLTextAreaElement>(null);
   const stopButton = useRef<HTMLButtonElement>(null);
+  const promptActions = useRef<HTMLButtonElement>(null);
   const reply = chat.reply;
   const replyToken = reply?.token;
-  useLayoutEffect(() => { setDisclosure(null); }, [active?.id]);
+  useLayoutEffect(() => {
+    setDisclosure(null);
+    setPickerOpen(false);
+    setContextError(undefined);
+  }, [active?.project_id, active?.id]);
   useLayoutEffect(() => {
     if (reply?.ready) stopButton.current?.focus();
   }, [reply?.ready, replyToken]);
@@ -130,8 +141,21 @@ export function ChatWorkspace({ chat, onAddSource }: { chat: ChatActions; onAddS
     void chat.submit()?.then(() => composer.current?.focus());
   }
 
+  function toggleContext(item: ContextOption) {
+    if (!active || !context.ready || !context.value || chat.pending || reply) return;
+    const selection = context.value.selected.map(option => option.selection);
+    const key = contextKey(item.selection);
+    const attached = selection.some(option => contextKey(option) === key);
+    if (!attached && selection.length >= context.value.limit) return;
+    setContextError(undefined);
+    setDisclosure(null);
+    void chat.setContext(active.id, attached ? selection.filter(option => contextKey(option) !== key) : [...selection, item.selection],
+      context.refresh, cause => setContextError(conversationError(cause)));
+  }
+
   const empty = active.messages.length === 0 && !reply;
-  const canSend = !chat.pending && !reply && !!chat.draft.trim();
+  const canSave = !chat.pending && !reply && !!chat.draft.trim();
+  const canSend = canSave && context.ready;
   const replyStatus = reply?.stopping ? 'Stop requested. Waiting for Codex.'
     : reply?.ready ? 'Codex turn in progress…' : 'Preparing Codex turn…';
 
@@ -188,23 +212,37 @@ export function ChatWorkspace({ chat, onAddSource }: { chat: ChatActions; onAddS
         if (canSend) setDisclosure({ id: active.id, question: chat.draft });
       }}>
         {chat.replyError && <p className="inline-error" role="alert">{chat.replyError.message}</p>}
+        {!pickerOpen && (contextError || context.error) && <p className="inline-error" role="alert">{contextError || context.error}
+          {context.error && <Button type="button" variant="ghost" size="small" onClick={context.refresh}>Reload context</Button>}
+        </p>}
         <InputGroup>
+          {!!context.value?.selected.length && <InputGroupAddon align="block-start">
+            <ChatContextChips items={context.value.selected} disabled={!context.ready || chat.pending || !!reply} onRemove={item => {
+              promptActions.current?.focus();
+              toggleContext(item);
+            }}/>
+          </InputGroupAddon>}
           <InputGroupTextarea ref={composer} aria-label="Message" className="p-3" maxLength={16384} value={chat.draft}
             readOnly={chat.pending} placeholder="Ask a question or write a note…"
             onChange={event => chat.setDraft(event.target.value)}
             onKeyDown={event => {
               if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return;
               event.preventDefault();
-              if ((event.ctrlKey || event.metaKey) && canSend) save();
+              if ((event.ctrlKey || event.metaKey) && canSave) save();
               else event.currentTarget.form?.requestSubmit();
             }}/>
           <InputGroupAddon align="block-end">
             <DropdownMenu>
-              <DropdownMenuTrigger render={<InputGroupButton size="icon-sm" variant="outline" className="rounded-full" aria-label="Prompt actions" title="Prompt actions" disabled={chat.pending}/> }>
+              <DropdownMenuTrigger render={<InputGroupButton ref={promptActions} size="icon-sm" variant="outline" className="rounded-full" aria-label="Prompt actions" title="Prompt actions" disabled={chat.pending}/> }>
                 <Plus aria-hidden="true"/>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="start">
-                <DropdownMenuItem disabled={!canSend} onClick={save}><Save aria-hidden="true"/> Save locally</DropdownMenuItem>
+                <DropdownMenuItem disabled={!!reply} onClick={() => {
+                  setContextError(undefined);
+                  context.refresh();
+                  setPickerOpen(true);
+                }}><Paperclip aria-hidden="true"/> Attach context…</DropdownMenuItem>
+                <DropdownMenuItem disabled={!canSave} onClick={save}><Save aria-hidden="true"/> Save locally</DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
             <InputGroupButton size="sm" variant="outline" className="ml-auto" aria-label="Model selection unavailable in composer" disabled>
@@ -224,8 +262,12 @@ export function ChatWorkspace({ chat, onAddSource }: { chat: ChatActions; onAddS
         </InputGroup>
       </form>
     </div>
+    {pickerOpen && <ChatContextPicker projectId={active.project_id} id={active.id} context={context.value} pending={chat.pending} ready={context.ready}
+      error={contextError || context.error} onRetry={context.error ? context.refresh : undefined} onToggle={toggleContext}
+      returnFocus={promptActions} onClose={() => setPickerOpen(false)}/>}
     {disclosure?.id === active.id && <ConversationDisclosureDialog projectId={active.project_id} id={active.id}
       question={disclosure.question}
+      contextItems={context.value?.selected ?? []}
       onClose={() => setDisclosure(null)}
       onAuthorize={(grant, reloadOff) => {
         if (chat.startReply(active.id, disclosure.question, grant, reloadOff)) setDisclosure(null);

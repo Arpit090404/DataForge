@@ -18,7 +18,7 @@ mod conversation;
 #[cfg(test)]
 mod conversation_rpc;
 
-const SCHEMA_VERSION: i64 = 17;
+const SCHEMA_VERSION: i64 = 18;
 const MAX_SCAN_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_SCAN_ROWS: usize = 20_000;
 const MAX_COLUMNS: usize = 128;
@@ -109,6 +109,7 @@ fn db(project: &Path) -> Result<Connection> {
         audit::advisory::create_tables(&conn)?;
         if current < 16 { conversation::create_tables(&conn)?; }
         if current < 17 { conversation::provider::create_tables(&conn)?; }
+        if current < 18 { conversation::context::create_tables(&conn)?; }
         conn.pragma_update(None, "user_version", SCHEMA_VERSION).map_err(|_| storage_error())?;
         conn.execute_batch("COMMIT").map_err(|_| storage_error())?;
     } else if version != SCHEMA_VERSION {
@@ -165,6 +166,7 @@ fn create_project_inner(name: &str, location: &str) -> Result<ProjectState> {
     audit::advisory::create_tables(&conn)?;
     conversation::create_tables(&conn)?;
     conversation::provider::create_tables(&conn)?;
+    conversation::context::create_tables(&conn)?;
     conn.pragma_update(None, "user_version", SCHEMA_VERSION).map_err(|_| storage_error())?;
     conn.execute_batch("COMMIT").map_err(|_| storage_error())?;
     conn.execute("INSERT INTO project (id,name,created_at) VALUES (?1,?2,?3)",
@@ -611,6 +613,36 @@ async fn save_conversation_message_v1(
 }
 
 #[tauri::command]
+async fn get_conversation_context_v1(project_id: String, id: String, state: State<'_, ActiveProject>) -> Result<Vec<conversation::context::Selection>> {
+    let project = active(&state)?;
+    tauri::async_runtime::spawn_blocking(move || conversation::context::get(&project, &project_id, &id))
+        .await.map_err(|_| storage_error())?
+}
+#[tauri::command]
+async fn list_conversation_context_options_v1(project_id: String, id: String, query: String, state: State<'_, ActiveProject>) -> Result<conversation::context::catalog::Options> {
+    let project = active(&state)?;
+    tauri::async_runtime::spawn_blocking(move || conversation::context::catalog::list(&project, &project_id, &id, &query))
+        .await.map_err(|_| storage_error())?
+}
+#[tauri::command]
+async fn get_conversation_context_state_v1(project_id: String, id: String, state: State<'_, ActiveProject>) -> Result<conversation::context::catalog::State> {
+    let project = active(&state)?;
+    tauri::async_runtime::spawn_blocking(move || conversation::context::catalog::state(&project, &project_id, &id))
+        .await.map_err(|_| storage_error())?
+}
+#[tauri::command]
+async fn set_conversation_context_v1(project_id: String, id: String, selections: Vec<conversation::context::Selection>, state: State<'_, ActiveProject>) -> Result<()> {
+    let project = active(&state)?;
+    tauri::async_runtime::spawn_blocking(move || conversation::context::set(&project, &project_id, &id, selections))
+        .await.map_err(|_| storage_error())?
+}
+#[tauri::command]
+async fn get_conversation_turn_evidence_v1(project_id: String, id: String, turn_id: String, state: State<'_, ActiveProject>) -> Result<Vec<conversation::context::Pin>> {
+    let project = active(&state)?;
+    tauri::async_runtime::spawn_blocking(move || conversation::context::get_pins(&project, &project_id, &id, &turn_id))
+        .await.map_err(|_| storage_error())?
+}
+#[tauri::command]
 async fn prepare_conversation_turn_v1(
     project_id: String, id: String, text: String, model: String, replace_thread: bool,
     state: State<'_, ActiveProject>,
@@ -877,6 +909,8 @@ pub fn run() {
             list_conversations_v1, create_conversation_v1, open_conversation_v1,
             rename_conversation_v1, delete_conversation_v1, save_conversation_message_v1,
             prepare_conversation_turn_v1, start_conversation_turn_v1, stop_conversation_turn_v1,
+            get_conversation_context_v1, set_conversation_context_v1, get_conversation_turn_evidence_v1,
+            list_conversation_context_options_v1, get_conversation_context_state_v1,
             create_investigation_v1, list_investigations_v1, get_investigation_v1, revise_investigation_objective_v1,
             transition_investigation_v1, add_investigation_step_v1, update_investigation_step_v1, move_investigation_step_v1,
             transition_investigation_step_v1, record_investigation_intervention_v1,

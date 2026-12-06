@@ -14,10 +14,12 @@ export const DialogTitle = DialogPrimitive.Title;
 export const DialogDescription = DialogPrimitive.Description;
 export const AlertDialog = AlertDialogPrimitive.Root;
 
-export function DialogContent({ children, className, initialFocus }: { children: ReactNode; className?: string; initialFocus?: ComponentProps<typeof DialogPrimitive.Popup>['initialFocus'] }) {
+type DialogFocus = Pick<ComponentProps<typeof DialogPrimitive.Popup>, 'initialFocus' | 'finalFocus'>;
+
+export function DialogContent({ children, className, initialFocus, finalFocus }: { children: ReactNode; className?: string } & DialogFocus) {
   return <DialogPrimitive.Portal className="ui-dialog-portal">
     <DialogPrimitive.Backdrop className="ui-dialog-backdrop" />
-    <DialogPrimitive.Popup initialFocus={initialFocus} className={cn('ui-dialog-popup', className)}>{children}</DialogPrimitive.Popup>
+    <DialogPrimitive.Popup initialFocus={initialFocus} finalFocus={finalFocus} className={cn('ui-dialog-popup', className)}>{children}</DialogPrimitive.Popup>
   </DialogPrimitive.Portal>;
 }
 
