@@ -18,6 +18,10 @@ use sha2::{Digest, Sha256};
 
 use crate::audit::advisory::process::Process;
 
+#[path = "conversation_rpc_notifications.rs"]
+mod notifications;
+use notifications::{global_information, inbound, thread_information, Inbound};
+
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const TURN_TIMEOUT: Duration = Duration::from_secs(120);
 const INTERRUPT_TIMEOUT: Duration = Duration::from_secs(8);
@@ -68,6 +72,7 @@ pub(crate) struct AppServer {
     request_id: u64,
     announced_thread: Option<String>,
     thread_id: Option<String>,
+    last_turn_id: Option<String>,
     model: Option<String>,
     history_digest: [u8; 32],
     attempted: bool,
@@ -138,6 +143,10 @@ fn host_skill_discovery_warning(params: &Value, thread: Option<&str>) -> bool {
             .is_some_and(|path| path.ends_with("config.toml."))
 }
 
+fn report_rejected_frame(stage: &str, frame: &Value) {
+    eprintln!("Codex App Server rejected {stage} frame: {}", notifications::describe(frame));
+}
+
 fn base_history_digest() -> [u8; 32] {
     Sha256::digest(b"DataForge Codex opaque thread text history v1").into()
 }
@@ -174,7 +183,14 @@ fn user_text(item: &Value) -> Result<&str> {
 enum Phase { Commentary, Answer }
 
 fn phase(item: &Value) -> Result<Phase> {
-    if ["moderation", "memoryCitation", "questions"].into_iter().any(|key| {
+    let moderation = &item["moderation"];
+    if !moderation.is_null() && !moderation.as_object().is_some_and(|fields| {
+        moderation["moderated"] == false && moderation["display"].is_null()
+            && fields.keys().all(|key| matches!(key.as_str(), "moderated" | "display"))
+    }) {
+        return Err(RpcError::Protocol);
+    }
+    if ["memoryCitation", "questions"].into_iter().any(|key| {
         !item[key].is_null() && !item[key].as_array().is_some_and(Vec::is_empty)
     }) {
         return Err(RpcError::Protocol);
@@ -194,7 +210,9 @@ fn history(turns: &Value) -> Result<[u8; 32]> {
     let mut seen = std::collections::HashSet::new();
     for turn in turns {
         let id = valid_id(&turn["id"])?;
-        if turn["status"] != "completed" || !turn["error"].is_null() || !seen.insert(id) {
+        if turn["status"] != "completed" || !turn["error"].is_null() || !seen.insert(id)
+            || turn.get("itemsView").is_some_and(|view| view != "full")
+        {
             return Err(RpcError::Protocol);
         }
         let items = turn["items"].as_array().ok_or(RpcError::Protocol)?;
@@ -223,6 +241,26 @@ fn history(turns: &Value) -> Result<[u8; 32]> {
     Ok(digest)
 }
 
+fn validate_terminal_items(turn: &Value, item_id: &str, text: &str, digest: [u8; 32]) -> Result<()> {
+    let items = turn["items"].as_array().ok_or(RpcError::Protocol)?;
+    let matches_answer = |item: &Value| {
+        item["type"] == "agentMessage" && item["id"] == item_id && item["text"] == text
+            && matches!(phase(item), Ok(Phase::Answer))
+    };
+    // Codex 0.172.0 normally emits a summary containing only its last assistant item.
+    let view = turn.get("itemsView").map_or(Some("full"), Value::as_str);
+    let valid = match view {
+        Some("notLoaded") => items.is_empty(),
+        Some("summary") => matches!(items.as_slice(), [item] if matches_answer(item)),
+        Some("full") => {
+            items.iter().rev().find(|item| item["type"] == "agentMessage").is_some_and(matches_answer)
+                && history(&json!([turn]))? == digest
+        }
+        _ => false,
+    };
+    if valid { Ok(()) } else { Err(RpcError::Protocol) }
+}
+
 impl AppServer {
     pub(crate) fn launch(mut command: Command) -> Result<Self> {
         let cwd = command.get_current_dir().ok_or(RpcError::Protocol)?;
@@ -245,7 +283,8 @@ impl AppServer {
         let mut session = Self {
             process, input: Some(input), output: Some(output), reader: Some(reader),
             writer: Some(writer), cwd, request_id: 0, announced_thread: None,
-            thread_id: None, model: None, history_digest: base_history_digest(), attempted: false,
+            thread_id: None, last_turn_id: None, model: None,
+            history_digest: base_history_digest(), attempted: false,
         };
         session.request("initialize", json!({
             "clientInfo":{"name":"dataforge","title":"DataForge","version":env!("CARGO_PKG_VERSION")},
@@ -285,6 +324,11 @@ impl AppServer {
     }
 
     pub(crate) fn request(&mut self, method: &str, params: Value) -> Result<Value> {
+        let resuming_thread = if method == "thread/resume" {
+            Some(valid_id(&params["threadId"])?.to_owned())
+        } else {
+            None
+        };
         let deadline = Instant::now() + REQUEST_TIMEOUT;
         let id = self.begin(method, params, deadline)?;
         while Instant::now() < deadline {
@@ -308,34 +352,44 @@ impl AppServer {
                         ", subscription_routing_ready=true"
                     } else { "" });
             }
-            if frame.get("id").is_some() { return rpc_result(frame, id); }
+            let notice = match inbound(&frame) {
+                Inbound::Reply => return rpc_result(frame, id),
+                Inbound::Notification(notice) => notice,
+                Inbound::ServerRequest | Inbound::Invalid => {
+                    report_rejected_frame("request", &frame);
+                    return Err(RpcError::Protocol);
+                }
+            };
             let params = &frame["params"];
-            match frame["method"].as_str() {
-                Some("account/rateLimits/updated" | "configWarning" | "deprecationNotice") => (),
-                Some("remoteControl/status/changed") if disabled_remote_control(params) => (),
+            let expected_thread = self.thread_id.as_deref().or(resuming_thread.as_deref())
+                .or(self.announced_thread.as_deref());
+            match notice {
+                _ if global_information(notice, params) => (),
+                "remoteControl/status/changed" if disabled_remote_control(params) => (),
                 // Codex emits this when routing discovery completes for the same owner.
                 // Account identity still comes from explicit admission reads.
-                Some("account/updated") if self.thread_id.is_none()
+                "account/updated" if self.thread_id.is_none()
                     && matches!(method, "model/list" | "account/read")
                     && subscription_routing_ready(params) => (),
-                Some("warning") if host_skill_discovery_warning(params,
-                    self.thread_id.as_deref().or(self.announced_thread.as_deref())) => (),
-                Some("thread/started") if matches!(method, "thread/start" | "thread/resume") => {
+                "warning" if host_skill_discovery_warning(params, expected_thread) => (),
+                "thread/started" if matches!(method, "thread/start" | "thread/resume") => {
                     let thread = valid_id(&params["thread"]["id"])?;
-                    if self.announced_thread.as_deref().is_some_and(|id| id != thread) {
+                    if expected_thread.is_some_and(|id| id != thread) {
                         return Err(RpcError::Protocol);
                     }
                     self.announced_thread = Some(thread.to_owned());
                 }
-                Some("thread/started") if self.thread_id.as_deref().is_some_and(|id|
+                "thread/started" if self.thread_id.as_deref().is_some_and(|id|
                     params["thread"]["id"] == id && params["thread"]["status"]["type"] == "idle"
                 ) => (),
-                Some("thread/status/changed") if params["status"]["type"] == "idle" && (
-                    self.thread_id.as_deref().is_some_and(|id| params["threadId"] == id)
-                    || matches!(method, "thread/start" | "thread/resume") &&
-                        self.announced_thread.as_deref().is_some_and(|id| params["threadId"] == id)
-                ) => (),
-                _ => return Err(RpcError::Protocol),
+                "thread/status/changed" if params["status"]["type"] == "idle"
+                    && expected_thread.is_some_and(|id| params["threadId"] == id) => (),
+                _ if expected_thread.is_some_and(|thread| thread_information(notice, params, thread))
+                    || self.historical_usage(notice, params) => (),
+                _ => {
+                    report_rejected_frame("request", &frame);
+                    return Err(RpcError::Protocol);
+                }
             }
         }
         Err(RpcError::Unavailable)
@@ -378,6 +432,8 @@ impl AppServer {
         }
         let digest = history(&thread["turns"])?;
         self.thread_id = Some(id.to_owned());
+        self.last_turn_id = thread["turns"].as_array().and_then(|turns| turns.last())
+            .and_then(|turn| turn["id"].as_str()).map(str::to_owned);
         let queued = self.request("thread/queue/list", json!({"threadId":id,"limit":1}))?;
         if !queued["data"].as_array().is_some_and(Vec::is_empty) || !queued["nextCursor"].is_null() {
             return Err(RpcError::Protocol);
@@ -392,6 +448,12 @@ impl AppServer {
             let path = Path::new(path);
             path.is_absolute() && crate::shown(path) == crate::shown(&self.cwd)
         })
+    }
+
+    fn historical_usage(&self, method: &str, params: &Value) -> bool {
+        method == "thread/tokenUsage/updated" && params["tokenUsage"].is_object()
+            && self.thread_id.as_deref().zip(self.last_turn_id.as_deref())
+                .is_some_and(|(thread, turn)| params["threadId"] == thread && params["turnId"] == turn)
     }
 
     #[cfg(test)]
@@ -444,13 +506,19 @@ mod tests {
         const explanation = {id:'context', type:'agentMessage', text:'Checking.', phase:'commentary'};
         const answer = {id:'answer', type:'agentMessage', text:'Synthetic answer.', phase:'final_answer'};
         const user = {id:'user', type:'userMessage', content:[{type:'text', text:input}]};
-        const turn = (status, items=[], id=turnId) => ({id, status, items, error:null});
+        const turn = (status, items=[], id=turnId) => ({
+            id, status, items, itemsView:items.length ? 'full' : 'notLoaded', error:null
+        });
         const send = (obj) => process.stdout.write(JSON.stringify(obj)+'\n');
         const notify = (method, params) => send({method, params});
         const begin = () => notify('turn/started', {threadId, turn:turn('inProgress', [], current)});
         const item = (state, value) => notify('item/'+state, {threadId, turnId:current, item:value});
+        const skillWarning = (target, message) => notify('warning', {threadId:target, message:message ??
+            ('Under-development features enabled: skip_host_skill_discovery. Under-development features are incomplete and may behave unpredictably. To suppress this warning, set ' +
+            '`suppress_unstable_features_warning = true` in synthetic/config.toml.')});
         let phase = 'init';
         let current;
+        let restoring = false;
         readline.createInterface({input:process.stdin}).on('line', line => {
             const {id, method, params} = JSON.parse(line);
             const respond = result => send({id, result});
@@ -486,6 +554,7 @@ mod tests {
                 assert.equal(params.serviceTier, 'default');
                 assert.equal(params.cwd, process.cwd());
                 const resumed = method === 'thread/resume';
+                restoring = resumed;
                 if (resumed) {
                     assert.equal(params.threadId, threadId);
                     assert.equal(params.history, undefined);
@@ -500,7 +569,12 @@ mod tests {
                 if (mode === 'unfinished-history') oldTurns[0] = turn('inProgress');
                 const thread = {id:threadId, modelProvider:'openai', ephemeral:false, cwd:params.cwd,
                     status:{type:'idle'}, turns:oldTurns};
-                notify('thread/started', {thread:{...thread, turns:[]}});
+                if (resumed) {
+                    skillWarning(mode === 'resume-foreign-warning' ? 'foreign-thread' : threadId);
+                    notify('thread/status/changed', {threadId,status:{type:'idle'}});
+                } else {
+                    notify('thread/started', {thread:{...thread, turns:[]}});
+                }
                 respond({thread, model:params.model, modelProvider:'openai', serviceTier:'default',
                     cwd:params.cwd, runtimeWorkspaceRoots:[params.cwd], instructionSources:[],
                     reasoningEffort:'low', approvalPolicy:'never',
@@ -511,9 +585,14 @@ mod tests {
             case 'thread/queue/list':
                 assert.equal(phase, 'queue');
                 assert.equal(params.threadId, threadId);
-                notify('warning', {threadId, message: mode === 'unknown-warning' ? 'Unknown warning' :
-                    'Under-development features enabled: skip_host_skill_discovery. Under-development features are incomplete and may behave unpredictably. To suppress this warning, set ' +
-                    '`suppress_unstable_features_warning = true` in synthetic/config.toml.'});
+                if (restoring) {
+                    notify('thread/tokenUsage/updated', {
+                        threadId, turnId:mode === 'resume-foreign-usage' ? 'foreign-turn' : turnId,
+                        tokenUsage:{last:{totalTokens:12}}
+                    });
+                } else {
+                    skillWarning(threadId, mode === 'unknown-warning' ? 'Unknown warning' : undefined);
+                }
                 respond({data:mode === 'queued' ? [{id:'foreign',input:[]}] : [],nextCursor:null});
                 phase = 'ready';
                 break;
@@ -537,6 +616,19 @@ mod tests {
                 if (mode === 'disconnect') { process.stdout.write('{"method":', () => process.exit(0)); break; }
                 if (mode === 'approval') {
                     send({id:'server-approval',method:'item/commandExecution/requestApproval',params:scoped});
+                    break;
+                }
+                if (mode === 'unknown-notification') {
+                    notify('thread/futureCapability/changed', scoped);
+                    break;
+                }
+                if (mode === 'internal-notification') {
+                    notify('rawResponse/completed', {...scoped,responseId:'fixture-response'});
+                    break;
+                }
+                if (mode === 'notification-shaped-request') {
+                    send({id:'server-request',method:'thread/readState/changed',
+                        params:{threadId,readState:{revision:'r1'}}});
                     break;
                 }
                 if (mode === 'remote-control') {
@@ -563,8 +655,46 @@ mod tests {
                 notify('item/agentMessage/delta', {...scoped,itemId:'answer',delta:'Synthetic '});
                 if (mode === 'cancel' || mode === 'cancel-loss') break;
                 notify('item/agentMessage/delta', {...scoped,itemId:'answer',delta:'answer.'});
-                item('completed', mode === 'changed-delta' ? {...answer,text:'Unexpected'} : answer);
-                notify('turn/completed', {threadId,turn:turn('completed', [], current)});
+                const block = {moderated:true,display:{version:1,mode:'block',reason:{kind:'protection',protectionType:'fixture'}}};
+                const completed = mode === 'changed-delta' ? {...answer,text:'Unexpected'} : answer;
+                item('completed', mode === 'moderation-item' ? {...completed,moderation:block} : completed);
+                if (mode.startsWith('moderation-') && !['moderation-item','moderation-terminal'].includes(mode)) {
+                    const metadata = {presentation:'inline'};
+                    if (mode === 'moderation-unknown') metadata.newBehavior = true;
+                    if (['moderation-clear','moderation-wrong-target'].includes(mode))
+                        metadata.final_answer_moderation = {
+                            item_id:mode === 'moderation-clear' ? answer.id : 'elsewhere', moderated:false};
+                    if (mode === 'moderation-blocked')
+                        metadata.final_answer_moderation = {item_id:answer.id,...block};
+                    if (mode === 'moderation-replace')
+                        metadata.final_answer_moderation = {
+                            item_id:answer.id, moderated:false, display:{version:1,mode:'replace'}};
+                    notify('turn/moderationMetadata', {...scoped,
+                        turnId:mode === 'moderation-foreign' ? 'foreign-turn' : current, metadata});
+                }
+                if (mode.startsWith('read-state')) {
+                    notify('thread/tokenUsage/updated', {...scoped,tokenUsage:{last:{totalTokens:12}}});
+                    notify('account/rateLimits/updated', {rateLimits:{}});
+                    notify('thread/readState/changed', {
+                        threadId:mode === 'read-state-foreign' ? 'foreign-thread' : threadId,
+                        readState:{revision:mode === 'read-state-malformed' ? null : 'fixture-revision',
+                            additionalDisplayField:true,
+                            firstUnread:{type:'turn',turnId:current}}
+                    });
+                    notify('thread/status/changed', {threadId,status:{type:'idle'}});
+                }
+                let terminal = turn('completed', [], mode === 'read-state-invalid-terminal' ? 'foreign-turn' : current);
+                if (mode !== 'terminal-not-loaded') {
+                    const terminalAnswer = mode === 'moderation-terminal' ? {...answer,moderation:block} :
+                        mode === 'terminal-foreign-item' ? {...answer,id:'foreign-item'} :
+                        mode === 'terminal-changed-text' ? {...answer,text:'Different answer.'} : answer;
+                    const full = ['terminal-full','terminal-full-foreign-item'].includes(mode);
+                    terminal = {...terminal, itemsView:full ? 'full' : 'summary',
+                        items:full ? [user, explanation, mode === 'terminal-full-foreign-item'
+                            ? {...answer,id:'foreign-item'} : answer] : [terminalAnswer]};
+                    if (mode === 'terminal-unknown-view') terminal.itemsView = 'future-view';
+                }
+                notify('turn/completed', {threadId,turn:terminal});
                 break;
             }
             case 'turn/interrupt':
@@ -584,6 +714,65 @@ mod tests {
     const MODEL: &str = "fixture-model";
     const INPUT: &str = "Synthetic question";
     const ANSWER: &str = "Synthetic answer.";
+
+    #[test]
+    fn codex_rpc_checks_the_pinned_terminal_item_views() {
+        for mode in ["ok", "terminal-not-loaded", "terminal-full"] {
+            let mut server = fixture(mode);
+            let thread = server.thread(None, MODEL).unwrap();
+            assert!(matches!(server.turn(&thread.id, INPUT, &AtomicBool::new(false), || ()),
+                Ok(TurnOutcome::Completed { text, .. }) if text == ANSWER), "{mode}");
+        }
+        for mode in ["terminal-foreign-item", "terminal-full-foreign-item", "terminal-changed-text", "terminal-unknown-view"] {
+            let mut server = fixture(mode);
+            let thread = server.thread(None, MODEL).unwrap();
+            assert_eq!(server.turn(&thread.id, INPUT, &AtomicBool::new(false), || ()),
+                Err(RpcError::OutcomeUnknown), "{mode}");
+        }
+    }
+
+    #[test]
+    fn codex_rpc_replays_inline_moderation_between_answer_and_terminal() {
+        for mode in ["moderation-inline", "moderation-clear"] {
+            let mut server = fixture(mode);
+            let thread = server.thread(None, MODEL).unwrap();
+            assert!(matches!(server.turn(&thread.id, INPUT, &AtomicBool::new(false), || ()),
+                Ok(TurnOutcome::Completed { text, .. }) if text == ANSWER));
+        }
+    }
+
+    #[test]
+    fn codex_rpc_never_completes_a_restricted_or_unverified_answer() {
+        for mode in ["moderation-blocked", "moderation-replace", "moderation-unknown",
+            "moderation-item", "moderation-terminal", "moderation-foreign", "moderation-wrong-target"] {
+            let mut server = fixture(mode);
+            let thread = server.thread(None, MODEL).unwrap();
+            let mut answer_deltas = 0;
+            assert_eq!(server.turn(&thread.id, INPUT, &AtomicBool::new(false), || answer_deltas += 1),
+                Err(RpcError::OutcomeUnknown), "{mode}");
+            assert_eq!(answer_deltas, 2, "{mode}");
+        }
+    }
+
+    #[test]
+    fn codex_rpc_replays_read_state_between_answer_and_terminal() {
+        let mut server = fixture("read-state");
+        let thread = server.thread(None, MODEL).unwrap();
+        let mut streamed = 0;
+        let result = server.turn(&thread.id, INPUT, &AtomicBool::new(false), || streamed += 1);
+        assert_eq!(streamed, 2);
+        assert!(matches!(result, Ok(TurnOutcome::Completed { text, .. }) if text == ANSWER));
+    }
+
+    #[test]
+    fn codex_rpc_rejects_invalid_read_state_and_still_requires_a_matching_terminal() {
+        for mode in ["read-state-foreign", "read-state-malformed", "read-state-invalid-terminal"] {
+            let mut server = fixture(mode);
+            let thread = server.thread(None, MODEL).unwrap();
+            assert_eq!(server.turn(&thread.id, INPUT, &AtomicBool::new(false), || ()),
+                Err(RpcError::OutcomeUnknown), "{mode}");
+        }
+    }
 
     #[test]
     fn codex_rpc_accepts_only_same_owner_chatgpt_routing_discovery() {
@@ -607,19 +796,19 @@ mod tests {
         assert_eq!(server.request("account/read", json!({"refreshToken":false})).unwrap()["account"]["type"], "chatgpt");
         let first = server.thread(None, MODEL).unwrap();
         assert_eq!(first.history_digest, base_history_digest());
-        let mut deltas = String::new();
-        let result = server.turn(&first.id, INPUT, &AtomicBool::new(false), |delta| deltas.push_str(delta)).unwrap();
+        let mut deltas = 0;
+        let result = server.turn(&first.id, INPUT, &AtomicBool::new(false), || deltas += 1).unwrap();
         let TurnOutcome::Completed { turn_id, text, history_digest } = result else { panic!("{result:?}"); };
         assert_eq!(turn_id, "fixture-turn");
         assert_eq!(text, ANSWER);
-        assert_eq!(deltas, ANSWER);
+        assert_eq!(deltas, 2);
         server.shutdown();
 
         let mut resumed = fixture("ok");
         let thread = resumed.thread(Some(&first.id), MODEL).unwrap();
         assert_eq!(thread.id, first.id);
         assert_eq!(thread.history_digest, history_digest);
-        let next = resumed.turn(&thread.id, INPUT, &AtomicBool::new(false), |_| ()).unwrap();
+        let next = resumed.turn(&thread.id, INPUT, &AtomicBool::new(false), || ()).unwrap();
         assert_eq!(next, TurnOutcome::Completed {
             turn_id: "fixture-next-turn".into(), text: ANSWER.into(),
             history_digest: append_history(history_digest, "fixture-next-turn", INPUT, &["Checking.".into()], ANSWER),
@@ -628,6 +817,10 @@ mod tests {
         assert_ne!(edited.thread(Some(&first.id), MODEL).unwrap().history_digest, history_digest);
         let mut unfinished = fixture("unfinished-history");
         assert!(matches!(unfinished.thread(Some(&first.id), MODEL), Err(RpcError::Protocol)));
+        for mode in ["resume-foreign-warning", "resume-foreign-usage"] {
+            let mut server = fixture(mode);
+            assert!(matches!(server.thread(Some(&first.id), MODEL), Err(RpcError::Protocol)), "{mode}");
+        }
     }
 
     #[test]
@@ -637,11 +830,11 @@ mod tests {
             let mut server = fixture(mode);
             let thread = server.thread(None, MODEL).unwrap();
             let cancel = AtomicBool::new(false);
-            assert_eq!(server.turn(&thread.id, INPUT, &cancel, |_| cancel.store(true, Ordering::Release)), expected);
+            assert_eq!(server.turn(&thread.id, INPUT, &cancel, || cancel.store(true, Ordering::Release)), expected);
         }
         let mut server = fixture("no-send");
         let thread = server.thread(None, MODEL).unwrap();
-        assert_eq!(server.turn(&thread.id, INPUT, &AtomicBool::new(true), |_| unreachable!()),
+        assert_eq!(server.turn(&thread.id, INPUT, &AtomicBool::new(true), || unreachable!()),
             Ok(TurnOutcome::Cancelled));
         assert!(server.request("account/read", json!({})).is_ok());
     }
@@ -650,15 +843,16 @@ mod tests {
     fn codex_rpc_fails_closed_on_unexpected_effects_and_lost_turns() {
         let mut warning = fixture("unknown-warning");
         assert!(matches!(warning.thread(None, MODEL), Err(RpcError::Protocol)));
-        for mode in ["approval", "tool", "remote-control", "foreign", "early-terminal", "changed-delta", "disconnect"] {
+        for mode in ["approval", "tool", "remote-control", "foreign", "early-terminal", "changed-delta",
+            "disconnect", "unknown-notification", "internal-notification", "notification-shaped-request"] {
             let mut server = fixture(mode);
             let thread = server.thread(None, MODEL).unwrap();
-            assert_eq!(server.turn(&thread.id, INPUT, &AtomicBool::new(false), |_| ()),
+            assert_eq!(server.turn(&thread.id, INPUT, &AtomicBool::new(false), || ()),
                 Err(RpcError::OutcomeUnknown), "{mode}");
         }
         let mut server = fixture("rejection");
         let thread = server.thread(None, MODEL).unwrap();
-        assert_eq!(server.turn(&thread.id, INPUT, &AtomicBool::new(false), |_| ()),
+        assert_eq!(server.turn(&thread.id, INPUT, &AtomicBool::new(false), || ()),
             Err(RpcError::Rejected));
         for mode in ["network", "queued"] {
             assert!(matches!(fixture(mode).thread(None, MODEL), Err(RpcError::Protocol)), "{mode}");
@@ -688,41 +882,49 @@ struct Stream {
     open: HashMap<String, (Phase, String)>,
     finished: std::collections::HashSet<String>,
     commentary: Vec<String>,
-    final_answer: Option<String>,
+    final_answer: Option<(String, String)>,
+    moderation_target: Option<String>,
 }
 
 impl Stream {
     fn event(
-        &mut self, frame: &Value, thread_id: &str, turn_id: &str, input: &str,
-        show_delta: &mut impl FnMut(&str),
+        &mut self, method: &str, params: &Value, thread_id: &str, turn_id: &str, input: &str,
+        answer_delta: &mut impl FnMut(),
     ) -> Result<Option<TurnOutcome>> {
-        let params = &frame["params"];
         let active_scope = params["threadId"] == thread_id && params["turnId"] == turn_id;
-        match frame["method"].as_str() {
-            Some("account/rateLimits/updated" | "configWarning" | "deprecationNotice") => (),
-            Some("remoteControl/status/changed") if disabled_remote_control(params) => (),
-            Some("thread/status/changed") if params["threadId"] == thread_id => {
+        match method {
+            _ if global_information(method, params) || thread_information(method, params, thread_id) => (),
+            "remoteControl/status/changed" if disabled_remote_control(params) => (),
+            "thread/status/changed" if params["threadId"] == thread_id => {
                 let status = &params["status"];
                 if status["type"] != "idle" && !(status["type"] == "active" &&
                     status["activeFlags"].as_array().is_some_and(Vec::is_empty)) {
                     return Err(RpcError::Protocol);
                 }
             }
-            Some("thread/started") if params["thread"]["id"] == thread_id
+            "thread/started" if params["thread"]["id"] == thread_id
                 && params["thread"]["status"]["type"] == "idle" && !self.started => (),
-            Some("turn/started") if params["threadId"] == thread_id && params["turn"]["id"] == turn_id
+            "turn/started" if params["threadId"] == thread_id && params["turn"]["id"] == turn_id
                 && params["turn"]["status"] == "inProgress" && !self.started => {
                     self.started = true;
                 }
-            Some("error") if active_scope && params["willRetry"] == false => {
+            "error" if active_scope && params["willRetry"] == false => {
                 self.saw_error = true;
             }
-            Some("thread/tokenUsage/updated" | "item/reasoning/summaryTextDelta"
-                | "item/reasoning/summaryPartAdded" | "item/reasoning/textDelta") if active_scope => (),
-            Some("item/started" | "item/completed") if active_scope && self.started => {
+            "thread/tokenUsage/updated" | "item/reasoning/summaryTextDelta"
+                | "item/reasoning/summaryPartAdded" | "item/reasoning/textDelta" if active_scope => (),
+            "turn/moderationMetadata" if active_scope && self.started => {
+                if let Some(item) = notifications::moderation_target(&params["metadata"])? {
+                    if self.moderation_target.as_deref().is_some_and(|previous| previous != item) {
+                        return Err(RpcError::Protocol);
+                    }
+                    self.moderation_target = Some(item.to_owned());
+                }
+            }
+            "item/started" | "item/completed" if active_scope && self.started => {
                 let item = &params["item"];
                 let item_id = valid_id(&item["id"])?;
-                let started = frame["method"] == "item/started";
+                let started = method == "item/started";
                 match item["type"].as_str() {
                     Some("userMessage") if user_text(item)? == input => (),
                     Some("reasoning") => (),
@@ -750,7 +952,7 @@ impl Stream {
                             match phase {
                                 Phase::Commentary => self.commentary.push(text.to_owned()),
                                 Phase::Answer if !text.trim().is_empty() => {
-                                    self.final_answer = Some(text.to_owned());
+                                    self.final_answer = Some((item_id.to_owned(), text.to_owned()));
                                 }
                                 _ => return Err(RpcError::Protocol),
                             }
@@ -759,28 +961,28 @@ impl Stream {
                     _ => return Err(RpcError::Protocol),
                 }
             }
-            Some("item/agentMessage/delta") if active_scope && self.started => {
+            "item/agentMessage/delta" if active_scope && self.started => {
                 let item_id = valid_id(&params["itemId"])?;
                 let delta = text_value(&params["delta"], MAX_ANSWER_BYTES)?;
                 let (phase, text) = self.open.get_mut(item_id).ok_or(RpcError::Protocol)?;
                 if text.len() + delta.len() > MAX_ANSWER_BYTES { return Err(RpcError::Protocol); }
                 text.push_str(delta);
-                if *phase == Phase::Answer { show_delta(delta); }
+                if *phase == Phase::Answer && !delta.is_empty() { answer_delta(); }
             }
-            Some("turn/completed") if params["threadId"] == thread_id && params["turn"]["id"] == turn_id => {
+            "turn/completed" if params["threadId"] == thread_id && params["turn"]["id"] == turn_id => {
                 let turn = &params["turn"];
                 let outcome = match turn["status"].as_str() {
                     Some("failed") => TurnOutcome::Failed,
                     Some("interrupted") if turn["error"].is_null() => TurnOutcome::Cancelled,
                     Some("completed") if self.started && !self.saw_error && self.open.is_empty()
                         && turn["error"].is_null() => {
-                            let text = self.final_answer.take().ok_or(RpcError::Protocol)?;
-                            let history_digest = append_history(base_history_digest(), turn_id,
-                                input, &self.commentary, &text);
-                            let items = turn["items"].as_array().ok_or(RpcError::Protocol)?;
-                            if !items.is_empty() && history(&json!([turn]))? != history_digest {
+                            let (item_id, text) = self.final_answer.take().ok_or(RpcError::Protocol)?;
+                            if self.moderation_target.as_deref().is_some_and(|target| target != item_id) {
                                 return Err(RpcError::Protocol);
                             }
+                            let history_digest = append_history(base_history_digest(), turn_id,
+                                input, &self.commentary, &text);
+                            validate_terminal_items(turn, &item_id, &text, history_digest)?;
                             TurnOutcome::Completed { turn_id: turn_id.to_owned(), text, history_digest }
                         }
                     _ => return Err(RpcError::Protocol),
@@ -797,7 +999,7 @@ impl Stream {
 impl AppServer {
     pub(crate) fn turn(
         &mut self, thread_id: &str, text: &str, cancel: &AtomicBool,
-        mut on_delta: impl FnMut(&str),
+        mut on_answer_delta: impl FnMut(),
     ) -> Result<TurnOutcome> {
         if self.thread_id.as_deref() != Some(thread_id) || self.attempted || text.is_empty()
             || text.len() > MAX_ANSWER_BYTES
@@ -819,6 +1021,8 @@ impl AppServer {
         let post_wire = |_| RpcError::OutcomeUnknown;
         let mut early = VecDeque::new();
         let mut early_bytes = 0;
+        #[cfg(test)]
+        let trace_live = std::env::var_os("DATAFORGE_CHAT_LIVE_TURN").is_some();
         let turn_id = loop {
             if Instant::now() >= deadline { return Err(RpcError::OutcomeUnknown); }
             let until = if cancel.load(Ordering::Acquire) {
@@ -827,19 +1031,26 @@ impl AppServer {
                 deadline
             };
             let Some(frame) = self.receive(until).map_err(post_wire)? else { continue; };
-            if frame.get("id").is_some() {
-                let response = match rpc_result(frame, start_id) {
-                    Err(RpcError::Rejected) if early.iter().all(|event: &Value| {
-                        matches!(event["method"].as_str(), Some("account/rateLimits/updated"
-                            | "configWarning" | "deprecationNotice"))
-                    }) => return Err(RpcError::Rejected),
-                    other => other.map_err(post_wire)?,
-                };
-                let turn = &response["turn"];
-                if turn["status"] != "inProgress" || !turn["error"].is_null() {
+            match inbound(&frame) {
+                Inbound::Reply => {
+                    let response = match rpc_result(frame, start_id) {
+                        Err(RpcError::Rejected) if early.iter().all(|event| {
+                            matches!(inbound(event), Inbound::Notification(method)
+                                if global_information(method, &event["params"]))
+                        }) => return Err(RpcError::Rejected),
+                        other => other.map_err(post_wire)?,
+                    };
+                    let turn = &response["turn"];
+                    if turn["status"] != "inProgress" || !turn["error"].is_null() {
+                        return Err(RpcError::OutcomeUnknown);
+                    }
+                    break valid_id(&turn["id"]).map_err(post_wire)?.to_owned();
+                }
+                Inbound::Notification(_) => (),
+                Inbound::ServerRequest | Inbound::Invalid => {
+                    report_rejected_frame("turn/start", &frame);
                     return Err(RpcError::OutcomeUnknown);
                 }
-                break valid_id(&turn["id"]).map_err(post_wire)?.to_owned();
             }
             early_bytes += frame.to_string().len();
             if early.len() >= MAX_EARLY_EVENTS || early_bytes > MAX_EARLY_BYTES {
@@ -867,27 +1078,47 @@ impl AppServer {
                 },
             };
             events += 1;
-            if frame.get("id").is_some() {
-                match interrupt.as_mut() {
-                    Some((id, acknowledged)) if !*acknowledged => {
-                        if frame.get("method").is_some() || frame["id"] != *id {
-                            return Err(RpcError::OutcomeUnknown);
-                        }
-                        match rpc_result(frame, *id) {
-                            Ok(result) if result.as_object().is_some_and(serde_json::Map::is_empty) =>
-                                *acknowledged = true,
-                            // A race with the terminal event can reject the stop request.
-                            Err(RpcError::Rejected) => *acknowledged = true,
-                            _ => return Err(RpcError::OutcomeUnknown),
-                        }
-                    }
-                    _ => return Err(RpcError::OutcomeUnknown),
+            let method = match inbound(&frame) {
+                Inbound::Notification(method) => method,
+                Inbound::ServerRequest | Inbound::Invalid => {
+                    report_rejected_frame("turn", &frame);
+                    return Err(RpcError::OutcomeUnknown);
                 }
-                continue;
+                Inbound::Reply => {
+                    match interrupt.as_mut() {
+                        Some((id, acknowledged)) if !*acknowledged => {
+                            if frame["id"] != *id {
+                                return Err(RpcError::OutcomeUnknown);
+                            }
+                            match rpc_result(frame, *id) {
+                                Ok(result) if result.as_object().is_some_and(serde_json::Map::is_empty) =>
+                                    *acknowledged = true,
+                                // A race with the terminal event can reject the stop request.
+                                Err(RpcError::Rejected) => *acknowledged = true,
+                                _ => return Err(RpcError::OutcomeUnknown),
+                            }
+                        }
+                        _ => return Err(RpcError::OutcomeUnknown),
+                    }
+                    continue;
+                }
+            };
+            if self.historical_usage(method, &frame["params"]) { continue; }
+            let outcome = stream.event(method, &frame["params"], thread_id, &turn_id, text,
+                &mut || if !cancel.load(Ordering::Acquire) { on_answer_delta(); });
+            if outcome.is_err() { report_rejected_frame("turn", &frame); }
+            #[cfg(test)]
+            if trace_live && outcome.is_ok() && frame["method"] == "thread/tokenUsage/updated" {
+                let last = &frame["params"]["tokenUsage"]["last"];
+                println!("turn token usage: {}", json!({
+                    "inputTokens":last["inputTokens"].as_u64(),
+                    "cachedInputTokens":last["cachedInputTokens"].as_u64(),
+                    "outputTokens":last["outputTokens"].as_u64(),
+                    "reasoningOutputTokens":last["reasoningOutputTokens"].as_u64(),
+                    "totalTokens":last["totalTokens"].as_u64(),
+                }));
             }
-            let outcome = stream.event(&frame, thread_id, &turn_id, text, &mut |delta| {
-                if !cancel.load(Ordering::Acquire) { on_delta(delta); }
-            }).map_err(post_wire)?;
+            let outcome = outcome.map_err(post_wire)?;
             if let Some(outcome) = outcome {
                 return Ok(match outcome {
                     TurnOutcome::Completed { turn_id, text: answer, .. } => TurnOutcome::Completed {
