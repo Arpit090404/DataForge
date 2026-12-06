@@ -1,10 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { History, MessageSquare, Send } from 'lucide-react';
 import { selectedModel, storedAuditModel, type CodexDiagnostic } from './aiProvidersStatus';
 import { conversationError, type TurnDisclosure } from './conversations';
 import { Button } from './components/ui/button';
-import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from './components/ui/dialog';
+import { Dialog, DialogBody, DialogContent, DialogDescription, DialogHeader, DialogTitle } from './components/ui/dialog';
+import { Item, ItemActions, ItemContent, ItemMedia, ItemTitle } from './components/ui/item';
 import { ChoiceSelect } from './components/ui/select';
+import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceIcon, TraceLine, TraceTitle } from './components/ui/trace';
 
 export function ConversationDisclosureDialog({ projectId, id, question, onClose, onAuthorize }: {
   projectId: string;
@@ -95,31 +98,49 @@ export function ConversationDisclosureDialog({ projectId, id, question, onClose,
           <h3>Exact outbound context</h3>
           <p>{preview.recipient}</p>
           <pre tabIndex={0} aria-label="Message to send">{preview.text}</pre>
-          <p>{preview.includes_history
-            ? 'This request includes recent saved messages from this conversation.'
-            : 'This request includes the new message only.'}</p>
+          <Trace>
+            <TraceCollapsible>
+              <TraceCollapsibleTrigger>
+                <TraceLine><TraceTitle>Context sources</TraceTitle></TraceLine>
+              </TraceCollapsibleTrigger>
+              <TraceCollapsibleContent>
+                <Trace>
+                  <TraceLine><TraceIcon><MessageSquare/></TraceIcon><TraceTitle>New message</TraceTitle></TraceLine>
+                  {preview.includes_history && <TraceLine>
+                    <TraceIcon><History/></TraceIcon><TraceTitle>Recent saved messages from this conversation</TraceTitle>
+                  </TraceLine>}
+                </Trace>
+              </TraceCollapsibleContent>
+            </TraceCollapsible>
+          </Trace>
+          {!preview.includes_history && <p>This request includes the new message only.</p>}
         </section> : !failure && <p role="status">Preparing disclosure…</p>}
         {!replaceThread && preview?.includes_history && <div>
           <Button type="button" variant="ghost" onClick={() => { resetPreview(); setReplaceThread(true); }}>
             Omit saved messages
           </Button>
         </div>}
-        <fieldset className="audit-disclosure-consent" disabled={!grant}>
-          <legend>Authorization for this turn</legend>
-          <p>The installed Codex harness runs with your Windows account permissions and may read files beyond this preview.</p>
-          <p>DataForge checks ChatGPT subscription allowance and purchased credits before dispatch. Additional charges are still possible.</p>
-          <label className="ai-provider-confirm"><input type="checkbox" checked={approved} onChange={event => setApproved(event.target.checked)}/>
-            <span>I approve this disclosure and accept the harness permissions and spending risk.</span></label>
-          <label className="ai-provider-confirm"><input type="checkbox" checked={reloadOff} onChange={event => setReloadOff(event.target.checked)}/>
-            <span>I verified that automatic credit reload is off in my ChatGPT account.</span></label>
-        </fieldset>
+        <Item variant="outline" size="sm" className="chat-disclosure-confirmation">
+          <ItemMedia variant="icon"><Send aria-hidden="true"/></ItemMedia>
+          <ItemContent>
+            <ItemTitle>Authorization for this turn</ItemTitle>
+            <fieldset className="audit-disclosure-consent" aria-label="Confirm disclosure and spending controls" disabled={!grant}>
+              <p>The installed Codex harness runs with your Windows account permissions and may read files beyond this preview.</p>
+              <p>DataForge checks ChatGPT subscription allowance and purchased credits before dispatch. Additional charges are still possible.</p>
+              <label className="ai-provider-confirm"><input type="checkbox" checked={approved} onChange={event => setApproved(event.target.checked)}/>
+                <span>I approve this disclosure and accept the harness permissions and spending risk.</span></label>
+              <label className="ai-provider-confirm"><input type="checkbox" checked={reloadOff} onChange={event => setReloadOff(event.target.checked)}/>
+                <span>I verified that automatic credit reload is off in my ChatGPT account.</span></label>
+            </fieldset>
+          </ItemContent>
+          <ItemActions className="chat-disclosure-actions">
+            <Button type="button" variant="ghost" disabled={!preview && !failure} onClick={refresh}>Refresh preview</Button>
+            <Button ref={close} type="button" onClick={onClose}>Cancel</Button>
+            <Button type="button" variant="primary" disabled={!grant || !approved || !reloadOff}
+              onClick={() => { if (grant && approved && reloadOff) onAuthorize(grant, reloadOff); }}>Authorize and send</Button>
+          </ItemActions>
+        </Item>
       </DialogBody>
-      <DialogFooter>
-        <Button ref={close} type="button" onClick={onClose}>Cancel</Button>
-        <Button type="button" variant="ghost" disabled={!preview && !failure} onClick={refresh}>Refresh preview</Button>
-        <Button type="button" variant="primary" disabled={!grant || !approved || !reloadOff}
-          onClick={() => { if (grant && approved && reloadOff) onAuthorize(grant, reloadOff); }}>Authorize and send</Button>
-      </DialogFooter>
     </DialogContent>
   </Dialog>;
 }

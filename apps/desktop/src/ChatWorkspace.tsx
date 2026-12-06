@@ -1,14 +1,19 @@
 import { useLayoutEffect, useRef, useState } from 'react';
-import { ArrowUp, ChevronDown, Ellipsis, MessageSquare, Pencil, Plus, Square, Trash2 } from 'lucide-react';
+import { ArrowUp, ChevronDown, CircleCheck, Ellipsis, MessageSquare, Pencil, Plus, Save, Square, Trash2 } from 'lucide-react';
 import type { Conversations, ConversationSummary, ConversationTurn } from './conversations';
 import { ConversationDisclosureDialog } from './ConversationDisclosureDialog';
+import { Markdown } from './Markdown';
 import { Badge } from './components/ui/badge';
 import { Button, IconButton } from './components/ui/button';
 import { ConfirmationDialog, Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader, DialogTitle } from './components/ui/dialog';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from './components/ui/dropdown-menu';
 import { Input } from './components/ui/input';
+import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from './components/ui/prompt-input/input-group';
+import { Bubble, BubbleContent } from './components/ui/bubble';
+import { Message, MessageContent, MessageHeader } from './components/ui/message';
+import { MessageScroller, MessageScrollerButton, MessageScrollerContent, MessageScrollerItem, MessageScrollerProvider, MessageScrollerViewport } from './components/ui/message-scroller';
 import { SidebarMenuButton, SidebarMenuItem, SidebarMenuSub, SidebarMenuSubItem } from './components/ui/sidebar';
-import { Textarea } from './components/ui/textarea';
+import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceIcon, TraceLine, TraceTitle } from './components/ui/trace';
 
 type ChatActions = Conversations & { start: () => void };
 type Edit = { kind: 'rename' | 'delete'; item: ConversationSummary };
@@ -99,15 +104,10 @@ export function ChatSidebar({ chat, enabled, visible, onOpen, errorMessage }: {
 export function ChatWorkspace({ chat, onAddSource }: { chat: ChatActions; onAddSource?: () => void }) {
   const active = chat.active;
   const [disclosure, setDisclosure] = useState<{ id: string; question: string } | null>(null);
-  const transcript = useRef<HTMLDivElement>(null);
   const composer = useRef<HTMLTextAreaElement>(null);
   const stopButton = useRef<HTMLButtonElement>(null);
-  const messages = active?.messages;
   const reply = chat.reply;
   const replyToken = reply?.token;
-  useLayoutEffect(() => {
-    if (transcript.current) transcript.current.scrollTop = transcript.current.scrollHeight;
-  }, [active?.id, messages?.length, replyToken]);
   useLayoutEffect(() => { setDisclosure(null); }, [active?.id]);
   useLayoutEffect(() => {
     if (reply?.ready) stopButton.current?.focus();
@@ -130,70 +130,100 @@ export function ChatWorkspace({ chat, onAddSource }: { chat: ChatActions; onAddS
     void chat.submit()?.then(() => composer.current?.focus());
   }
 
+  const empty = active.messages.length === 0 && !reply;
+  const canSend = !chat.pending && !reply && !!chat.draft.trim();
+  const replyStatus = reply?.stopping ? 'Stop requested. Waiting for Codex.'
+    : reply?.ready ? 'Codex turn in progress…' : 'Preparing Codex turn…';
+
   return <section className="chat-workspace" aria-labelledby="chat-title">
     <header className="chat-header">
       <h1 id="chat-title" title={active.title}>{active.title}</h1>
     </header>
-    <div className="chat-transcript" ref={transcript} tabIndex={0} aria-label="Conversation messages">
-      {active.messages.length || reply ? <ol className="chat-thread">
-        {active.messages.map(message => {
-          const turn = active.turns.find(turn => turn.id === message.turn_id);
-          const notice = message.role === 'user' && turn ? turnNotice[turn.status] : undefined;
-          return <li key={message.id} className="chat-message" data-role={message.role}>
-          <div className="chat-message-meta">
-            <strong>{message.role === 'user' ? 'You' : 'Assistant'}</strong>
-            <time dateTime={message.created_at} title={new Date(message.created_at).toLocaleString()}>
-              {new Date(message.created_at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}
-            </time>
-          </div>
-          <div className="chat-message-body">{message.text}</div>
-          {notice && <div className="mt-[var(--space-1)] text-end"><Badge variant={notice.variant}>{notice.label}</Badge></div>}
-          </li>;
-        })}
-        {reply?.text && <li className="chat-message" data-role="assistant">
-          <div className="chat-message-meta"><strong>Assistant</strong><span>Draft reply</span></div>
-          <div className="chat-message-body">{reply.text}</div>
-        </li>}
-      </ol> : <div className="mode-empty chat-empty">
+    <div className="chat-conversation" data-empty={empty}>
+      {!empty ? <MessageScrollerProvider key={active.id} autoScroll defaultScrollPosition="end">
+        <MessageScroller className="chat-transcript-frame">
+          <MessageScrollerViewport className="chat-transcript" tabIndex={0} aria-label="Conversation messages">
+            <MessageScrollerContent className="chat-thread">
+              {active.messages.map(message => {
+                const turn = active.turns.find(turn => turn.id === message.turn_id);
+                const user = message.role === 'user';
+                const notice = user && turn ? turnNotice[turn.status] : undefined;
+                return <MessageScrollerItem key={message.id} messageId={message.id}>
+                  <Message align={user ? 'end' : 'start'} className="chat-message" data-role={message.role}>
+                    <MessageContent>
+                      <MessageHeader className="chat-message-meta">
+                        <strong>{user ? 'You' : 'Assistant'}</strong>
+                        <time dateTime={message.created_at} title={new Date(message.created_at).toLocaleString()}>
+                          {new Date(message.created_at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}
+                        </time>
+                      </MessageHeader>
+                      {user ? <Bubble align="end" variant="muted" className="chat-user-bubble">
+                        <BubbleContent className="chat-message-body">{message.text}</BubbleContent>
+                      </Bubble> : <div className="chat-response"><Markdown text={message.text}/></div>}
+                      {notice && <div data-slot="chat-turn-notice"><Badge variant={notice.variant}>{notice.label}</Badge></div>}
+                      {!user && turn?.status === 'completed' && <CompletedTurnTrace/>}
+                    </MessageContent>
+                  </Message>
+                </MessageScrollerItem>;
+              })}
+              {reply && <MessageScrollerItem messageId={`pending-${reply.token}`}>
+                <Message className="chat-message" data-role="assistant"><MessageContent>
+                  <Trace><TraceLine status="running" role="status"><TraceTitle>{replyStatus}</TraceTitle></TraceLine></Trace>
+                  {reply.text && <>
+                    <MessageHeader className="chat-message-meta"><strong>Assistant</strong><span>Draft reply</span></MessageHeader>
+                    <div className="chat-message-body">{reply.text}</div>
+                  </>}
+                </MessageContent></Message>
+              </MessageScrollerItem>}
+            </MessageScrollerContent>
+          </MessageScrollerViewport>
+          <MessageScrollerButton aria-label="Jump to latest message"/>
+        </MessageScroller>
+      </MessageScrollerProvider> : <div className="chat-first-prompt">
         <MessageSquare aria-hidden="true"/>
-        <h2>What are you investigating?</h2>
-        <p>Save a question or a note to start the conversation.</p>
+        <h2>What would you like to investigate?</h2>
       </div>}
-    </div>
-    <form className="chat-composer" onSubmit={event => { event.preventDefault(); save(); }}>
-      {chat.replyError && <p className="inline-error" role="alert">{chat.replyError.message}</p>}
-      <div className="chat-composer-box">
-        <Textarea ref={composer} aria-label="Message" aria-describedby="chat-local-status" rows={3} maxLength={16384} value={chat.draft}
-          readOnly={chat.pending} placeholder="Write a question or note…"
-          onChange={event => chat.setDraft(event.target.value)}
-          onKeyDown={event => {
-            if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.nativeEvent.isComposing) {
+      <form className="chat-composer" onSubmit={event => {
+        event.preventDefault();
+        if (canSend) setDisclosure({ id: active.id, question: chat.draft });
+      }}>
+        {chat.replyError && <p className="inline-error" role="alert">{chat.replyError.message}</p>}
+        <InputGroup>
+          <InputGroupTextarea ref={composer} aria-label="Message" className="p-3" maxLength={16384} value={chat.draft}
+            readOnly={chat.pending} placeholder="Ask a question or write a note…"
+            onChange={event => chat.setDraft(event.target.value)}
+            onKeyDown={event => {
+              if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return;
               event.preventDefault();
-              save();
-            }
-          }}/>
-        <div className="chat-composer-actions flex-wrap">
-          <span id="chat-local-status" role="status">
-            {reply ? reply.stopping ? 'Stop requested. Waiting for Codex.'
-              : reply.ready ? 'Codex turn in progress…' : 'Preparing Codex turn…'
-              : 'Save to this project or review a Codex send.'}
-          </span>
-          <div className="flex flex-wrap justify-end gap-[var(--space-2)]">
-            {reply ? <Button ref={stopButton} type="button" size="small" disabled={!reply.ready || reply.stopping} onClick={() => void chat.stopReply()}>
-              <Square aria-hidden="true"/> {reply.stopping ? 'Stopping…' : 'Stop reply'}
-            </Button> : <>
-              <Button type="submit" variant="secondary" size="small" loading={chat.pending} disabled={!chat.draft.trim()}>
-                Save locally
-              </Button>
-              <Button type="button" variant="primary" size="small" disabled={chat.pending || !chat.draft.trim()}
-                onClick={() => setDisclosure({ id: active.id, question: chat.draft })}>
-                <ArrowUp aria-hidden="true"/> Send to Codex
-              </Button>
-            </>}
-          </div>
-        </div>
-      </div>
-    </form>
+              if ((event.ctrlKey || event.metaKey) && canSend) save();
+              else event.currentTarget.form?.requestSubmit();
+            }}/>
+          <InputGroupAddon align="block-end">
+            <DropdownMenu>
+              <DropdownMenuTrigger render={<InputGroupButton size="icon-sm" variant="outline" className="rounded-full" aria-label="Prompt actions" title="Prompt actions" disabled={chat.pending}/> }>
+                <Plus aria-hidden="true"/>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="start">
+                <DropdownMenuItem disabled={!canSend} onClick={save}><Save aria-hidden="true"/> Save locally</DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+            <InputGroupButton size="sm" variant="outline" className="ml-auto" aria-label="Model selection unavailable in composer" disabled>
+              Model <ChevronDown aria-hidden="true"/>
+            </InputGroupButton>
+            <InputGroupButton size="sm" variant="outline" aria-label="Effort: Low, selection unavailable" disabled>
+              <span className="text-muted-foreground">Effort</span> Low <ChevronDown aria-hidden="true"/>
+            </InputGroupButton>
+            {reply ? <InputGroupButton ref={stopButton} size="icon-sm" className="rounded-full" variant="default" aria-label={reply.stopping ? 'Stopping…' : 'Stop reply'}
+              title="Stop reply" disabled={!reply.ready || reply.stopping} onClick={() => void chat.stopReply()}>
+              <Square aria-hidden="true"/>
+            </InputGroupButton> : <InputGroupButton size="icon-sm" className="rounded-full" type="submit" variant="default" aria-label="Send to Codex"
+              title="Review and send to Codex" disabled={!canSend}>
+              <ArrowUp aria-hidden="true"/>
+            </InputGroupButton>}
+          </InputGroupAddon>
+        </InputGroup>
+      </form>
+    </div>
     {disclosure?.id === active.id && <ConversationDisclosureDialog projectId={active.project_id} id={active.id}
       question={disclosure.question}
       onClose={() => setDisclosure(null)}
@@ -201,4 +231,20 @@ export function ChatWorkspace({ chat, onAddSource }: { chat: ChatActions; onAddS
         if (chat.startReply(active.id, disclosure.question, grant, reloadOff)) setDisclosure(null);
       }}/>}
   </section>;
+}
+
+function CompletedTurnTrace() {
+  return <Trace>
+    <TraceCollapsible>
+      <TraceCollapsibleTrigger>
+        <TraceLine><TraceIcon><CircleCheck/></TraceIcon><TraceTitle>Turn activity</TraceTitle></TraceLine>
+      </TraceCollapsibleTrigger>
+      <TraceCollapsibleContent>
+        <Trace>
+          <TraceLine><TraceTitle>Question saved to this conversation</TraceTitle></TraceLine>
+          <TraceLine><TraceTitle>Codex reply received and saved</TraceTitle></TraceLine>
+        </Trace>
+      </TraceCollapsibleContent>
+    </TraceCollapsible>
+  </Trace>;
 }

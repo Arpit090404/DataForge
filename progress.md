@@ -1,5 +1,19 @@
 # DataForge progress
 
+## Chat interface components
+
+The composer now uses the upstream Base Rhea Input Group, Button, and Textarea from the official shadcn Prompt Input demo. It uses DataForge's semantic palette with the demo's 512 px maximum width, 16 px corners, 32 px icon buttons, and 14 px desktop text. Model and Effort are visible and disabled. All eight synthetic browser checks passed, including the measured prompt dimensions and the existing guarded send flow.
+
+The Chat composer now follows the shadcn Prompt Input example with a growing textarea and round controls. The plus menu saves a local note, and the submit arrow or Enter opens the existing Codex disclosure. Shift+Enter preserves multiline entry, and the arrow becomes Stop during a turn. Model selection stays in disclosure, and file attachments are outside the current Chat contract. Synthetic Chrome checks passed at 900 × 600 and 1440 × 900, including keyboard submission, local save, omission of saved context, cancel, failed, blocked, and preflight stop. No live inference ran.
+
+The new-chat screen centers the opening question with the composer. The same composer docks below the transcript after the first save or send. Headless Chrome verified centering at 900 × 600 and 1440 × 900 and passed all six synthetic flow cases. The updated Windows release opened its main window after rebuilding (SHA-256 `6138D6FF0E5CF3CCD82E095D58DE53497B4288A1BB5CB633FD7A40A9B75E291E`).
+
+Chat uses shadcn's Base UI Prompt Input, Message, and Confirmation compositions with DataForge's shared tokens and controls. Message Scroller follows the live edge and provides a jump to the latest message. The shared Markdown renderer formats saved assistant replies. The Chain of Thought composition presents host-observed turn activity through Trace. The disclosure's Sources list shows the new message and any included saved conversation history. Provider reasoning and verified answer citations are unavailable in this slice. Exact preview, both consent acknowledgements, local saving, and stop behavior stay in the existing guarded flow.
+
+The rendered synthetic fixture passed completion, omit-history, cancellation, uncertain outcome, blocked provider, and stop-before-dispatch cases. It also checked Markdown rendering, recorded activity, and disclosure sources. Reviewed the transcript at 900 × 700 and 1440 × 900 and the confirmation at 900 × 700. Impeccable's detector reported no findings for the two Chat surfaces. No live inference ran.
+
+The Windows release rebuilt successfully with the same temporary Vite runner override. The frontend checks, TypeScript, Vite, and optimized Rust build passed. The updated `dataforge.exe` is 43,136,512 bytes (SHA-256 `618103C3EA0C13D9F93E0035D88B029C95D259CA7EFF3D83A33AA91311DFC07B`).
+
 ## Guarded Codex exec Chat
 
 Chat now uses the guarded exec launch and bounded JSONL subprocess reader already used by Analytical Audit. The Audit schema and evidence validation remain in its review path. Chat receives ordinary assistant text after a successful terminal event and exit. The host verifies fresh native ChatGPT subscription admission and provider identity, claims the exact disclosure in SQLite, and saves the assistant answer atomically. Stop terminates the managed process tree. App Server conversation compatibility work is paused, with legacy binding records left in place. The shared provider probe still uses metadata-only App Server requests for subscription and configuration checks.
