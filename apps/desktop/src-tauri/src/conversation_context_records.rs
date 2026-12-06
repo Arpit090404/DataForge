@@ -238,17 +238,18 @@ fn table(value: &Value, limitations: &mut Vec<&'static str>) -> Option<Value> {
 fn output(conn: &Connection, run: &Execution, metadata: &Value, record: &mut Value, limitations: &mut Vec<&'static str>) -> Result<()> {
     let row = conn.query_row(
         "SELECT o.block_id,o.payload_hash,length(b.payload),CASE WHEN length(b.payload)<=?2 THEN b.payload END,
-            c.content,c.language FROM code_execution_outputs o LEFT JOIN code_output_blobs b ON b.hash=o.payload_hash
+            c.content,c.language,c.notebook_id FROM code_execution_outputs o LEFT JOIN code_output_blobs b ON b.hash=o.payload_hash
          LEFT JOIN notebook_blocks c ON c.id=o.block_id AND c.kind='code' WHERE o.execution_id=?1",
         params![run.id, OUTPUT_BYTES], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?,
             r.get::<_, Option<usize>>(2)?, r.get::<_, Option<Vec<u8>>>(3)?, r.get::<_, Option<String>>(4)?,
-            r.get::<_, Option<String>>(5)?)),
+            r.get::<_, Option<String>>(5)?, r.get::<_, Option<String>>(6)?)),
     ).optional().map_err(|_| storage_error())?;
-    let Some((block, hash, length, bytes, current_code, current_language)) = row else {
+    let Some((block, hash, length, bytes, current_code, current_language, notebook_id)) = row else {
         limitations.push("stored_output_missing"); return Ok(())
     };
     record["output_hash"] = json!(hash);
     record["producer_cell_id"] = json!(block);
+    record["notebook_id"] = json!(notebook_id);
     let saved_code = metadata[if run.kind == "sql" { "sql" } else { "code" }].as_str();
     match (saved_code, current_code.as_deref()) {
         (_, None) => limitations.push("producer_cell_missing"),

@@ -25,6 +25,16 @@ const selectedContext = (owner: string) => (savedContext.get(owner) ?? []).map(s
   attachments.find(item => contextKey(item.selection) === contextKey(selection)) ?? { selection, label: 'Removed dataset', status: 'missing' });
 let messages: ConversationMessage[] = [];
 let turns: ConversationTurn[] = [];
+const evidenceId = `EV-chat-${'a'.repeat(64)}`;
+const unsupportedId = `EV-chat-${'b'.repeat(64)}`;
+if (fixtureMode.has('citations')) {
+  turns = [{ id: 'cited-turn', conversation_id: id, status: 'completed', sequence: 1, schema_version: 1, created_at: now, updated_at: now }];
+  messages = [{ id: 'cited-answer', conversation_id: id, turn_id: 'cited-turn', role: 'assistant', status: 'saved', sequence: 1, schema_version: 1, created_at: now,
+    text: `Revenue was 18 [${evidenceId}]. Unsupported [${unsupportedId}].`, citations: [
+      { evidence_id: evidenceId, verified: true, selection: { kind: 'dataset', id: 'dataset' }, label: 'Sales.csv', status: 'current' },
+      { evidence_id: unsupportedId, verified: false, selection: null, label: null, status: null },
+    ] }];
+}
 const detail = () => ({ ...summary, messages, turns });
 const callbacks = new Map<number, (event: unknown) => void>();
 let callbackId = 0;
@@ -37,7 +47,7 @@ function persistUser(text: string, status: ConversationTurn['status'], turnId = 
   turns = [...turns, { id: turnId, conversation_id: id, status, sequence: turns.length + 1,
     schema_version: 1, created_at: now, updated_at: now }];
   messages = [...messages, { id: 'message-' + messages.length, conversation_id: id, turn_id: turnId,
-    role: 'user', status: 'saved', text, sequence: messages.length + 1, schema_version: 1, created_at: now }];
+    role: 'user', status: 'saved', text, sequence: messages.length + 1, schema_version: 1, created_at: now, citations: [] }];
   return turnId;
 }
 
@@ -58,6 +68,9 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
       case 'list_conversations_v1': return fixtureMode.has('attachments') ? [summary, other] : [summary];
       case 'open_conversation_v1': return args?.id === other.id ? { ...other, messages: [], turns: [] } : detail();
       case 'get_conversation_context_state_v1': return { selected: selectedContext(String(args?.id)), limit: 8 };
+      case 'get_conversation_turn_evidence_v1': return fixtureMode.has('citations') ? [{ evidence_id: evidenceId,
+        selection: { kind: 'dataset', id: 'dataset' }, current_status: 'stale', snapshot: { status: 'current', name: 'Sales.csv',
+          cached_schema: { columns: [{ name: 'revenue', data_type: 'integer' }] }, limitations: [] } }] : [];
       case 'list_conversation_context_options_v1': return { has_more: false,
         items: attachments.filter(item => item.label.toLowerCase().includes(String(args?.query).trim().toLowerCase())) };
       case 'set_conversation_context_v1':
@@ -98,7 +111,7 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
         const turnId = persistUser(question, status, grantId);
         if (status === 'completed') {
           messages = [...messages, { id: 'final-reply', conversation_id: id, turn_id: turnId, role: 'assistant',
-            status: 'saved', text: '**Final** fixture reply.', sequence: messages.length + 1, schema_version: 1, created_at: now }];
+            status: 'saved', text: '**Final** fixture reply.', sequence: messages.length + 1, schema_version: 1, created_at: now, citations: [] }];
         }
         callback?.({ index: 2, end: true });
         return detail();
@@ -121,7 +134,7 @@ function Preview() {
       <button type="button" onClick={() => conversations.open(id)}>Open first</button>
       <button type="button" onClick={() => conversations.open(other.id)}>Open second</button>
     </div>}
-    <ChatWorkspace chat={{ ...conversations, start: () => {} }}/>
+    <ChatWorkspace chat={{ ...conversations, start: () => {} }} onNavigateEvidence={() => { document.documentElement.dataset.navigated = 'true'; }}/>
   </div>;
 }
 
@@ -196,6 +209,17 @@ if (fixtureMode.has('verify')) {
   }
 
   void (async () => {
+    if (fixtureMode.has('citations')) {
+      const cited = await waitFor('verified citation', () => button('Sales.csv, Dataset citation'));
+      check(!!document.querySelector('.chat-citation-unsupported'), 'Unsupported ID was rendered as verified evidence');
+      cited.focus();
+      cited.click();
+      await waitFor(`pinned historical preview (active=${document.activeElement?.getAttribute('aria-label')}, popup=${!!document.querySelector('[data-slot="hover-card-content"]')})`, () => document.body.textContent?.includes('Snapshot disclosed with this reply. Current source: stale.'));
+      check(document.body.textContent?.includes('revenue'), 'Pinned schema is missing from preview');
+      button('Open source')?.click();
+      check(document.documentElement.dataset.navigated === 'true', 'Citation did not navigate to source');
+      return;
+    }
     const composer = await waitFor('composer', () => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]'));
     const frame = await waitFor('conversation frame', () => document.querySelector('.chat-conversation'));
     const firstPrompt = await waitFor('first prompt', () => document.querySelector('.chat-first-prompt'));

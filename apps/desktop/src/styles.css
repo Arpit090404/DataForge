@@ -611,6 +611,12 @@ input[type="checkbox"]{accent-color:var(--color-accent)}
 .chat-message-body{white-space:pre-wrap;overflow-wrap:anywhere;font-size:var(--font-size-component);line-height:1.6}
 .chat-message .chat-user-bubble [data-slot="bubble-content"]{background:var(--color-surface);border-radius:var(--radius-large);padding:var(--space-3) var(--space-panel)}
 .chat-response .notebook-markdown{max-width:none;padding:0}
+.chat-citation-card{max-width:min(320px,calc(100vw - 2 * var(--space-4)));overflow-wrap:anywhere}
+.chat-citation-kind{color:var(--color-text-muted);font-size:var(--font-size-secondary)}
+.chat-citation-notices{display:flex;flex-wrap:wrap;gap:var(--space-1)}
+.chat-citation-preview{max-height:160px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;background:var(--color-code-surface);border-radius:var(--radius-default);padding:var(--space-2);font-size:var(--font-size-secondary)}
+.chat-citation-unsupported{display:inline-flex;align-items:center;gap:var(--space-1);color:var(--color-destructive);font-size:var(--font-size-secondary)}
+.chat-citation-unsupported svg{width:var(--icon-size-default);height:var(--icon-size-default)}
 .chat-composer{flex:none;width:min(100%, calc(40rem + 2 * var(--space-panel)));padding-bottom:var(--space-panel)}
 .chat-composer textarea[data-slot="input-group-control"]{max-height:30vh;outline:none}
 .chat-composer [data-slot="input-group"]:has(>textarea:focus-visible){border-color:transparent;box-shadow:none}

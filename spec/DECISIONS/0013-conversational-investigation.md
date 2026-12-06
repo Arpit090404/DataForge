@@ -11,7 +11,7 @@ Follow the trusted Bring Your Own Harness decision: Codex owns login and cloud i
 
 Conversation may read host-supplied, bounded records and propose application-defined typed DuckDB operations. Host code validates every tool request and result against the active project, investigation, grant, source version, and explicit analyst approval. Store the exact authorized operation in the existing investigation-step path; claim and execute through the existing analytical engine. The provider has no DataForge interface for arbitrary SQL/Python, Notebook execution or edits, audit initiation, filesystem access, or result publication. This limits DataForge tools, not Codex's own same-user capabilities. Do not describe a Codex approval event or prompt instruction as host enforcement.
 
-Publish answers and evidence links only after the matching terminal turn and host citation validation. Persist local status before provider effects, keep provisional stream text out of durable answers, reject duplicate/late events, and expose uncertain outcomes after process loss. `turn/interrupt` acknowledgement is a request; terminal status is separate. Reopening never silently resends a question, repeats an approved operation, or assumes Codex history is complete. The complete workflow and verification gates are in [CONVERSATIONAL_INVESTIGATION.md](../CONVERSATIONAL_INVESTIGATION.md).
+Publish answers and evidence links only after the matching terminal turn and host citation validation. Phase 7.4.3 classifies bracketed evidence IDs against projections pinned for the same turn inside the answer publication transaction. Saved answer text and immutable pins determine links on reopen; unsupported IDs remain visible as unsupported claims. Chat reads historical pins through a conversation-scoped command and compares current source status without replacing the disclosed snapshot. Persist local status before provider effects, keep provisional stream text out of durable answers, reject duplicate/late events, and expose uncertain outcomes after process loss. `turn/interrupt` acknowledgement is a request; terminal status is separate. Reopening never silently resends a question, repeats an approved operation, or assumes Codex history is complete. The complete workflow and verification gates are in [CONVERSATIONAL_INVESTIGATION.md](../CONVERSATIONAL_INVESTIGATION.md).
 
 ## Chat exec policy
 
@@ -45,7 +45,7 @@ Pin and probe the installed Codex/App Server protocol on supported Windows versi
 
 ## Consequences
 
-Schema 17's App Server binding table remains for existing projects. Chat exec does not read or update those bindings. Existing messages and past outcomes remain local. Grants expire in memory. Answer references require a future migration. Existing investigation evidence still identifies successful executions. Code revisions or audit observations will use separate stable references. Strict filesystem isolation, local AI, and broader provider support remain separate decisions.
+Schema 17's App Server binding table remains for existing projects. Chat exec does not read or update those bindings. Existing messages and past outcomes remain local. Grants expire in memory. Phase 7.4.3 derives citation links from saved answer text and schema 18 turn pins, so it requires no new migration. Existing investigation evidence still identifies successful executions. Code revisions or audit observations will use separate stable references. Strict filesystem isolation, local AI, and broader provider support remain separate decisions.
 
 ## References
 

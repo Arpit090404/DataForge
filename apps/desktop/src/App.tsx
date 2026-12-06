@@ -7,6 +7,7 @@ import { open, save } from '@tauri-apps/plugin-dialog';
 import { Button, IconButton } from './components/ui/button';
 import { Input } from './components/ui/input';
 import { ChatSidebar, ChatWorkspace } from './ChatWorkspace';
+import type { PinnedEvidence } from './ChatCitation';
 import { useConversations } from './conversations';
 import { InputGroupInput, SearchInputGroup } from './components/ui/input-group';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from './components/ui/dropdown-menu';
@@ -143,6 +144,8 @@ export default function App() {
   const [projectSession, setProjectSession] = useState(0);
   const [auditReportOpen, setAuditReportOpen] = useState(false);
   const [resultRevision, setResultRevision] = useState(0);
+  const [citationTarget, setCitationTarget] = useState<{ serial: number; notebookId: string; cellId: string } | null>(null);
+  const [resultTarget, setResultTarget] = useState<{ serial: number; id: string } | null>(null);
   const [sidebarSearch, setSidebarSearch] = useState('');
   const [sourcesOpen, setSourcesOpen] = useState(true);
   useEffect(() => {
@@ -302,6 +305,22 @@ export default function App() {
     } finally { if (serial === requestSerial.current) setBusy(null); }
   }
 
+  function navigateEvidence(pin: PinnedEvidence) {
+    const { selection, snapshot } = pin;
+    if (selection.kind === 'dataset') { void selectDataset(selection.id); return; }
+    if (selection.kind === 'analytical_result') {
+      setSidebarOpen(true); setSidebarSearch('');
+      setResultTarget(previous => ({ serial: (previous?.serial ?? 0) + 1, id: selection.id }));
+      return;
+    }
+    const notebookId = snapshot.notebook_id ?? pin.source_notebook_id;
+    const cellId = selection.kind === 'notebook_cell' ? selection.id : snapshot.producer_cell_id;
+    if (typeof notebookId === 'string' && typeof cellId === 'string') {
+      setCitationTarget(previous => ({ serial: (previous?.serial ?? 0) + 1, notebookId, cellId }));
+      setMode('Notebook');
+    }
+  }
+
   function selectMode(next: Mode) {
     requestSerial.current += 1;
     setSelectedId(null); setInspection(null); setMode(next); setError(null); setBusy(null);
@@ -384,7 +403,7 @@ export default function App() {
                   {project && datasets.length > 0 && visibleDatasets.length === 0 && <SidebarMenuSubItem className="sidebar-menu-empty">No matching sources</SidebarMenuSubItem>}
                 </SidebarMenuSub>
               </SidebarMenuItem>
-              <NotebookSessionResults key={projectSession} projectId={project?.id ?? null} datasets={datasets} revision={resultRevision} search={sidebarSearch} onReleased={() => setResultRevision(value => value + 1)}/>
+              <NotebookSessionResults key={projectSession} projectId={project?.id ?? null} datasets={datasets} revision={resultRevision} search={sidebarSearch} citationTarget={resultTarget} onReleased={() => setResultRevision(value => value + 1)}/>
             </SidebarMenu>
           </SidebarGroup>
         </SidebarContent>
@@ -395,8 +414,8 @@ export default function App() {
       <main className="main-workspace">
         {error && <div className="error-banner" role="alert"><CircleAlert size={16}/><span>{error}</span><IconButton label="Dismiss error" onClick={() => setError(null)}><X size={16}/></IconButton></div>}
         <div className="workspace-content">
-          <TabsContent value="Chat" keepMounted className="workspace-panel">{!project ? welcome : selected ? <><DatasetWorkspace dataset={selected} inspection={inspection} busy={busy} onRefresh={() => selectDataset(selected.id)} />{inspection && <AnalyticsPanel key={selected.id} dataset={selected} columns={inspection.columns} onSelectExecution={setInspectedExecution} />}</> : <ChatWorkspace key={projectSession} chat={chat} onAddSource={datasets.length ? undefined : registerCsv}/>}</TabsContent>
-          <TabsContent value="Notebook" keepMounted className="workspace-panel">{!project ? welcome : <div className="notebook-surface"><NotebookWorkspace key={projectSession} active={mode === 'Notebook'} projectId={project.id} projectName={project.name} auditInspectorTarget={inspectorVisible && inspectorTool === 'audit' ? auditInspectorTarget : null} onShowNotebook={() => setMode('Notebook')} onShowAudit={() => { if (!inspectorCanShow) return false; openInspectorTool('audit'); return true; }} sources={datasets} auditReportOpen={auditReportOpen} setAuditReportOpen={setAuditReportOpen} onDirtyChange={setNotebookDirty} onResultsChange={() => setResultRevision(value => value + 1)} /></div>}</TabsContent>
+          <TabsContent value="Chat" keepMounted className="workspace-panel">{!project ? welcome : selected ? <><DatasetWorkspace dataset={selected} inspection={inspection} busy={busy} onRefresh={() => selectDataset(selected.id)} />{inspection && <AnalyticsPanel key={selected.id} dataset={selected} columns={inspection.columns} onSelectExecution={setInspectedExecution} />}</> : <ChatWorkspace key={projectSession} chat={chat} onAddSource={datasets.length ? undefined : registerCsv} onNavigateEvidence={navigateEvidence}/>}</TabsContent>
+          <TabsContent value="Notebook" keepMounted className="workspace-panel">{!project ? welcome : <div className="notebook-surface"><NotebookWorkspace key={projectSession} active={mode === 'Notebook'} projectId={project.id} projectName={project.name} citationTarget={citationTarget} auditInspectorTarget={inspectorVisible && inspectorTool === 'audit' ? auditInspectorTarget : null} onShowNotebook={() => setMode('Notebook')} onShowAudit={() => { if (!inspectorCanShow) return false; openInspectorTool('audit'); return true; }} sources={datasets} auditReportOpen={auditReportOpen} setAuditReportOpen={setAuditReportOpen} onDirtyChange={setNotebookDirty} onResultsChange={() => setResultRevision(value => value + 1)} /></div>}</TabsContent>
           <TabsContent value="Dashboard" keepMounted className="workspace-panel">{!project ? welcome : <DashboardEmpty onAddSource={registerCsv} hasSources={datasets.length > 0} />}</TabsContent>
         </div>
       </main>

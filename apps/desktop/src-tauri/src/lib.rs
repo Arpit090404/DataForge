@@ -637,9 +637,9 @@ async fn set_conversation_context_v1(project_id: String, id: String, selections:
         .await.map_err(|_| storage_error())?
 }
 #[tauri::command]
-async fn get_conversation_turn_evidence_v1(project_id: String, id: String, turn_id: String, state: State<'_, ActiveProject>) -> Result<Vec<conversation::context::Pin>> {
+async fn get_conversation_turn_evidence_v1(project_id: String, id: String, turn_id: String, state: State<'_, ActiveProject>) -> Result<Vec<conversation::context::EvidenceView>> {
     let project = active(&state)?;
-    tauri::async_runtime::spawn_blocking(move || conversation::context::get_pins(&project, &project_id, &id, &turn_id))
+    tauri::async_runtime::spawn_blocking(move || conversation::context::get_evidence_views(&project, &project_id, &id, &turn_id))
         .await.map_err(|_| storage_error())?
 }
 #[tauri::command]
