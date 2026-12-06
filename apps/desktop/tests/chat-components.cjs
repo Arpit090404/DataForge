@@ -68,6 +68,106 @@ async function inspect() {
       process.stdout.write(`Attachment screenshot: ${screenshot}\n`);
     }
   }
+  await call('Page.navigate', { url: 'http://127.0.0.1:1420/tests/audit-advisory-preview.html?sidebar' });
+  let auditHistory;
+  for (let attempt = 0; attempt < 100; attempt++) {
+    await pause(100);
+    const response = await call('Runtime.evaluate', {
+      expression: `(() => {
+        const trigger = document.querySelector('button[aria-label="Audit history"]');
+        if (!trigger) return null;
+        if (!document.querySelector('input[aria-label="Search audit history"]')) trigger.click();
+        const search = document.querySelector('input[aria-label="Search audit history"]');
+        if (!search) return null;
+        const group = search.closest('.search-input-group');
+        const sidebar = document.createElement('div');
+        sidebar.className = 'input-group search-input-group';
+        sidebar.innerHTML = '<input class="input-group-input" aria-label="Synthetic sidebar search">';
+        document.body.append(sidebar);
+        const sidebarBefore = getComputedStyle(sidebar).backgroundColor;
+        const sidebarInput = sidebar.querySelector('input');
+        sidebarInput.focus();
+        const sidebarAfter = getComputedStyle(sidebar).backgroundColor;
+        const sidebarField = getComputedStyle(sidebarInput).backgroundColor;
+        sidebar.remove();
+        const before = getComputedStyle(group).backgroundColor;
+        search.focus();
+        const after = getComputedStyle(group).backgroundColor;
+        const option = document.querySelector('.audit-history-option');
+        if (!option) return null;
+        option.setAttribute('data-highlighted', '');
+        return { before, after, field: getComputedStyle(search).backgroundColor,
+          sidebarBefore, sidebarAfter, sidebarField,
+          option: getComputedStyle(option).backgroundColor };
+      })()`,
+      returnByValue: true,
+    });
+    auditHistory = response.result?.result?.value;
+    if (auditHistory) break;
+  }
+  if (!auditHistory || auditHistory.before !== auditHistory.after ||
+      auditHistory.sidebarBefore !== auditHistory.sidebarAfter ||
+      auditHistory.sidebarField !== 'rgba(0, 0, 0, 0)' ||
+      auditHistory.field !== 'rgba(0, 0, 0, 0)' || auditHistory.option !== 'rgba(0, 0, 0, 0)') {
+    throw Error(`Audit focus or selection painted a fill: ${JSON.stringify(auditHistory)}`);
+  }
+  process.stdout.write('audit focus and history highlight: passed\n');
+  const auditImage = await call('Page.captureScreenshot', { format: 'png' });
+  const auditScreenshot = path.join(os.tmpdir(), 'dataforge-audit-history-focus.png');
+  fs.writeFileSync(auditScreenshot, Buffer.from(auditImage.result.data, 'base64'));
+  process.stdout.write(`Audit screenshot: ${auditScreenshot}\n`);
+
+  await call('Page.navigate', { url: 'http://127.0.0.1:1420/tests/mode-tabs-preview.html' });
+  let tabResult;
+  for (let attempt = 0; attempt < 100; attempt++) {
+    await pause(100);
+    const response = await call('Runtime.evaluate', {
+      expression: `(() => {
+        const list = document.querySelector('.mode-switch[data-variant="line"]');
+        const tabs = [...(list?.querySelectorAll('[role="tab"]') ?? [])];
+        if (tabs.length !== 3) return null;
+        const chat = tabs.find(tab => tab.textContent === 'Chat');
+        const notebook = tabs.find(tab => tab.textContent === 'Notebook');
+        const dashboard = tabs.find(tab => tab.textContent === 'Dashboard');
+        const input = document.querySelector('input[aria-label="Chat draft"]');
+        if (!chat || !notebook || !dashboard || !input) return null;
+        input.value = 'Edited draft';
+        const underline = getComputedStyle(chat, '::after').opacity;
+        const surface = getComputedStyle(chat).backgroundColor;
+        notebook.click();
+        return { underline, surface, icons: tabs.every(tab => !!tab.querySelector('svg[aria-hidden="true"]')),
+          notebookActive: notebook.hasAttribute('data-active'),
+          notebookVisible: !document.querySelector('[data-slot="tabs-content"][data-active]')?.hidden,
+          chatMounted: document.contains(input), dashboardExists: !!dashboard };
+      })()`,
+      returnByValue: true,
+    });
+    tabResult = response.result?.result?.value;
+    if (tabResult) break;
+  }
+  if (!tabResult || tabResult.underline !== '1' || !tabResult.icons ||
+      tabResult.surface !== 'rgba(0, 0, 0, 0)' || !tabResult.chatMounted || !tabResult.dashboardExists) {
+    throw Error(`Mode tabs did not render the line variant: ${JSON.stringify(tabResult)}`);
+  }
+  const modeState = await call('Runtime.evaluate', {
+    expression: `(() => {
+      const tabs = [...document.querySelectorAll('.mode-switch [role="tab"]')];
+      const notebook = tabs.find(tab => tab.textContent === 'Notebook');
+      const chat = tabs.find(tab => tab.textContent === 'Chat');
+      const switched = notebook?.hasAttribute('data-active');
+      chat?.click();
+      return { switched, draft: document.querySelector('input[aria-label="Chat draft"]')?.value };
+    })()`,
+    returnByValue: true,
+  });
+  if (!modeState.result?.result?.value?.switched || modeState.result.result.value.draft !== 'Edited draft') {
+    throw Error(`Mode switching lost panel state: ${JSON.stringify(modeState.result?.result?.value)}`);
+  }
+  process.stdout.write('shadcn line tabs and mounted panel state: passed\n');
+  const tabImage = await call('Page.captureScreenshot', { format: 'png' });
+  const tabScreenshot = path.join(os.tmpdir(), 'dataforge-mode-tabs.png');
+  fs.writeFileSync(tabScreenshot, Buffer.from(tabImage.result.data, 'base64'));
+  process.stdout.write(`Mode tabs screenshot: ${tabScreenshot}\n`);
   socket.close();
 }
 
