@@ -309,6 +309,8 @@ fn finish(grant: &Grant, outcome: Result<String>) -> Result<ConversationDetail> 
     let status = match outcome {
         Ok(text) if old == "running" && !text.trim().is_empty() && text.len() <= MAX_ANSWER_BYTES
             && text.chars().all(|ch| !ch.is_control() || matches!(ch, '\r' | '\n' | '\t')) => {
+            // Resolve links against this turn's saved disclosure before publishing the answer.
+            context::citations(&tx, id, &turn, &text)?;
             insert_message(&tx, id, &turn, "assistant", &text)?;
             "completed"
         }
@@ -582,6 +584,42 @@ mod tests {
         assert_eq!(context::get_pins(&grant.project, &grant.project_id, &grant.conversation_id, &turn).unwrap(),
             grant.evidence.pins);
         assert!(context::get_pins(&grant.project, &grant.project_id, &other.summary.id, &turn).is_err());
+    }
+
+    #[test]
+    fn answer_citations_are_scoped_to_the_turn_and_keep_historical_previews() {
+        let (root, mut grant) = setup();
+        let file = root.join("Citations.csv");
+        fs::write(&file, "value\n18\n").unwrap();
+        let dataset = crate::register_csv_inner(&grant.project, file.to_str().unwrap()).unwrap();
+        select_context(&mut grant, vec![context::Selection::Dataset { id: dataset.id }]);
+        let id = serde_json::to_value(&grant.evidence.pins).unwrap()[0]["evidence_id"].as_str().unwrap().to_owned();
+        let unsupported = format!("EV-chat-{}", "0".repeat(64));
+        claim(&grant).unwrap();
+        let answer = format!("The value is 18 [{id}]. An unsupported link [{unsupported}] remains unverified.");
+        let result = finish(&grant, Ok(answer.clone())).unwrap();
+        let refs = serde_json::to_value(&result.messages[1].citations).unwrap();
+        assert_eq!(refs[0]["evidence_id"], id);
+        assert_eq!(refs[0]["verified"], true);
+        assert_eq!(refs[1]["verified"], false);
+        assert_eq!(result.messages[1].text, answer);
+
+        fs::write(&file, "value\n36\n").unwrap();
+        let views = serde_json::to_value(context::get_evidence_views(&grant.project, &grant.project_id,
+            &grant.conversation_id, &grant.token.to_string()).unwrap()).unwrap();
+        assert_eq!(views[0]["snapshot"]["name"], "Citations.csv");
+        assert_eq!(views[0]["current_status"], "stale");
+        fs::remove_file(&file).unwrap();
+        let unavailable = serde_json::to_value(context::get_evidence_views(&grant.project, &grant.project_id,
+            &grant.conversation_id, &grant.token.to_string()).unwrap()).unwrap();
+        assert_eq!(unavailable[0]["snapshot"]["name"], "Citations.csv");
+        assert_eq!(unavailable[0]["current_status"], "missing");
+        let sibling = create(&grant.project, &grant.project_id).unwrap();
+        assert!(context::get_evidence_views(&grant.project, &grant.project_id,
+            &sibling.summary.id, &grant.token.to_string()).is_err());
+        crate::open_project_inner(grant.project.to_str().unwrap()).unwrap();
+        let reopened = open(&grant.project, &grant.project_id, &grant.conversation_id).unwrap();
+        assert_eq!(serde_json::to_value(&reopened.messages[1].citations).unwrap(), refs);
     }
 
     #[test]

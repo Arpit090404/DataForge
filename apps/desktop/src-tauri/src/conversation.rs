@@ -59,6 +59,7 @@ struct ConversationMessage {
     status: MessageStatus,
     text: String,
     created_at: String,
+    citations: Vec<context::Citation>,
 }
 
 #[derive(Debug, Serialize)]
@@ -178,6 +179,7 @@ fn message_from_row(row: &Row<'_>) -> rusqlite::Result<ConversationMessage> {
         status,
         text: row.get(7)?,
         created_at: row.get(8)?,
+        citations: Vec::new(),
     })
 }
 
@@ -228,11 +230,16 @@ fn detail(conn: &Connection, summary: ConversationSummary) -> Result<Conversatio
              FROM conversation_messages WHERE conversation_id=?1 ORDER BY sequence",
         )
         .map_err(|_| storage_error())?;
-    let messages = messages
+    let mut messages = messages
         .query_map([&summary.id], message_from_row)
         .map_err(|_| storage_error())?
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(|_| storage_error())?;
+    for message in &mut messages {
+        if matches!(&message.role, MessageRole::Assistant) {
+            message.citations = context::citations(conn, &summary.id, &message.turn_id, &message.text)?;
+        }
+    }
     let mut turns = conn
         .prepare(
             "SELECT id, conversation_id, sequence, schema_version, status, created_at, updated_at

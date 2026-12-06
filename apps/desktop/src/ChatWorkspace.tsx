@@ -1,11 +1,11 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import { ArrowUp, ChevronDown, CircleCheck, Ellipsis, MessageSquare, Pencil, Plus, Square, Trash2 } from 'lucide-react';
 import { ChatContextAttachments, ChatContextPicker } from './ChatContextPicker';
+import { CitedMarkdown, type NavigateEvidence } from './ChatCitation';
 import { contextKey, useChatContext, type ContextOption } from './chatContext';
 import { conversationError } from './conversations';
 import type { Conversations, ConversationSummary, ConversationTurn } from './conversations';
 import { ConversationDisclosureDialog } from './ConversationDisclosureDialog';
-import { Markdown } from './Markdown';
 import { Badge } from './components/ui/badge';
 import { Button, IconButton } from './components/ui/button';
 import { ConfirmationDialog, Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader, DialogTitle } from './components/ui/dialog';
@@ -111,7 +111,7 @@ export function ChatSidebar({ chat, enabled, visible, onOpen, errorMessage }: {
   </SidebarMenuItem>;
 }
 
-export function ChatWorkspace({ chat, onAddSource }: { chat: ChatActions; onAddSource?: () => void }) {
+export function ChatWorkspace({ chat, onAddSource, onNavigateEvidence }: { chat: ChatActions; onAddSource?: () => void; onNavigateEvidence: NavigateEvidence }) {
   const active = chat.active;
   const context = useChatContext(active?.project_id, active?.id);
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -190,7 +190,7 @@ export function ChatWorkspace({ chat, onAddSource }: { chat: ChatActions; onAddS
                       </MessageHeader>
                       {user ? <Bubble align="end" variant="muted" className="chat-user-bubble">
                         <BubbleContent className="chat-message-body">{message.text}</BubbleContent>
-                      </Bubble> : <div className="chat-response"><Markdown text={message.text}/></div>}
+                      </Bubble> : <div className="chat-response"><CitedMarkdown message={message} projectId={active.project_id} conversationId={active.id} onNavigate={onNavigateEvidence}/></div>}
                       {notice && <div data-slot="chat-turn-notice"><Badge variant={notice.variant}>{notice.label}</Badge></div>}
                       {!user && turn?.status === 'completed' && <CompletedTurnTrace/>}
                     </MessageContent>

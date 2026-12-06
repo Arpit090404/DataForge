@@ -174,7 +174,7 @@ function ResultBlock({ executionId, execution: historyExecution, sources, initia
   </div>;
 }
 
-export default function NotebookWorkspace({ active, onDirtyChange, onResultsChange, projectId, projectName, sources, auditInspectorTarget, auditReportOpen, setAuditReportOpen, onShowAudit, onShowNotebook }: { active: boolean; onDirtyChange: (dirty: boolean) => void; onResultsChange: () => void; projectId: string; projectName?: string; sources: Source[]; auditInspectorTarget?: HTMLElement | null; auditReportOpen: boolean; setAuditReportOpen: (open: boolean) => void; onShowAudit?: () => boolean; onShowNotebook?: () => void }) {
+export default function NotebookWorkspace({ active, onDirtyChange, onResultsChange, projectId, projectName, sources, citationTarget, auditInspectorTarget, auditReportOpen, setAuditReportOpen, onShowAudit, onShowNotebook }: { active: boolean; onDirtyChange: (dirty: boolean) => void; onResultsChange: () => void; projectId: string; projectName?: string; sources: Source[]; citationTarget?: { serial: number; notebookId: string; cellId: string } | null; auditInspectorTarget?: HTMLElement | null; auditReportOpen: boolean; setAuditReportOpen: (open: boolean) => void; onShowAudit?: () => boolean; onShowNotebook?: () => void }) {
   const pythonPreferenceKey = `dataforge.notebook.python:${projectId}`;
   const [notebooks, setNotebooks] = useState<Summary[]>([]);
   const [listStatus, setListStatus] = useState<'loading' | 'retrying' | 'ready' | 'error'>('loading');
@@ -564,6 +564,23 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
     if (!cellId && next.blocks[0]) focusCell(next.blocks[0].id);
   }
   async function reload(id = notebook?.id) { if (id) { setNotebook(await invoke<Notebook>('get_notebook', { id })); await refresh(); } }
+  useEffect(() => {
+    if (!active || !citationTarget) return;
+    if (busy || executionLock.current) { setError('Wait for the current Notebook operation to finish, then open the cited cell again.'); return; }
+    void (async () => {
+      try {
+        setBusy(true);
+        if (dirty) await saveNotebook();
+        setAuditReportOpen(false);
+        await load(citationTarget.notebookId, citationTarget.cellId);
+        requestAnimationFrame(() => {
+          cellRefs.current[citationTarget.cellId]?.scrollIntoView({ block: 'center' });
+          cellRefs.current[citationTarget.cellId]?.focus({ preventScroll: true });
+        });
+      } catch (failure) { setError(message(failure)); }
+      finally { setBusy(false); }
+    })();
+  }, [active, citationTarget?.serial]);
   function select(id: string) { setSelectedId(id); if (editingId && editingId !== id) setEditingId(null); clearDelete(); }
   function focusCell(id: string) {
     requestAnimationFrame(() => {

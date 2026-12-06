@@ -2,6 +2,8 @@ import { useLayoutEffect, useRef, useState } from 'react';
 import { Channel, invoke } from '@tauri-apps/api/core';
 import type { ContextEvidence, ContextSelection } from './chatContext';
 
+export type ConversationCitation = { evidence_id: string; verified: boolean; selection: ContextSelection | null; label: string | null; status: string | null };
+
 export type ConversationSummary = {
   id: string;
   project_id: string;
@@ -21,6 +23,7 @@ export type ConversationMessage = {
   status: 'saved';
   text: string;
   created_at: string;
+  citations: ConversationCitation[];
 };
 
 export type ConversationTurn = {

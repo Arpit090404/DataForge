@@ -65,8 +65,8 @@ export function SessionResultItem({ item, source, selected, onSelect, onCopy, on
   </ContextMenuContent></ContextMenu>;
 }
 
-export default function NotebookSessionResults({ projectId, datasets, revision, search, onReleased }: {
-  projectId: string | null; datasets: Dataset[]; revision: number; search: string; onReleased: () => void;
+export default function NotebookSessionResults({ projectId, datasets, revision, search, citationTarget, onReleased }: {
+  projectId: string | null; datasets: Dataset[]; revision: number; search: string; citationTarget?: { serial: number; id: string } | null; onReleased: () => void;
 }) {
   const [results, setResults] = useState<SessionResult[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -75,6 +75,12 @@ export default function NotebookSessionResults({ projectId, datasets, revision, 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+
+  useEffect(() => {
+    if (!citationTarget) return;
+    setExpanded(true);
+    setSelectedId(citationTarget.id);
+  }, [citationTarget?.serial]);
 
   useEffect(() => {
     if (!projectId) { setResults([]); setLoading(false); setError(''); return; }
@@ -102,6 +108,11 @@ export default function NotebookSessionResults({ projectId, datasets, revision, 
   }
 
   const visible = results.filter(item => matchesResult(search.trim(), item, resultSource(item, datasets)));
+  useEffect(() => {
+    if (citationTarget && results.some(item => item.id === citationTarget.id)) {
+      requestAnimationFrame(() => document.getElementById(`session-result-${citationTarget.id}`)?.scrollIntoView({ block: 'nearest' }));
+    }
+  }, [citationTarget?.serial, results]);
   return <>
     <SidebarMenuItem>
       <div className="sidebar-menu-row">
@@ -113,7 +124,7 @@ export default function NotebookSessionResults({ projectId, datasets, revision, 
       <SidebarMenuSub id="session-results-list" className="session-results-list" hidden={!expanded}>
         {error && <SidebarMenuSubItem><p className="inline-error" role="alert">{error}</p></SidebarMenuSubItem>}{notice && <SidebarMenuSubItem><p className="session-results-notice" role="status">{notice}</p></SidebarMenuSubItem>}
         {loading ? <SidebarMenuSubItem className="session-results-empty" role="status">Loading results…</SidebarMenuSubItem> : visible.length ? visible.map(item =>
-          <SidebarMenuSubItem key={item.id}><SessionResultItem item={item} source={resultSource(item, datasets)} selected={selectedId === item.id} onSelect={() => setSelectedId(current => current === item.id ? null : item.id)} onCopy={language => void copy(item, language)} onRelease={() => setReleaseTarget(item)}/></SidebarMenuSubItem>)
+          <SidebarMenuSubItem key={item.id} id={`session-result-${item.id}`}><SessionResultItem item={item} source={resultSource(item, datasets)} selected={selectedId === item.id} onSelect={() => setSelectedId(current => current === item.id ? null : item.id)} onCopy={language => void copy(item, language)} onRelease={() => setReleaseTarget(item)}/></SidebarMenuSubItem>)
           : <SidebarMenuSubItem className="session-results-empty">{!projectId ? 'No project open' : search ? 'No matching results.' : 'No named results yet.'}</SidebarMenuSubItem>}
       </SidebarMenuSub>
     </SidebarMenuItem>
