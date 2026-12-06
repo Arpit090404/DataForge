@@ -135,7 +135,7 @@ This file records the implemented visual system. [The repository design system](
 
 ## Colors
 
-The palette uses Catppuccin Mocha surfaces, light Mocha text, blue accents, and lavender focus outlines. The frontmatter mirrors the semantic color variables in `apps/desktop/src/styles.css`.
+The palette uses Catppuccin Mocha surfaces, light Mocha text, and blue accents. Keyboard focus and selection use surface changes. Notebook cells retain their lavender focus outlines and selection borders. The frontmatter mirrors the semantic color variables in `apps/desktop/src/styles.css`.
 
 ### Primary
 

@@ -2,6 +2,10 @@
 
 ## Chat interface components
 
+The Chat composer keeps its background color on focus. The empty-chat heading uses the 20 px section size. Synthetic Chrome checks passed for empty Chat at 900 × 600 and 1440 × 900 and for the guarded completion flow.
+
+The composer now reaches 640 px on wide layouts. The app uses surface changes for selection and keyboard focus. Notebook cells keep their selection and focus borders. The Chat composer suppresses both the textarea outline and the wrapping field's focus ring. All eight synthetic Chrome checks passed, including focused screenshots and computed border checks. The frontend checks and optimized Vite build also passed.
+
 The composer now uses the upstream Base Rhea Input Group, Button, and Textarea from the official shadcn Prompt Input demo. It uses DataForge's semantic palette with the demo's 512 px maximum width, 16 px corners, 32 px icon buttons, and 14 px desktop text. Model and Effort are visible and disabled. All eight synthetic browser checks passed, including the measured prompt dimensions and the existing guarded send flow.
 
 The Chat composer now follows the shadcn Prompt Input example with a growing textarea and round controls. The plus menu saves a local note, and the submit arrow or Enter opens the existing Codex disclosure. Shift+Enter preserves multiline entry, and the arrow becomes Stop during a turn. Model selection stays in disclosure, and file attachments are outside the current Chat contract. Synthetic Chrome checks passed at 900 × 600 and 1440 × 900, including keyboard submission, local save, omission of saved context, cancel, failed, blocked, and preflight stop. No live inference ran.
