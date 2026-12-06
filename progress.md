@@ -1,5 +1,19 @@
 # DataForge progress
 
+## Shadcn Base Tabs for workspace modes
+
+The mode tabs now use the shadcn icons composition with Lucide MessageSquare, NotebookPen, and LayoutDashboard before their labels. The existing line indicator and mode state are unchanged. `npx.cmd tsc --noEmit` and the rendered Chrome fixture passed; the fixture confirms all three icon-and-label triggers and retained Chat draft, and its 1440 × 900 screenshot was visually inspected. `npm.cmd run tauri:build` passed the frontend checks, TypeScript, Vite, and release compilation. The executable embeds the current JavaScript and CSS bundles. Impeccable doctor reported no findings.
+
+The Chat, Notebook, and Dashboard mode switcher now uses the repository-owned shadcn Base Tabs composition with `TabsList variant="line"`. The previous Button-rendered trigger and custom mode-button styling were removed. The line indicator identifies the active mode without a filled tab or enclosing border. The existing controlled mode state and mounted panels remain in place, so switching preserves drafts and Notebook state. The inspector tool tabs use the same shared line variant.
+
+`npx.cmd tsc --noEmit` passed. `node tests/chat-components.cjs` passed its Chat and audit checks plus a rendered mode-tabs check for the shadcn line variant, mode switching, and retained Chat draft. The mode switcher screenshot was visually inspected at 1440 × 900. `npm.cmd run tauri:build` passed frontend checks, TypeScript, Vite, and optimized Rust compilation; the executable embeds the current JavaScript and CSS bundles. Impeccable doctor reported no findings. No provider request ran.
+
+## Control selection and focus surfaces
+
+Sidebar search and audit-history search now keep the same surface when focused. Audit-history options, active inspector tabs, pressed title-bar controls, selected rail items, and shared menu highlights no longer add a selected-color fill. Keyboard focus uses text or glyph emphasis; Notebook cells retain their existing focus and selection outlines. The shared design specification and visual direction record this rule.
+
+`node tests/chat-components.cjs` passed the ten Chat scenarios plus a rendered audit-history focus check. The check compared both search-field surfaces before and after focus and confirmed that a highlighted audit option had no fill; the audit popup screenshot was visually inspected. `npm.cmd run tauri:build` passed frontend checks, TypeScript, Vite, and release compilation. The rebuilt executable contains the current JavaScript and CSS bundles. Impeccable doctor reported no findings after refreshing its design sidecar. No provider request ran.
+
 ## Compact Chat and Notebook selectors
 
 The Chat plus menu and Notebook code-language selector now show their two actions directly, without search fields. Both popups are narrower. Shared control radii are 6 px for compact items, 8 px for buttons, inputs, and menus, and 12 px for larger overlays. The same menu radius applies to dropdowns and context menus. The analytical context picker remains searchable because it contains many records. No provider behavior changed.

@@ -23,11 +23,16 @@ import AIProvidersSettings from './AIProvidersSettings';
 import {
   Activity, Archive, ArrowRight, Download,
   ChevronDown, CircleAlert, ClipboardCheck, Database, Ellipsis, FilePlus2, FileSpreadsheet, FolderOpen,
-  LayoutDashboard, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen,
+  LayoutDashboard, MessageSquare, NotebookPen, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen,
   Plus, RefreshCw, Settings2, Table2, X, Minus, Square, Copy, Trash2,
 } from 'lucide-react';
 
 type Mode = 'Chat' | 'Notebook' | 'Dashboard';
+const modeTabs = [
+  { value: 'Chat', icon: MessageSquare },
+  { value: 'Notebook', icon: NotebookPen },
+  { value: 'Dashboard', icon: LayoutDashboard },
+] as const;
 const inspectorTools = [
   { id: 'data', label: 'Data Explorer', icon: Database },
   { id: 'audit', label: 'Audit', icon: ClipboardCheck },
@@ -326,7 +331,7 @@ export default function App() {
     <header className="topbar">
       {!sidebarOpen && <div className="collapsed-brand"><div className="brand-mark" aria-hidden="true"><span/><span/><span/><span/></div><span data-tauri-drag-region>DataForge</span></div>}
       <div className="titlebar-drag" data-tauri-drag-region aria-hidden="true" />
-      <TabsList className="mode-switch" aria-label="Workspace mode">{(['Chat','Notebook','Dashboard'] as Mode[]).map(item => <TabsTrigger key={item} value={item}>{item}</TabsTrigger>)}</TabsList>
+      <TabsList variant="line" className="mode-switch" aria-label="Workspace mode">{modeTabs.map(({ value, icon: Icon }) => <TabsTrigger key={value} value={value}><Icon aria-hidden="true"/>{value}</TabsTrigger>)}</TabsList>
       <div className="titlebar-drag" data-tauri-drag-region aria-hidden="true" />
       <div className="top-actions">
         <IconButton label="New project" onClick={() => requestProject('new')}><Plus size={16}/></IconButton>
@@ -403,7 +408,7 @@ export default function App() {
           if (value === 'data' || value === 'audit') setInspectorToolsState(previous => ({ ...previous, selected: value }));
         }} className="audit-inspector-tabs">
           <div className="notebook-tool-bar">
-            {!!inspectorToolsState.open.length && <TabsList className="notebook-tool-tabs" aria-label="Open inspector tools">
+            {!!inspectorToolsState.open.length && <TabsList variant="line" className="notebook-tool-tabs" aria-label="Open inspector tools">
               {inspectorToolsState.open.map(id => {
                 const tool = inspectorTools.find(item => item.id === id)!;
                 return <TabsTrigger key={id} value={id}><tool.icon aria-hidden="true"/><span>{tool.label}</span></TabsTrigger>;

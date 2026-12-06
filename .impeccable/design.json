@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "generatedAt": "2026-12-06T15:17:37.781Z",
+  "generatedAt": "2026-12-06T20:29:34.848Z",
   "title": "Design System: DataForge",
   "extensions": {
     "colorMeta": {
@@ -530,7 +530,7 @@
       "refersTo": "button-primary",
       "description": "Main action in a form or workspace.",
       "html": "<button class=\"ds-primary\">Create project</button>",
-      "css": ".ds-primary{height:var(--control-height-default);padding:0 var(--space-control-x);border:1px solid transparent;border-radius:var(--radius-default);background:var(--color-action);color:var(--color-action-text);font:var(--font-weight-semibold) var(--font-size-body) var(--font-family-ui);cursor:pointer;transition:background-color .12s ease}.ds-primary:hover{background:var(--color-action-hover)}.ds-primary:active{filter:brightness(.9)}.ds-primary:focus-visible{outline:none;background-color:var(--color-selected);color:var(--color-text)}.ds-primary:disabled{opacity:.5;cursor:not-allowed}@media(prefers-reduced-motion:reduce){.ds-primary{transition:none}}"
+      "css": ".ds-primary{height:var(--control-height-default);padding:0 var(--space-control-x);border:1px solid transparent;border-radius:var(--radius-default);background:var(--color-action);color:var(--color-action-text);font:var(--font-weight-semibold) var(--font-size-body) var(--font-family-ui);cursor:pointer;transition:background-color .12s ease}.ds-primary:hover{background:var(--color-action-hover)}.ds-primary:active{filter:brightness(.9)}.ds-primary:focus-visible{outline:none;color:var(--color-text);text-decoration:underline;text-underline-offset:3px}.ds-primary:disabled{opacity:.5;cursor:not-allowed}@media(prefers-reduced-motion:reduce){.ds-primary{transition:none}}"
     },
     {
       "name": "Secondary Button",
@@ -538,7 +538,7 @@
       "refersTo": "button-secondary",
       "description": "Ordinary adjacent action.",
       "html": "<button class=\"ds-secondary\">Browse</button>",
-      "css": ".ds-secondary{height:var(--control-height-default);padding:0 var(--space-control-x);border:1px solid var(--color-input-border);border-radius:var(--radius-default);background:var(--color-surface-elevated);color:var(--color-text);font:var(--font-weight-semibold) var(--font-size-body) var(--font-family-ui);cursor:pointer;transition:background-color .12s ease}.ds-secondary:hover{background:var(--color-hover)}.ds-secondary:active{filter:brightness(.9)}.ds-secondary:focus-visible{outline:none;background-color:var(--color-selected);color:var(--color-text)}.ds-secondary:disabled{opacity:.5;cursor:not-allowed}@media(prefers-reduced-motion:reduce){.ds-secondary{transition:none}}"
+      "css": ".ds-secondary{height:var(--control-height-default);padding:0 var(--space-control-x);border:1px solid var(--color-input-border);border-radius:var(--radius-default);background:var(--color-surface-elevated);color:var(--color-text);font:var(--font-weight-semibold) var(--font-size-body) var(--font-family-ui);cursor:pointer;transition:background-color .12s ease}.ds-secondary:hover{background:var(--color-hover)}.ds-secondary:active{filter:brightness(.9)}.ds-secondary:focus-visible{outline:none;color:var(--color-text);text-decoration:underline;text-underline-offset:3px}.ds-secondary:disabled{opacity:.5;cursor:not-allowed}@media(prefers-reduced-motion:reduce){.ds-secondary{transition:none}}"
     },
     {
       "name": "Ghost Button",
@@ -546,14 +546,14 @@
       "refersTo": "button-ghost",
       "description": "Low emphasis action.",
       "html": "<button class=\"ds-ghost\">Cancel</button>",
-      "css": ".ds-ghost{height:var(--control-height-default);padding:0 var(--space-control-x);border:1px solid transparent;border-radius:var(--radius-default);background:transparent;color:var(--color-text-secondary);font:var(--font-weight-semibold) var(--font-size-body) var(--font-family-ui);cursor:pointer}.ds-ghost:hover{background:var(--color-hover);color:var(--color-text)}.ds-ghost:active{filter:brightness(.9)}.ds-ghost:focus-visible{outline:none;background-color:var(--color-selected);color:var(--color-text)}.ds-ghost:disabled{opacity:.5;cursor:not-allowed}"
+      "css": ".ds-ghost{height:var(--control-height-default);padding:0 var(--space-control-x);border:1px solid transparent;border-radius:var(--radius-default);background:transparent;color:var(--color-text-secondary);font:var(--font-weight-semibold) var(--font-size-body) var(--font-family-ui);cursor:pointer}.ds-ghost:hover{background:var(--color-hover);color:var(--color-text)}.ds-ghost:active{filter:brightness(.9)}.ds-ghost:focus-visible{outline:none;color:var(--color-text);text-decoration:underline;text-underline-offset:3px}.ds-ghost:disabled{opacity:.5;cursor:not-allowed}"
     },
     {
       "name": "Destructive Button",
       "kind": "button",
       "description": "Confirmed destructive action.",
       "html": "<button class=\"ds-destructive\">Delete</button>",
-      "css": ".ds-destructive{height:var(--control-height-default);padding:0 var(--space-control-x);border:1px solid var(--color-error-border);border-radius:var(--radius-default);background:var(--color-error-surface);color:var(--color-destructive);font:var(--font-weight-semibold) var(--font-size-body) var(--font-family-ui);cursor:pointer}.ds-destructive:hover{background:var(--color-error-border)}.ds-destructive:active{filter:brightness(.9)}.ds-destructive:focus-visible{outline:none;background-color:var(--color-selected);color:var(--color-text)}.ds-destructive:disabled{opacity:.5;cursor:not-allowed}"
+      "css": ".ds-destructive{height:var(--control-height-default);padding:0 var(--space-control-x);border:1px solid var(--color-error-border);border-radius:var(--radius-default);background:var(--color-error-surface);color:var(--color-destructive);font:var(--font-weight-semibold) var(--font-size-body) var(--font-family-ui);cursor:pointer}.ds-destructive:hover{background:var(--color-error-border)}.ds-destructive:active{filter:brightness(.9)}.ds-destructive:focus-visible{outline:none;color:var(--color-text);text-decoration:underline;text-underline-offset:3px}.ds-destructive:disabled{opacity:.5;cursor:not-allowed}"
     },
     {
       "name": "Text Field",
@@ -561,14 +561,14 @@
       "refersTo": "input",
       "description": "Standard editable field.",
       "html": "<input class=\"ds-input\" aria-label=\"Project name\" placeholder=\"Project name\">",
-      "css": ".ds-input{height:var(--control-height-default);padding:0 var(--space-3);border:1px solid var(--color-input-border);border-radius:var(--radius-default);background:var(--color-surface);color:var(--color-text);font:var(--font-weight-normal) var(--font-size-body) var(--font-family-ui)}.ds-input::placeholder{color:var(--color-text-muted)}.ds-input:hover{border-color:var(--color-text-muted)}.ds-input:focus-visible{outline:none;background-color:var(--color-selected);color:var(--color-text)}.ds-input[aria-invalid=true]{border-color:var(--color-error-border)}.ds-input:disabled{opacity:.5;cursor:not-allowed}"
+      "css": ".ds-input{height:var(--control-height-default);padding:0 var(--space-3);border:1px solid var(--color-input-border);border-radius:var(--radius-default);background:var(--color-surface);color:var(--color-text);font:var(--font-weight-normal) var(--font-size-body) var(--font-family-ui)}.ds-input::placeholder{color:var(--color-text-muted)}.ds-input:hover{border-color:var(--color-text-muted)}.ds-input:focus-visible{outline:none;caret-color:var(--color-accent)}.ds-input[aria-invalid=true]{border-color:var(--color-error-border)}.ds-input:disabled{opacity:.5;cursor:not-allowed}"
     },
     {
       "name": "Mode Navigation",
       "kind": "nav",
-      "description": "Centered workspace mode selector.",
-      "html": "<nav class=\"ds-nav\" aria-label=\"Workspace mode\"><button aria-pressed=\"true\">Chat</button><button aria-pressed=\"false\">Notebook</button><button aria-pressed=\"false\">Dashboard</button></nav>",
-      "css": ".ds-nav{display:inline-flex;gap:2px;padding:3px;border:1px solid var(--color-surface-elevated);border-radius:var(--radius-default);background:var(--color-app-bg)}.ds-nav button{min-height:var(--control-height-small);padding:0 var(--space-3);border:0;border-radius:var(--radius-small);background:transparent;color:var(--color-text-muted);font:var(--font-weight-normal) var(--font-size-secondary) var(--font-family-ui);cursor:pointer}.ds-nav button:hover{color:var(--color-text)}.ds-nav button[aria-pressed=true]{background:var(--color-hover);color:var(--color-text)}.ds-nav button:focus-visible{outline:none;background-color:var(--color-selected);color:var(--color-text)}"
+      "description": "Centered shadcn Base Tabs line variant with Lucide icons and labels for Chat, Notebook, and Dashboard.",
+      "html": "<div class=\"ds-tabs\"><div class=\"ds-nav\" role=\"tablist\" data-variant=\"line\"><button role=\"tab\" data-active><svg aria-hidden=\"true\"></svg>Chat</button><button role=\"tab\"><svg aria-hidden=\"true\"></svg>Notebook</button><button role=\"tab\"><svg aria-hidden=\"true\"></svg>Dashboard</button></div></div>",
+      "css": ".ds-nav{display:inline-flex;align-items:center;gap:4px;height:var(--control-height-default);background:transparent}.ds-nav button{position:relative;display:inline-flex;align-items:center;justify-content:center;height:100%;padding:0 var(--space-2);border:0;border-radius:var(--radius-default);background:transparent;color:var(--color-text-muted);font:var(--font-weight-medium) var(--font-size-body) var(--font-family-ui)}.ds-nav button svg{width:var(--icon-size-default);height:var(--icon-size-default);margin-right:var(--space-1)}.ds-nav button:hover,.ds-nav button[data-active]{color:var(--color-text)}.ds-nav button[data-active]::after{content:\"\";position:absolute;inset-inline:0;bottom:-5px;height:2px;background:var(--color-text)}"
     },
     {
       "name": "Status Badge",
@@ -583,14 +583,14 @@
       "kind": "custom",
       "description": "Selected source in the sidebar.",
       "html": "<button class=\"ds-source\"><span>survey.csv</span><small>CSV source</small></button>",
-      "css": ".ds-source{display:flex;flex-direction:column;gap:var(--space-1);padding:var(--space-2);border:1px solid var(--color-border);border-radius:var(--radius-default);background:var(--color-surface-elevated);color:var(--color-text);text-align:left;font:var(--font-weight-normal) var(--font-size-body) var(--font-family-ui);cursor:pointer}.ds-source small{color:var(--color-text-subtle);font-size:var(--font-size-meta)}.ds-source:hover{background:var(--color-surface-secondary)}.ds-source:focus-visible{outline:none;background-color:var(--color-selected);color:var(--color-text)}"
+      "css": ".ds-source{display:flex;flex-direction:column;gap:var(--space-1);padding:var(--space-2);border:1px solid transparent;border-radius:var(--radius-default);background:transparent;color:var(--color-text);text-align:left;font:var(--font-weight-normal) var(--font-size-body) var(--font-family-ui);cursor:pointer}.ds-source small{color:var(--color-text-subtle);font-size:var(--font-size-meta)}.ds-source:hover{background:var(--color-surface-secondary)}.ds-source:focus-visible{outline:none;color:var(--color-text);text-decoration:underline;text-underline-offset:3px}"
     },
     {
       "name": "Chat Composer",
       "kind": "custom",
       "description": "Base Rhea prompt input with compact Combobox actions and vertical Attachment tiles for selected analytical context.",
       "html": "<form class=\"ds-composer-box\"><textarea class=\"ds-field\" aria-label=\"Message\" placeholder=\"Ask a question or write a note&#8230;\"></textarea><div class=\"ds-composer-actions\"><button type=\"button\" aria-label=\"Prompt actions\">+</button><button class=\"ds-model\" type=\"button\" disabled>Model</button><button type=\"button\" disabled>Effort Low</button><button class=\"ds-send\" type=\"submit\" aria-label=\"Review and send to Codex\" disabled>&#8593;</button></div></form>",
-      "css": ".ds-composer-box{width:min(100%,40rem);margin-inline:auto;display:flex;flex-direction:column;border:1px solid transparent;border-radius:16px;background:color-mix(in oklab,var(--color-input-border) 50%,transparent);color:var(--color-text)}.ds-field{width:100%;box-sizing:border-box;field-sizing:content;min-height:64px;max-height:30vh;resize:none;padding:var(--space-3);border:0;background:transparent;outline:0;color:inherit;font:400 14px/20px var(--font-family-ui)}.ds-field::placeholder{color:var(--color-text-muted)}.ds-composer-actions{display:flex;align-items:center;gap:var(--space-2);padding:6px 10px 8px}.ds-composer-actions button{height:32px;border:1px solid var(--color-border);border-radius:16px;padding:0 var(--space-3);background:transparent;color:inherit;font:500 14px var(--font-family-ui)}.ds-composer-actions button:focus-visible{outline:none;background:var(--color-selected)}.ds-composer-actions button:first-child,.ds-composer-actions .ds-send{width:32px;padding:0;border-radius:50%}.ds-composer-actions .ds-send{background:var(--color-action);color:var(--color-action-text);border-color:transparent}.ds-composer-actions .ds-model{margin-inline-start:auto}.ds-composer-actions button:disabled{opacity:.5}"
+      "css": ".ds-composer-box{width:min(100%,40rem);margin-inline:auto;display:flex;flex-direction:column;border:1px solid transparent;border-radius:16px;background:color-mix(in oklab,var(--color-input-border) 50%,transparent);color:var(--color-text)}.ds-field{width:100%;box-sizing:border-box;field-sizing:content;min-height:64px;max-height:30vh;resize:none;padding:var(--space-3);border:0;background:transparent;outline:0;color:inherit;font:400 14px/20px var(--font-family-ui)}.ds-field::placeholder{color:var(--color-text-muted)}.ds-composer-actions{display:flex;align-items:center;gap:var(--space-2);padding:6px 10px 8px}.ds-composer-actions button{height:32px;border:1px solid var(--color-border);border-radius:16px;padding:0 var(--space-3);background:transparent;color:inherit;font:500 14px var(--font-family-ui)}.ds-composer-actions button:focus-visible{outline:none;text-decoration:underline;text-underline-offset:3px}.ds-composer-actions button:first-child,.ds-composer-actions .ds-send{width:32px;padding:0;border-radius:50%}.ds-composer-actions .ds-send{background:var(--color-action);color:var(--color-action-text);border-color:transparent}.ds-composer-actions .ds-model{margin-inline-start:auto}.ds-composer-actions button:disabled{opacity:.5}"
     }
   ],
   "narrative": {

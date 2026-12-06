@@ -135,7 +135,7 @@ This file records the implemented visual system. [The repository design system](
 
 ## Colors
 
-The palette uses Catppuccin Mocha surfaces, light Mocha text, and blue accents. Shared controls use surface changes for keyboard focus and selection. Notebook cells retain lavender focus outlines and selection borders. The Chat message field keeps the same fill as focus moves in and out. The frontmatter mirrors the semantic color variables in `apps/desktop/src/styles.css`.
+The palette uses Catppuccin Mocha surfaces, light Mocha text, and blue accents. Shared controls keep their surface on keyboard focus and selection; text, glyphs, and existing checkmarks identify those states. Notebook cells retain lavender focus outlines and selection borders. The Chat message field keeps the same fill as focus moves in and out. The frontmatter mirrors the semantic color variables in `apps/desktop/src/styles.css`.
 
 ### Primary
 
@@ -214,15 +214,15 @@ After completed local checks, Run AI review opens a consent dialog for the selec
 
 ### Buttons
 
-The shared Button and IconButton are compact and tactile but quiet. Primary, secondary, ghost, destructive, and icon variants use semantic colors. Heights are 28, 36, and 44 px. Standard icon buttons are 28 px square. Hover changes color, active darkens, keyboard focus uses the selected surface, and disabled and loading states remain distinct. Icon-only controls have accessible names and a tooltip.
+The shared Button and IconButton are compact and tactile but quiet. Primary, secondary, ghost, destructive, and icon variants use semantic colors. Heights are 28, 36, and 44 px. Standard icon buttons are 28 px square. Hover changes color, active darkens, keyboard focus emphasizes text or glyphs without a fill, and disabled and loading states remain distinct. Icon-only controls have accessible names and a tooltip.
 
 ### Inputs and fields
 
-Shared Input, Select, and Textarea use the same field colors, 8 px radius, hover border, keyboard focus fill, disabled state, and error border. Standard fields are 36 px high with 12 px horizontal padding. Native Select and Textarea preserve their platform and editing behavior. Specialized Notebook editors keep their contextual layout.
+Shared Input, Select, and Textarea use the same field colors, 8 px radius, hover border, stable focus fill, disabled state, and error border. Standard fields are 36 px high with 12 px horizontal padding. Native Select and Textarea preserve their platform and editing behavior. Specialized Notebook editors keep their contextual layout.
 
 ### Navigation
 
-The mode selector is a compact, centered button group with a 28 px control height. Source rows use neutral hover and selected surfaces, with names and status readable without relying on color alone. The sidebar resize separator is keyboard accessible and retains its width as a shell preference.
+The mode selector uses the shadcn Base Tabs `line` variant with Lucide icons before Chat, Notebook, and Dashboard labels, centered in the title bar. Its active underline identifies the mode without a filled selection or enclosing border. Source rows retain their surface when selected, with names and status readable without relying on color alone. The sidebar resize separator is keyboard accessible and retains its width as a shell preference.
 
 ### Badges, menus, and overlays
 

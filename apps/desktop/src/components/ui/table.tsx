@@ -14,7 +14,7 @@ export const TableFooter = forwardRef<HTMLTableSectionElement, ComponentPropsWit
   return <tfoot ref={ref} data-slot="table-footer" className={cn('border-t border-[var(--color-border)] bg-[var(--color-surface-secondary)] text-[var(--color-text)]', className)} {...props} />;
 });
 export const TableRow = forwardRef<HTMLTableRowElement, ComponentPropsWithRef<'tr'>>(function TableRow({ className, ...props }, ref) {
-  return <tr ref={ref} data-slot="table-row" className={cn('hover:[&_td]:bg-[var(--color-surface-elevated)] data-[selected]:[&_td]:bg-[var(--color-selected)]', className)} {...props} />;
+  return <tr ref={ref} data-slot="table-row" className={cn('hover:[&_td]:bg-[var(--color-surface-elevated)] data-[selected]:[&_td]:text-[var(--color-text)]', className)} {...props} />;
 });
 export const TableHead = forwardRef<HTMLTableCellElement, ComponentPropsWithRef<'th'>>(function TableHead({ className, ...props }, ref) {
   return <th ref={ref} data-slot="table-head" className={cn('sticky top-0 z-[1] min-w-[100px] border-b border-r border-[var(--color-border)] bg-[var(--color-surface-secondary)] px-[var(--space-3)] py-[var(--space-2)] text-left font-medium text-[var(--color-text)] [&>span]:block [&>span]:max-w-[250px] [&>span]:overflow-hidden [&>span]:text-ellipsis [&>span]:whitespace-nowrap [&>small]:mt-[3px] [&>small]:block [&>small]:text-[length:var(--font-size-meta)] [&>small]:font-normal [&>small]:text-[var(--color-text-muted)]', className)} {...props} />;
