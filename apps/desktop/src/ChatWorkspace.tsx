@@ -9,12 +9,11 @@ import { Markdown } from './Markdown';
 import { Badge } from './components/ui/badge';
 import { Button, IconButton } from './components/ui/button';
 import { ConfirmationDialog, Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader, DialogTitle } from './components/ui/dialog';
-import { Combobox, ComboboxContent, ComboboxEmpty, ComboboxInput, ComboboxItem, ComboboxList, ComboboxTrigger } from './components/ui/combobox';
+import { Combobox, ComboboxContent, ComboboxItem, ComboboxList, ComboboxTrigger } from './components/ui/combobox';
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from './components/ui/context-menu';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from './components/ui/dropdown-menu';
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from './components/ui/empty';
 import { Input } from './components/ui/input';
-import { SearchInputGroup } from './components/ui/input-group';
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from './components/ui/prompt-input/input-group';
 import { Bubble, BubbleContent } from './components/ui/bubble';
 import { Message, MessageContent, MessageHeader } from './components/ui/message';
@@ -254,8 +253,6 @@ export function ChatWorkspace({ chat, onAddSource }: { chat: ChatActions; onAddS
                 <Plus aria-hidden="true"/>
               </ComboboxTrigger>
               <ComboboxContent align="start" className="chat-prompt-actions">
-                <SearchInputGroup borderless><ComboboxInput aria-label="Search prompt actions" placeholder="Search actions…"/></SearchInputGroup>
-                <ComboboxEmpty>No matching actions</ComboboxEmpty>
                 <ComboboxList>{(action: string) => <ComboboxItem key={action} value={action} disabled={(action === 'Attach context' && !!reply) || (action === 'Save locally' && !canSave)}>{action}</ComboboxItem>}</ComboboxList>
               </ComboboxContent>
             </Combobox>

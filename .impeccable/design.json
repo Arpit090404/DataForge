@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "generatedAt": "2026-12-06T15:08:03.845Z",
+  "generatedAt": "2026-12-06T15:17:37.781Z",
   "title": "Design System: DataForge",
   "extensions": {
     "colorMeta": {
@@ -588,7 +588,7 @@
     {
       "name": "Chat Composer",
       "kind": "custom",
-      "description": "Base Rhea prompt input with searchable Combobox actions and vertical Attachment tiles for selected analytical context.",
+      "description": "Base Rhea prompt input with compact Combobox actions and vertical Attachment tiles for selected analytical context.",
       "html": "<form class=\"ds-composer-box\"><textarea class=\"ds-field\" aria-label=\"Message\" placeholder=\"Ask a question or write a note&#8230;\"></textarea><div class=\"ds-composer-actions\"><button type=\"button\" aria-label=\"Prompt actions\">+</button><button class=\"ds-model\" type=\"button\" disabled>Model</button><button type=\"button\" disabled>Effort Low</button><button class=\"ds-send\" type=\"submit\" aria-label=\"Review and send to Codex\" disabled>&#8593;</button></div></form>",
       "css": ".ds-composer-box{width:min(100%,40rem);margin-inline:auto;display:flex;flex-direction:column;border:1px solid transparent;border-radius:16px;background:color-mix(in oklab,var(--color-input-border) 50%,transparent);color:var(--color-text)}.ds-field{width:100%;box-sizing:border-box;field-sizing:content;min-height:64px;max-height:30vh;resize:none;padding:var(--space-3);border:0;background:transparent;outline:0;color:inherit;font:400 14px/20px var(--font-family-ui)}.ds-field::placeholder{color:var(--color-text-muted)}.ds-composer-actions{display:flex;align-items:center;gap:var(--space-2);padding:6px 10px 8px}.ds-composer-actions button{height:32px;border:1px solid var(--color-border);border-radius:16px;padding:0 var(--space-3);background:transparent;color:inherit;font:500 14px var(--font-family-ui)}.ds-composer-actions button:focus-visible{outline:none;background:var(--color-selected)}.ds-composer-actions button:first-child,.ds-composer-actions .ds-send{width:32px;padding:0;border-radius:50%}.ds-composer-actions .ds-send{background:var(--color-action);color:var(--color-action-text);border-color:transparent}.ds-composer-actions .ds-model{margin-inline-start:auto}.ds-composer-actions button:disabled{opacity:.5}"
     }
