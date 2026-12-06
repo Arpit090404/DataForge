@@ -12,6 +12,7 @@ import { InputGroupInput, SearchInputGroup } from './components/ui/input-group';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from './components/ui/dropdown-menu';
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from './components/ui/context-menu';
 import { ConfirmationDialog, Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from './components/ui/dialog';
+import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from './components/ui/empty';
 import { Select } from './components/ui/select';
 import { Sidebar, SidebarContent, SidebarGroup, SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarMenuSub, SidebarMenuSubItem } from './components/ui/sidebar';
 import { SidebarResizeHandle } from './components/ui/sidebar-resize-handle';
@@ -319,7 +320,7 @@ export default function App() {
   const inspectorAvailable = inspectorCanShow && !auditInspectorHidden;
   const inspectorVisible = inspectorAvailable && inspectorOpen;
   const visibleDatasets = sidebarSearch ? datasets.filter(item => item.name.toLowerCase().includes(sidebarSearch.trim().toLowerCase())) : datasets;
-  const welcome = <div className="welcome-state"><div className="welcome-icon"><Table2 size={28}/></div><h1>Start with a project.</h1><p>Create a local workspace for your data sources and analysis history. You can add a CSV after the project opens.</p><div className="welcome-actions"><Button variant="secondary" size="xs" onClick={() => requestProject('new')}><Plus size={16}/> Create project</Button><Button variant="secondary" size="xs" onClick={() => requestProject('open')}><FolderOpen size={16}/> Open project</Button></div></div>;
+  const welcome = <Empty className="welcome-state"><EmptyHeader><EmptyMedia variant="icon"><Table2 aria-hidden="true"/></EmptyMedia><EmptyTitle role="heading" aria-level={1}>Start with a project.</EmptyTitle><EmptyDescription>Create a local workspace for your data sources and analysis history. You can add a CSV after the project opens.</EmptyDescription></EmptyHeader><EmptyContent className="welcome-actions"><Button variant="secondary" size="xs" onClick={() => requestProject('new')}><Plus aria-hidden="true"/> Create project</Button><Button variant="secondary" size="xs" onClick={() => requestProject('open')}><FolderOpen aria-hidden="true"/> Open project</Button></EmptyContent></Empty>;
 
   return <ContextMenu><ContextMenuTrigger render={<Tabs value={mode} onValueChange={next => { if (next === 'Chat' || next === 'Notebook' || next === 'Dashboard') selectMode(next); }} className={`app-shell${notebookMode ? ' notebook-mode' : ''}${!sidebarOpen ? ' sidebar-closed' : ''}${resizingSidebar ? ' resizing-sidebar' : ''}`} style={{ '--sidebar-width': `${sidebarWidth}px`, '--inspector-width': `${inspectorWidth}px` } as CSSProperties}/>}>
     <header className="topbar">
@@ -448,8 +449,8 @@ export default function App() {
 }
 
 function DashboardEmpty({ onAddSource, hasSources }: { onAddSource: () => void; hasSources: boolean }) {
-  if (!hasSources) return <div className="mode-empty"><div className="mode-empty-icon"><Database size={28}/></div><h1>Add your first data source.</h1><p>Choose a CSV file to see its preview and column profile. Then you can run an analysis.</p><Button variant="primary" size="small" onClick={onAddSource}><FilePlus2 size={16}/> Add CSV source</Button></div>;
-  return <div className="mode-empty"><div className="mode-empty-icon"><LayoutDashboard size={28}/></div><span className="eyebrow">DASHBOARD WORKSPACE</span><h1>No dashboard yet.</h1><p>Charts and findings will appear here when dashboard tools are available.</p></div>;
+  if (!hasSources) return <Empty><EmptyHeader><EmptyMedia variant="icon"><Database aria-hidden="true"/></EmptyMedia><EmptyTitle role="heading" aria-level={1}>Add your first data source.</EmptyTitle><EmptyDescription>Choose a CSV file to see its preview and column profile. Then you can run an analysis.</EmptyDescription></EmptyHeader><EmptyContent><Button variant="primary" size="small" onClick={onAddSource}><FilePlus2 aria-hidden="true"/> Add CSV source</Button></EmptyContent></Empty>;
+  return <Empty><EmptyHeader><EmptyMedia variant="icon"><LayoutDashboard aria-hidden="true"/></EmptyMedia><EmptyTitle role="heading" aria-level={1}>No dashboard yet.</EmptyTitle><EmptyDescription>Charts and findings will appear here when dashboard tools are available.</EmptyDescription></EmptyHeader></Empty>;
 }
 
 function DatasetWorkspace({ dataset, inspection, busy, onRefresh }: { dataset: Dataset; inspection: Inspection | null; busy: string | null; onRefresh: () => void }) {

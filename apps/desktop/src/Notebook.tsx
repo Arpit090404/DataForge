@@ -8,8 +8,10 @@ import { Button, IconButton } from './components/ui/button';
 import { ButtonGroup } from './components/ui/button-group';
 import { ToggleGroup, ToggleGroupItem } from './components/ui/toggle-group';
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from './components/ui/context-menu';
+import { Combobox, ComboboxContent, ComboboxEmpty, ComboboxInput, ComboboxItem, ComboboxList, ComboboxTrigger } from './components/ui/combobox';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from './components/ui/dropdown-menu';
 import { ConfirmationDialog } from './components/ui/dialog';
+import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from './components/ui/empty';
 import { Input } from './components/ui/input';
 import { InputGroupInput, SearchInputGroup } from './components/ui/input-group';
 import { Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator } from './components/ui/breadcrumb';
@@ -743,7 +745,7 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
           onValueChange={value => setSort(value as 'modified' | 'name')}/>
       </div>
       <div className="notebook-home-list">{listStatus === 'loading' ? <div className="notebook-home-loading" role="status">Loading notebooks…</div>
-        : listStatus === 'error' || listStatus === 'retrying' ? <div className="notebook-home-empty" role={listStatus === 'error' ? 'alert' : 'status'}><h2>Could not load notebooks</h2><p>{listError || 'Try again.'}</p><Button loading={listStatus === 'retrying'} onClick={() => void loadList('retry')}>{listStatus === 'retrying' ? 'Retrying…' : 'Retry'}</Button></div>
+        : listStatus === 'error' || listStatus === 'retrying' ? <Empty className="notebook-home-empty" role={listStatus === 'error' ? 'alert' : 'status'}><EmptyHeader><EmptyTitle role="heading" aria-level={2}>Could not load notebooks</EmptyTitle><EmptyDescription>{listError || 'Try again.'}</EmptyDescription></EmptyHeader><EmptyContent><Button loading={listStatus === 'retrying'} onClick={() => void loadList('retry')}>{listStatus === 'retrying' ? 'Retrying…' : 'Retry'}</Button></EmptyContent></Empty>
           : <>{visibleNotebooks.length > 0 && <div className="notebook-home-columns"><span>Name</span><span className="notebook-home-date-heading">Modified</span><span className="notebook-home-count-heading">Cells</span><span className="sr-only">Actions</span></div>}{visibleNotebooks.map(item => {
         const openNotebook = () => void action(async () => { await saveHomeRename(); await load(item.id); });
         const renameNotebook = () => void action(async () => { await saveHomeRename(); setRenamingId(item.id); setRenameTitle(item.title); });
@@ -762,7 +764,7 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
           <ContextMenuSeparator/>
           <ContextMenuItem destructive disabled={busy} onClick={deleteNotebook}>Delete</ContextMenuItem>
         </ContextMenuContent></ContextMenu>;
-      })}{!visibleNotebooks.length && <div className="notebook-home-empty"><BookOpen size={28}/><h2>{notebooks.length ? 'No matching notebooks' : 'Your notebooks start here'}</h2><p>{notebooks.length ? 'Try a different search.' : 'Write text and code, then add saved analytical results as your investigation grows.'}</p></div>}</>}</div>
+      })}{!visibleNotebooks.length && <Empty className="notebook-home-empty"><EmptyHeader><EmptyMedia variant="icon"><BookOpen aria-hidden="true"/></EmptyMedia><EmptyTitle role="heading" aria-level={2}>{notebooks.length ? 'No matching notebooks' : 'Your notebooks start here'}</EmptyTitle><EmptyDescription>{notebooks.length ? 'Try a different search.' : 'Write text and code, then add saved analytical results as your investigation grows.'}</EmptyDescription></EmptyHeader></Empty>}</>}</div>
     </> : <>
       <header className="notebook-editor-toolbar" aria-label="Notebook controls">
         <div className="notebook-toolbar-inner">
@@ -866,17 +868,26 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
               <Item destructive disabled={busy} onClick={() => setPendingDelete({ kind: 'cell', id: block.id })}>Delete</Item>
         </>;
         return <Fragment key={block.id}><InsertionSlot disabled={busy} location={`before cell ${index + 1}`} insert={kind => void action(() => insert(kind, block.id, 'before'))}/><ContextMenu><ContextMenuTrigger render={<section/>} ref={element => { cellRefs.current[block.id] = element; }} tabIndex={selected ? 0 : -1} aria-label={`${label} cell ${index + 1}`} className={`notebook-block${block.kind === 'code' ? ' notebook-block--code' : ''}${selected ? ' selected' : ''}${editing ? ' editing' : ''}`} onClick={event => onCellClick(event, block.id)}>
-          <div className={`notebook-block-toolbar${changed || deleteArmed === block.id ? ' has-state' : ''}`}>{(changed || deleteArmed === block.id) && <span className="notebook-cell-state">{changed && <em>Unsaved</em>}{deleteArmed === block.id && <em>Press D again to delete</em>}</span>}{block.kind === 'code' && <ChoiceSelect aria-label={`Language for code cell ${index + 1}`} value={language ?? 'python'} disabled={busy} size="small"
-              items={[{ value: 'python', label: 'Python' }, { value: 'sql', label: 'SQL' }]}
-              onValueChange={value => {
-                if (value !== 'python' && value !== 'sql') return;
+          <div className={`notebook-block-toolbar${changed || deleteArmed === block.id ? ' has-state' : ''}`}>{(changed || deleteArmed === block.id) && <span className="notebook-cell-state">{changed && <em>Unsaved</em>}{deleteArmed === block.id && <em>Press D again to delete</em>}</span>}{block.kind === 'code' && <Combobox items={['Python', 'SQL']} value={language === 'sql' ? 'SQL' : 'Python'}
+              onValueChange={choice => {
+                if (choice !== 'Python' && choice !== 'SQL') return;
+                const value = choice.toLowerCase() as 'python' | 'sql';
                 setLanguages(current => {
                   const next = { ...current };
                   if (value === block.language) delete next[block.id];
                   else next[block.id] = value;
                   return next;
                 });
-              }}/>}
+              }}>
+              <ComboboxTrigger aria-label={`Language for code cell ${index + 1}`} render={<Button variant="ghost" size="small" className="notebook-language-trigger" disabled={busy}/> }>
+                {language === 'sql' ? 'SQL' : 'Python'}<ChevronDown aria-hidden="true"/>
+              </ComboboxTrigger>
+              <ComboboxContent align="start" className="notebook-language-popup">
+                <SearchInputGroup borderless><ComboboxInput aria-label={`Search languages for code cell ${index + 1}`} placeholder="Search languages…"/></SearchInputGroup>
+                <ComboboxEmpty>No languages found</ComboboxEmpty>
+                <ComboboxList>{(choice: string) => <ComboboxItem key={choice} value={choice}>{choice}</ComboboxItem>}</ComboboxList>
+              </ComboboxContent>
+            </Combobox>}
             {selected && !editing && block.kind !== 'result' && <Button variant="ghost" size="small" aria-label={`Edit ${label} cell ${index + 1}`} disabled={busy} onClick={event => { event.stopPropagation(); setEditingId(block.id); }}>Edit {label}</Button>}
             {block.kind === 'result' && block.execution_id && executions.find(item => item.id === block.execution_id) && <Button variant="ghost" size="small" disabled={busy || !!analysisRunId} onClick={event => { event.stopPropagation(); editResult(block, executions.find(item => item.id === block.execution_id)!); }}>Edit analysis</Button>}
             <DropdownMenu><DropdownMenuTrigger render={<Button variant="icon" aria-label={`Actions for cell ${index + 1}`} title="Cell actions" disabled={busy} />} onClick={() => select(block.id)}><Ellipsis aria-hidden="true"/></DropdownMenuTrigger><DropdownMenuContent>
@@ -888,7 +899,7 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
               : block.kind === 'markdown' ? <div className="notebook-preview" onDoubleClick={() => setEditingId(block.id)}><Markdown text={draft}/></div>
                 : <div className="notebook-code-preview"><div className="notebook-code-source"><pre>{draft || 'Press Enter to write code.'}</pre></div><div className="notebook-code-output">{language === 'sql' ? sqlPanel : pythonPanel}</div></div>}
         </ContextMenuTrigger><ContextMenuContent>{cellActions(ContextMenuItem, ContextMenuSeparator)}</ContextMenuContent></ContextMenu></Fragment>;
-      })}<InsertionSlot disabled={busy} location={notebook.blocks.length ? `after cell ${notebook.blocks.length}` : 'in the empty notebook'} insert={kind => void action(() => insert(kind, notebook.blocks.at(-1)?.id, notebook.blocks.length ? 'after' : undefined))}/>{!notebook.blocks.length && <div className="notebook-empty-hint"><p>Add a cell to begin this notebook.</p><div><Button disabled={busy} onClick={() => void action(() => insert('code'))}>+ Code</Button><Button disabled={busy} onClick={() => void action(() => insert('markdown'))}>+ Text</Button></div></div>}</div>
+      })}<InsertionSlot disabled={busy} location={notebook.blocks.length ? `after cell ${notebook.blocks.length}` : 'in the empty notebook'} insert={kind => void action(() => insert(kind, notebook.blocks.at(-1)?.id, notebook.blocks.length ? 'after' : undefined))}/>{!notebook.blocks.length && <Empty className="notebook-empty-hint"><EmptyHeader><EmptyDescription>Add a cell to begin this notebook.</EmptyDescription></EmptyHeader><EmptyContent><Button disabled={busy} onClick={() => void action(() => insert('code'))}>+ Code</Button><Button disabled={busy} onClick={() => void action(() => insert('markdown'))}>+ Text</Button></EmptyContent></Empty>}</div>
       <NotebookAnalysisForm sources={sources} sourceId={analysisSourceId} onSourceChange={id => { setAnalysisSourceId(id); setConfiguration(defaultConfiguration()); setTargetResultId(null); setAnalysisError(''); }} columns={columns} schemaLoading={schemaLoading} schemaError={schemaError} config={configuration} onConfigChange={setConfiguration} targetResultId={targetResultId} onNewResult={() => { setTargetResultId(null); setAnalysisNotice("The next run will add a new result cell."); }} running={!!analysisRunId} canCancel={analysisCanCancel} notice={analysisNotice} error={analysisError} onRun={() => void runAnalysis()} onCancel={() => void cancelAnalysis()}/>
       {!!executions.length && <div className="notebook-add"><label htmlFor="execution-select">Saved execution</label><Select id="execution-select" value={executionId} onChange={e => setExecutionId(e.target.value)}><option value="">Choose an execution</option>{executions.map(item => <option key={item.id} value={item.id}>{notebookExecutionLabel(item, sources)}</option>)}</Select><Button disabled={busy || !succeeded} onClick={() => void action(async () => { const block = await invoke<Block>('add_block', { notebookId: notebook.id, kind: 'result', content: '', executionId }); await reload(); setSelectedId(block.id); focusCell(block.id); })}>Add result</Button>{succeeded && <details className="notebook-execution-choice-details"><summary>Selected execution details</summary><small>Execution ID: {succeeded.id}<br/>Dataset ID: {succeeded.dataset_id}<br/>Source fingerprint: {succeeded.source_fingerprint}<br/>Recorded status: {succeeded.status}</small><div>Original parameters</div><pre>{succeeded.parameters}</pre></details>}</div>}
       </div>

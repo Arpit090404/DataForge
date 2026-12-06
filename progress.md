@@ -1,10 +1,18 @@
 # DataForge progress
 
+## Shared shadcn Chat and Notebook controls
+
+The Chat composer now displays selected analytical records with the official vertical Attachment composition, including a type icon, name, source status, and remove action. Its plus button uses the shared searchable Base UI Combobox for Attach context and Save locally. The Notebook code-language control also uses that Combobox for Python and SQL. Conversation rows and attachment tiles have contextual actions through the shared Context Menu, alongside the existing source, notebook, cell, session-result, and workspace context menus. Project, Chat, Dashboard, and Notebook empty screens now compose the official Empty component. The Empty source omits its unused dashed border-style utility because this application does not load Tailwind Preflight and that utility otherwise renders a full-width dashed border. The Attachment source uses DataForge's existing Button size contract and retains its attachment slot when composed with the Context Menu trigger. The provider and analytical context contracts are unchanged.
+
+`node tests/chat-components.cjs` passed nine rendered Chrome fixture scenarios at 1440 × 900, covering empty Chat, attachment selection and removal, conversation separation, disclosure invalidation, offline save, guarded send, cancellation, completion, and failure. The selected attachment was visually inspected. `node tests/notebook-home.cjs`, `node tests/notebook-keys.cjs`, and `node tests/notebook-audit.cjs` passed. `npm.cmd run build -- --configLoader runner` passed frontend checks, TypeScript, and Vite. `npm.cmd run tauri:build` passed and rebuilt the standalone Windows release. The release was compiled but its native Notebook language picker and context menus were not interactively exercised in WebView2. No inference ran.
+
 ## Phase 7.4.2 analytical context attachments
 
 Chat’s plus menu opens a searchable context picker for datasets, Notebook cells, retained outputs, and session results. Its scoped host catalog returns metadata only and caps search results at 100. The composer shows removable chips and restores the host’s saved selections when changing conversations. The picker enforces the host’s eight-record limit. Missing records remain removable. Stale and partial context appears in the picker and disclosure, with request-budget truncation reported from the actual approved projection. The manual composer layout and provider transport are preserved.
 
 `cargo test --locked --offline --manifest-path apps/desktop/src-tauri/Cargo.toml --lib conversation:: -- --test-threads=1` passed 20 tests with one opt-in live test skipped. `npm.cmd run build -- --configLoader runner` passed the frontend checks, TypeScript, and Vite build. All nine rendered Chrome fixture scenarios passed. The attachment scenario verified search and selection, removal, restoration across conversations, stale and truncated notices, rejection of an outdated disclosure, and fresh approval. The picker was visually reviewed at 900 × 600. No live inference ran.
+
+**Local Windows build.** `npm.cmd run tauri:build` passed the frontend checks, TypeScript, Vite, and optimized Rust compilation with normal Windows filesystem access. Verified that the refreshed standalone `dataforge.exe` embeds the current JavaScript and CSS bundles. Native interaction was not exercised during this rebuild.
 
 ## Phase 7.4.1 analytical context for Chat
 

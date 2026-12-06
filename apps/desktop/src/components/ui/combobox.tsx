@@ -10,9 +10,9 @@ export const ComboboxTrigger = Primitive.Trigger;
 export const ComboboxList = Primitive.List;
 export const ComboboxEmpty = Primitive.Empty;
 
-export function ComboboxContent({ children, className }: { children: ReactNode; className?: string }) {
+export function ComboboxContent({ children, className, align = 'end' }: { children: ReactNode; className?: string; align?: 'start' | 'center' | 'end' }) {
   return <Primitive.Portal>
-    <Primitive.Positioner align="end" sideOffset={4} positionMethod="fixed" className="z-50">
+    <Primitive.Positioner align={align} sideOffset={4} positionMethod="fixed" className="z-50">
       <Primitive.Popup className={cn(menuPopupClass, className)}>
         {children}
       </Primitive.Popup>
