@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState } from 'react';
-import { ArrowUp, ChevronDown, CircleCheck, Ellipsis, MessageSquare, Paperclip, Pencil, Plus, Save, Square, Trash2 } from 'lucide-react';
-import { ChatContextChips, ChatContextPicker } from './ChatContextPicker';
+import { ArrowUp, ChevronDown, CircleCheck, Ellipsis, MessageSquare, Pencil, Plus, Square, Trash2 } from 'lucide-react';
+import { ChatContextAttachments, ChatContextPicker } from './ChatContextPicker';
 import { contextKey, useChatContext, type ContextOption } from './chatContext';
 import { conversationError } from './conversations';
 import type { Conversations, ConversationSummary, ConversationTurn } from './conversations';
@@ -9,8 +9,12 @@ import { Markdown } from './Markdown';
 import { Badge } from './components/ui/badge';
 import { Button, IconButton } from './components/ui/button';
 import { ConfirmationDialog, Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader, DialogTitle } from './components/ui/dialog';
+import { Combobox, ComboboxContent, ComboboxEmpty, ComboboxInput, ComboboxItem, ComboboxList, ComboboxTrigger } from './components/ui/combobox';
+import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from './components/ui/context-menu';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from './components/ui/dropdown-menu';
+import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from './components/ui/empty';
 import { Input } from './components/ui/input';
+import { SearchInputGroup } from './components/ui/input-group';
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from './components/ui/prompt-input/input-group';
 import { Bubble, BubbleContent } from './components/ui/bubble';
 import { Message, MessageContent, MessageHeader } from './components/ui/message';
@@ -62,7 +66,7 @@ export function ChatSidebar({ chat, enabled, visible, onOpen, errorMessage }: {
     <SidebarMenuSub id="sidebar-chats" hidden={!expanded}>
       {chat.list.map(item => {
         const current = visible && item.id === chat.active?.id;
-        return <SidebarMenuSubItem key={item.id} className={`chat-sidebar-item${current ? ' selected' : ''}`}>
+        return <ContextMenu key={item.id}><ContextMenuTrigger render={<SidebarMenuSubItem/>} className={`chat-sidebar-item${current ? ' selected' : ''}`}>
           <SidebarMenuButton aria-current={current ? 'true' : undefined} title={item.title} disabled={chat.pending} onClick={() => onOpen(item.id)}>
             <span>{item.title}</span>
           </SidebarMenuButton>
@@ -73,7 +77,11 @@ export function ChatSidebar({ chat, enabled, visible, onOpen, errorMessage }: {
               <DropdownMenuItem destructive onClick={() => editConversation('delete', item)}><Trash2 aria-hidden="true"/> Delete</DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
-        </SidebarMenuSubItem>;
+        </ContextMenuTrigger><ContextMenuContent>
+          <ContextMenuItem onClick={() => onOpen(item.id)}>Open conversation</ContextMenuItem>
+          <ContextMenuItem onClick={() => editConversation('rename', item)}>Rename</ContextMenuItem>
+          <ContextMenuItem destructive onClick={() => editConversation('delete', item)}>Delete</ContextMenuItem>
+        </ContextMenuContent></ContextMenu>;
       })}
       {!chat.list.length && <SidebarMenuSubItem className="sidebar-menu-empty">
         {chat.pending ? 'Loading chats…' : chat.loadError ? 'Chats unavailable' : 'No conversations yet'}
@@ -124,18 +132,18 @@ export function ChatWorkspace({ chat, onAddSource }: { chat: ChatActions; onAddS
     if (reply?.ready) stopButton.current?.focus();
   }, [reply?.ready, replyToken]);
 
-  if (!active) return <div className="mode-empty chat-empty">
-    <MessageSquare aria-hidden="true"/>
-    <h1>{chat.pending ? 'Opening chats…' : chat.loadError ? 'Could not open chats' : 'Start a conversation'}</h1>
-    {!chat.pending && <>
-      <p>{chat.loadError ? 'Try loading the project’s conversations again.' : 'Keep analytical questions and notes together in this project.'}</p>
-      <div className="chat-empty-actions">
+  if (!active) return <Empty className="chat-empty">
+    <EmptyHeader>
+      <EmptyMedia variant="icon"><MessageSquare aria-hidden="true"/></EmptyMedia>
+      <EmptyTitle role="heading" aria-level={1}>{chat.pending ? 'Opening chats…' : chat.loadError ? 'Could not open chats' : 'Start a conversation'}</EmptyTitle>
+      {!chat.pending && <EmptyDescription>{chat.loadError ? 'Try loading the project’s conversations again.' : 'Keep analytical questions and notes together in this project.'}</EmptyDescription>}
+    </EmptyHeader>
+    {!chat.pending && <EmptyContent className="chat-empty-actions">
         {chat.loadError ? <Button variant="primary" onClick={chat.retryLoad}>Retry</Button>
           : <Button variant="primary" onClick={chat.start}><Plus aria-hidden="true"/> New conversation</Button>}
         {onAddSource && <Button variant="secondary" onClick={onAddSource}>Add CSV source</Button>}
-      </div>
-    </>}
-  </div>;
+      </EmptyContent>}
+  </Empty>;
 
   function save() {
     void chat.submit()?.then(() => composer.current?.focus());
@@ -203,10 +211,12 @@ export function ChatWorkspace({ chat, onAddSource }: { chat: ChatActions; onAddS
           </MessageScrollerViewport>
           <MessageScrollerButton aria-label="Jump to latest message"/>
         </MessageScroller>
-      </MessageScrollerProvider> : <div className="chat-first-prompt">
-        <MessageSquare aria-hidden="true"/>
-        <h2>What would you like to investigate?</h2>
-      </div>}
+      </MessageScrollerProvider> : <Empty className="chat-first-prompt">
+        <EmptyHeader>
+          <EmptyMedia variant="default"><MessageSquare aria-hidden="true"/></EmptyMedia>
+          <EmptyTitle role="heading" aria-level={2}>What would you like to investigate?</EmptyTitle>
+        </EmptyHeader>
+      </Empty>}
       <form className="chat-composer" onSubmit={event => {
         event.preventDefault();
         if (canSend) setDisclosure({ id: active.id, question: chat.draft });
@@ -217,7 +227,7 @@ export function ChatWorkspace({ chat, onAddSource }: { chat: ChatActions; onAddS
         </p>}
         <InputGroup>
           {!!context.value?.selected.length && <InputGroupAddon align="block-start">
-            <ChatContextChips items={context.value.selected} disabled={!context.ready || chat.pending || !!reply} onRemove={item => {
+            <ChatContextAttachments items={context.value.selected} disabled={!context.ready || chat.pending || !!reply} onRemove={item => {
               promptActions.current?.focus();
               toggleContext(item);
             }}/>
@@ -232,19 +242,23 @@ export function ChatWorkspace({ chat, onAddSource }: { chat: ChatActions; onAddS
               else event.currentTarget.form?.requestSubmit();
             }}/>
           <InputGroupAddon align="block-end">
-            <DropdownMenu>
-              <DropdownMenuTrigger render={<InputGroupButton ref={promptActions} size="icon-sm" variant="outline" className="rounded-full" aria-label="Prompt actions" title="Prompt actions" disabled={chat.pending}/> }>
+            <Combobox items={['Attach context', 'Save locally']} value={null} onValueChange={action => {
+              if (action === 'Attach context' && !reply) {
+                setContextError(undefined);
+                context.refresh();
+                setPickerOpen(true);
+              }
+              if (action === 'Save locally' && canSave) save();
+            }}>
+              <ComboboxTrigger aria-label="Prompt actions" render={<InputGroupButton ref={promptActions} size="icon-sm" variant="outline" className="rounded-full" title="Prompt actions" disabled={chat.pending}/> }>
                 <Plus aria-hidden="true"/>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="start">
-                <DropdownMenuItem disabled={!!reply} onClick={() => {
-                  setContextError(undefined);
-                  context.refresh();
-                  setPickerOpen(true);
-                }}><Paperclip aria-hidden="true"/> Attach context…</DropdownMenuItem>
-                <DropdownMenuItem disabled={!canSave} onClick={save}><Save aria-hidden="true"/> Save locally</DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
+              </ComboboxTrigger>
+              <ComboboxContent align="start" className="chat-prompt-actions">
+                <SearchInputGroup borderless><ComboboxInput aria-label="Search prompt actions" placeholder="Search actions…"/></SearchInputGroup>
+                <ComboboxEmpty>No matching actions</ComboboxEmpty>
+                <ComboboxList>{(action: string) => <ComboboxItem key={action} value={action} disabled={(action === 'Attach context' && !!reply) || (action === 'Save locally' && !canSave)}>{action}</ComboboxItem>}</ComboboxList>
+              </ComboboxContent>
+            </Combobox>
             <InputGroupButton size="sm" variant="outline" className="ml-auto" aria-label="Model selection unavailable in composer" disabled>
               Model <ChevronDown aria-hidden="true"/>
             </InputGroupButton>

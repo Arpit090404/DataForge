@@ -135,12 +135,12 @@ This file records the implemented visual system. [The repository design system](
 
 ## Colors
 
-The palette uses Catppuccin Mocha surfaces, light Mocha text, and blue accents. Keyboard focus and selection use surface changes. Notebook cells retain their lavender focus outlines and selection borders. The frontmatter mirrors the semantic color variables in `apps/desktop/src/styles.css`.
+The palette uses Catppuccin Mocha surfaces, light Mocha text, and blue accents. Shared controls use surface changes for keyboard focus and selection. Notebook cells retain lavender focus outlines and selection borders. The Chat message field keeps the same fill as focus moves in and out. The frontmatter mirrors the semantic color variables in `apps/desktop/src/styles.css`.
 
 ### Primary
 
 - **White action:** `action` and `action-text` give primary buttons a white fill and dark text. `action-hover` supplies the light Mocha hover color.
-- **Blue and lavender:** `accent` marks links and related cues. `focus-ring` gives keyboard focus a lavender outline.
+- **Blue and lavender:** `accent` marks links and related cues. Notebook cells use `focus-ring` for the lavender keyboard outline.
 
 ### Neutral
 
@@ -171,7 +171,7 @@ The interface bundles Inter Variable and uses it for controls, metadata, technic
 
 ## Layout
 
-The custom Windows title bar holds identity and project context on the left, a centered Chat / Notebook / Dashboard selector, and project and contextual actions on the right. In Chat, the left sidebar holds Chats above Sources, the center holds the workspace and bottom composer, and a contextual 270 px inspector can occupy the right. Notebook keeps the same left sidebar: Chats collapses during the mode switch and Sources rises to fill its space. The composer and right inspector leave the Notebook workspace. A compact search row sits above Sources, and one Session Results row expands an inline list upward from the bottom of that rail. The Chats list opens saved conversations. The central transcript uses a readable column, and the bottom composer saves messages locally.
+The custom Windows title bar holds identity and project context on the left, a centered Chat / Notebook / Dashboard selector, and project and contextual actions on the right. In Chat, the left sidebar holds Chats above Sources, the center holds the conversation and composer, and a contextual 270 px inspector can occupy the right. Notebook keeps the same left sidebar: Chats collapses during the mode switch and Sources rises to fill its space. The composer and right inspector leave the Notebook workspace. A compact search row sits above Sources, and one Session Results row expands an inline list upward from the bottom of that rail. The Chats list opens saved conversations. An empty conversation centers the opening question and composer together. Once messages exist, the composer docks below the scrollable transcript.
 
 The left sidebar defaults to 248 px and resizes between 210 and 340 px. The application uses a 4 px spacing scale from 4 to 48 px, with 12 px horizontal control padding, 16 px panel insets, 24 px section spacing, and 32 px page margins. At narrower widths the inspector collapses first; workspace container rules adapt content to the available center track. The Tauri window minimum is 900 × 600 px.
 
@@ -190,9 +190,17 @@ The system has restrained floating surfaces. Panels, tables, and source rows are
 
 ## Shapes
 
-Small 3 px corners belong to badges and menu items; 4 px corners belong to controls and fields; 8 px corners belong to dialogs and larger contained surfaces. Pills are limited to actual pill shapes. Fine 1 px edges define structure. Focus uses a 2 px outline with a 2 px offset where it is not clipped. Notebook cells form a continuous document, with selection indicated by a subtle left edge rather than a stack of rounded cards.
+Small 3 px corners belong to badges and menu items, 4 px corners to standard controls and fields, and 8 px corners to dialogs and larger contained surfaces. The Chat prompt input uses its Base Rhea component shape with 16 px corners and round icon buttons. Fine 1 px edges define structure. Notebook cells form a continuous document, with an inset keyboard outline and a subtle left edge for selection.
 
 ## Components
+
+### Chat composer and context
+
+The opening question uses the 20 px section heading. The Base Rhea prompt input fills the available column up to 640 px, with 32 px round action buttons and disabled Model and Effort controls. The message caret indicates editing focus. The prompt surface keeps its fill and shows no focus border or ring.
+
+The plus button opens the shared searchable Combobox for Attach context and Save locally. Attach context opens a searchable dialog grouped by datasets, Notebook cells, retained outputs, and session results. The dialog shows the selection count and limit. Selected records appear above the message field as vertical shadcn Attachment tiles, with a type icon, name, context status, and remove action. The tile context menu also offers removal. These tiles represent context records, with no file preview.
+
+Send opens the Codex disclosure dialog with the exact outbound Markdown. The expandable Context sources list identifies the new message, any included conversation history, and selected evidence with available missing, stale, or truncated status. Authorization applies to the previewed turn. Saving locally adds the message to the transcript directly.
 
 ### AI Providers settings
 
@@ -206,11 +214,11 @@ After completed local checks, Run AI review opens a consent dialog for the selec
 
 ### Buttons
 
-The shared Button and IconButton are compact and tactile but quiet. Primary, secondary, ghost, destructive, and icon variants use semantic colors. Heights are 28, 36, and 44 px; icon buttons are 28 px square. Hover changes color, active darkens, focus shows the shared outline, and disabled/loading states remain distinct. Icon-only controls have accessible names and a tooltip.
+The shared Button and IconButton are compact and tactile but quiet. Primary, secondary, ghost, destructive, and icon variants use semantic colors. Heights are 28, 36, and 44 px. Standard icon buttons are 28 px square. Hover changes color, active darkens, keyboard focus uses the selected surface, and disabled and loading states remain distinct. Icon-only controls have accessible names and a tooltip.
 
 ### Inputs and fields
 
-Shared Input, Select, and Textarea use the same field colors, 4 px radius, hover border, visible focus, disabled state, and error border. Standard fields are 36 px high with 12 px horizontal padding. Native Select and Textarea preserve their platform and editing behavior; specialized notebook editors keep their contextual layout.
+Shared Input, Select, and Textarea use the same field colors, 4 px radius, hover border, keyboard focus fill, disabled state, and error border. Standard fields are 36 px high with 12 px horizontal padding. Native Select and Textarea preserve their platform and editing behavior. Specialized Notebook editors keep their contextual layout.
 
 ### Navigation
 
@@ -223,6 +231,9 @@ Source badges use ready, changed, and missing tones with text labels. Menus, pop
 ### Tables and notebook
 
 Shared native table primitives support CSV previews, analytical results, and notebook result replay. Headers stick within bounded scroll regions; wide data scrolls horizontally. Notebook Home uses a compact list, a small New Notebook action aligned to its title, and adjacent 28 px search/sort controls. Editor cells make a continuous, readable document. Selection uses a quiet left edge and exposes a contextual Edit action for preview Code and Text cells. Code/Text insertion controls at cell boundaries appear on hover or keyboard focus; selecting a cell alone does not keep them visible.
+
+The Notebook code cell language control uses the shared searchable Combobox for Python and SQL. Empty project, Chat, Dashboard, and Notebook screens compose shadcn Empty. Conversation rows, selected context tiles, sources, notebooks, cells, and session results use the shared Context Menu for their available actions.
+
 
 ## Do's and Don'ts
 

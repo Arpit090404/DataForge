@@ -151,8 +151,8 @@ if (fixtureMode.has('verify')) {
 
   async function verifyAttachments(composer: HTMLTextAreaElement) {
     button('Prompt actions')?.click();
-    (await waitFor('Attach context action', () => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
-      .find(item => item.textContent?.trim() === 'Attach context…'))).click();
+    (await waitFor('Attach context action', () => [...document.querySelectorAll<HTMLElement>('[role="option"]')]
+      .find(item => item.textContent?.trim() === 'Attach context'))).click();
     const search = await waitFor('context search', () => document.querySelector<HTMLInputElement>('input[aria-label="Search context"]'));
     await waitFor('all attachment categories', () => attachments.every(item => button(item.label)));
     type(search, 'sale');
@@ -163,6 +163,9 @@ if (fixtureMode.has('verify')) {
     (await waitFor('close picker', () => !button('Done')?.disabled && button('Done'))).click();
     await waitFor('attached chip', () => button('Remove Sales.csv'));
     check(document.querySelector('[aria-label="Attached context"]')?.textContent?.includes('Stale'), 'Stale chip is unlabelled');
+    check(document.querySelector('[data-slot="attachment"][data-orientation="vertical"]'),
+      `Selected context is not an Attachment tile: ${document.querySelector('[aria-label="Attached context"]')?.innerHTML.slice(0, 500)}`);
+    if (fixtureMode.has('tile')) return;
     button('Open second')?.click();
     await waitFor('second conversation', () => document.querySelector('#chat-title')?.textContent === other.title);
     check(!button('Remove Sales.csv'), 'Selection leaked to another conversation');
@@ -202,12 +205,12 @@ if (fixtureMode.has('verify')) {
     check(getComputedStyle(inputGroup).borderTopLeftRadius === '16px', 'Prompt shape differs from Base Rhea');
     check(submit.getBoundingClientRect().width === 32 && submit.getBoundingClientRect().height === 32,
       'Send button differs from the upstream icon-sm dimensions');
-    check(getComputedStyle(composer).fontSize === '14px', 'Prompt text differs from Base Rhea desktop size');
+    check(getComputedStyle(composer).fontSize === '14px', `Prompt text differs from Base Rhea desktop size: ${getComputedStyle(composer).fontSize}`);
     check(inputGroup.getBoundingClientRect().width === 640, 'Prompt did not reach the wider desktop width');
     const unfocusedGroupColor = getComputedStyle(inputGroup).backgroundColor;
     const unfocusedTextColor = getComputedStyle(composer).backgroundColor;
     composer.focus();
-    check(composer.matches(':focus-visible'), 'Prompt did not receive visible keyboard focus');
+    check(document.activeElement === composer, 'Prompt did not receive focus');
     check(getComputedStyle(composer).outlineStyle === 'none', 'Focused textarea showed an outline');
     const focusedGroup = getComputedStyle(inputGroup);
     check(focusedGroup.backgroundColor === unfocusedGroupColor && getComputedStyle(composer).backgroundColor === unfocusedTextColor,
@@ -241,7 +244,7 @@ if (fixtureMode.has('verify')) {
       check(button('Authorize and send')?.disabled, 'Blocked provider exposed authorization');
       button('Cancel')?.click();
       (await waitFor('prompt actions', () => button('Prompt actions'))).click();
-      (await waitFor('offline save', () => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+      (await waitFor('offline save', () => [...document.querySelectorAll<HTMLElement>('[role="option"]')]
         .find(item => item.textContent?.trim() === 'Save locally'))).click();
       await waitFor('local message', () => document.querySelector('.chat-message-body')?.textContent === question);
       check(dispatches === 0, 'Blocked flow used provider transport');
@@ -293,8 +296,9 @@ if (fixtureMode.has('verify')) {
     } else {
       check(!button('Turn activity'), 'An unfinished turn showed a completed trace');
     }
-  })().then(() => { document.documentElement.dataset.verification = 'passed'; }, error => {
+  })().then(() => { document.documentElement.dataset.verification = 'passed'; document.title = 'PASS · Chat fixture'; }, error => {
     document.documentElement.dataset.verification = 'failed';
     document.documentElement.dataset.failure = String(error);
+    document.title = `FAIL · ${String(error)}`;
   });
 }

@@ -1,30 +1,39 @@
 import { useEffect, useRef, useState, type RefObject } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { Check, Plus, X } from 'lucide-react';
+import { Check, FileCode2, FileSpreadsheet, NotebookPen, Plus, Table2, X } from 'lucide-react';
 import { contextKey, contextKinds, contextNotices, type ContextCatalog, type ContextOption, type ContextState } from './chatContext';
+import { Attachment, AttachmentAction, AttachmentActions, AttachmentContent, AttachmentDescription, AttachmentGroup, AttachmentMedia, AttachmentTitle } from './components/ui/attachment';
 import { Badge } from './components/ui/badge';
 import { Button } from './components/ui/button';
+import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from './components/ui/context-menu';
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from './components/ui/dialog';
 import { Input } from './components/ui/input';
 
-export function ChatContextChips({ items, disabled, onRemove }: {
+export function ChatContextAttachments({ items, disabled, onRemove }: {
   items: ContextOption[];
   disabled: boolean;
   onRemove: (item: ContextOption) => void;
 }) {
-  return <ul className="chat-context-chips" aria-label="Attached context">
+  const icons = { dataset: FileSpreadsheet, notebook_cell: NotebookPen, retained_output: FileCode2, analytical_result: Table2 };
+  return <AttachmentGroup aria-label="Attached context">
     {items.map(item => {
       const notices = contextNotices(item);
-      return <li key={contextKey(item.selection)}>
-        <Badge className="chat-context-chip">
-          <span className="truncate" title={`${contextKinds[item.selection.kind]} · ${item.label}`}>{item.label}</span>
-          {notices.length > 0 && <span className="chat-context-chip-status" title={notices.join(', ')}>{notices[0]}</span>}
-          <Button type="button" variant="icon" disabled={disabled} aria-label={`Remove ${item.label}`}
-            onClick={() => onRemove(item)}><X aria-hidden="true"/></Button>
-        </Badge>
-      </li>;
+      const Icon = icons[item.selection.kind];
+      return <ContextMenu key={contextKey(item.selection)}><ContextMenuTrigger render={<Attachment orientation="vertical" size="sm" state={item.status === 'missing' ? 'error' : 'done'}/> }>
+        <AttachmentMedia><Icon aria-hidden="true"/></AttachmentMedia>
+        <AttachmentContent>
+          <AttachmentTitle title={item.label}>{item.label}</AttachmentTitle>
+          <AttachmentDescription title={notices.join(', ') || item.detail || contextKinds[item.selection.kind]}>
+            {notices.join(', ') || contextKinds[item.selection.kind]}
+          </AttachmentDescription>
+        </AttachmentContent>
+        <AttachmentActions><AttachmentAction type="button" disabled={disabled} aria-label={`Remove ${item.label}`}
+          onClick={() => onRemove(item)}><X aria-hidden="true"/></AttachmentAction></AttachmentActions>
+      </ContextMenuTrigger><ContextMenuContent>
+        <ContextMenuItem disabled={disabled} onClick={() => onRemove(item)}>Remove {item.label}</ContextMenuItem>
+      </ContextMenuContent></ContextMenu>;
     })}
-  </ul>;
+  </AttachmentGroup>;
 }
 
 export function ChatContextPicker({ projectId, id, context, pending, ready, error, returnFocus, onRetry, onToggle, onClose }: {
