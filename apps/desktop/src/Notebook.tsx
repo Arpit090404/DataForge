@@ -8,7 +8,7 @@ import { Button, IconButton } from './components/ui/button';
 import { ButtonGroup } from './components/ui/button-group';
 import { ToggleGroup, ToggleGroupItem } from './components/ui/toggle-group';
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from './components/ui/context-menu';
-import { Combobox, ComboboxContent, ComboboxEmpty, ComboboxInput, ComboboxItem, ComboboxList, ComboboxTrigger } from './components/ui/combobox';
+import { Combobox, ComboboxContent, ComboboxItem, ComboboxList, ComboboxTrigger } from './components/ui/combobox';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from './components/ui/dropdown-menu';
 import { ConfirmationDialog } from './components/ui/dialog';
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from './components/ui/empty';
@@ -883,8 +883,6 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
                 {language === 'sql' ? 'SQL' : 'Python'}<ChevronDown aria-hidden="true"/>
               </ComboboxTrigger>
               <ComboboxContent align="start" className="notebook-language-popup">
-                <SearchInputGroup borderless><ComboboxInput aria-label={`Search languages for code cell ${index + 1}`} placeholder="Search languages…"/></SearchInputGroup>
-                <ComboboxEmpty>No languages found</ComboboxEmpty>
                 <ComboboxList>{(choice: string) => <ComboboxItem key={choice} value={choice}>{choice}</ComboboxItem>}</ComboboxList>
               </ComboboxContent>
             </Combobox>}

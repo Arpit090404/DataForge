@@ -151,8 +151,12 @@ if (fixtureMode.has('verify')) {
 
   async function verifyAttachments(composer: HTMLTextAreaElement) {
     button('Prompt actions')?.click();
-    (await waitFor('Attach context action', () => [...document.querySelectorAll<HTMLElement>('[role="option"]')]
-      .find(item => item.textContent?.trim() === 'Attach context'))).click();
+    const attach = await waitFor('Attach context action', () => [...document.querySelectorAll<HTMLElement>('[role="option"]')]
+      .find(item => item.textContent?.trim() === 'Attach context'));
+    check(!document.querySelector('input[aria-label="Search prompt actions"]'), 'Two-action menu still has a search field');
+    check(attach.getBoundingClientRect().width < 200, 'Prompt actions menu is too wide');
+    if (fixtureMode.has('actions-menu')) return;
+    attach.click();
     const search = await waitFor('context search', () => document.querySelector<HTMLInputElement>('input[aria-label="Search context"]'));
     await waitFor('all attachment categories', () => attachments.every(item => button(item.label)));
     type(search, 'sale');

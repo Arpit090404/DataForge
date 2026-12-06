@@ -62,9 +62,9 @@ typography:
     fontSize: "12px"
     fontWeight: 400
 rounded:
-  small: "3px"
-  default: "4px"
-  large: "8px"
+  small: "6px"
+  default: "8px"
+  large: "12px"
   pill: "999px"
 spacing:
   "1": "4px"
@@ -190,7 +190,7 @@ The system has restrained floating surfaces. Panels, tables, and source rows are
 
 ## Shapes
 
-Small 3 px corners belong to badges and menu items, 4 px corners to standard controls and fields, and 8 px corners to dialogs and larger contained surfaces. The Chat prompt input uses its Base Rhea component shape with 16 px corners and round icon buttons. Fine 1 px edges define structure. Notebook cells form a continuous document, with an inset keyboard outline and a subtle left edge for selection.
+Small 6 px corners belong to badges and menu items, 8 px corners to standard controls, fields, and menu popups, and 12 px corners to dialogs and larger contained surfaces. The Chat prompt input uses its Base Rhea component shape with 16 px corners and round icon buttons. Fine 1 px edges define structure. Notebook cells form a continuous document, with an inset keyboard outline and a subtle left edge for selection.
 
 ## Components
 
@@ -198,7 +198,7 @@ Small 3 px corners belong to badges and menu items, 4 px corners to standard con
 
 The opening question uses the 20 px section heading. The Base Rhea prompt input fills the available column up to 640 px, with 32 px round action buttons and disabled Model and Effort controls. The message caret indicates editing focus. The prompt surface keeps its fill and shows no focus border or ring.
 
-The plus button opens the shared searchable Combobox for Attach context and Save locally. Attach context opens a searchable dialog grouped by datasets, Notebook cells, retained outputs, and session results. The dialog shows the selection count and limit. Selected records appear above the message field as vertical shadcn Attachment tiles, with a type icon, name, context status, and remove action. The tile context menu also offers removal. These tiles represent context records, with no file preview.
+The plus button opens the shared Combobox for Attach context and Save locally. Its compact two-action popup has no search field. Attach context opens a searchable dialog grouped by datasets, Notebook cells, retained outputs, and session results. The dialog shows the selection count and limit. Selected records appear above the message field as vertical shadcn Attachment tiles, with a type icon, name, context status, and remove action. The tile context menu also offers removal. These tiles represent context records, with no file preview.
 
 Send opens the Codex disclosure dialog with the exact outbound Markdown. The expandable Context sources list identifies the new message, any included conversation history, and selected evidence with available missing, stale, or truncated status. Authorization applies to the previewed turn. Saving locally adds the message to the transcript directly.
 
@@ -218,7 +218,7 @@ The shared Button and IconButton are compact and tactile but quiet. Primary, sec
 
 ### Inputs and fields
 
-Shared Input, Select, and Textarea use the same field colors, 4 px radius, hover border, keyboard focus fill, disabled state, and error border. Standard fields are 36 px high with 12 px horizontal padding. Native Select and Textarea preserve their platform and editing behavior. Specialized Notebook editors keep their contextual layout.
+Shared Input, Select, and Textarea use the same field colors, 8 px radius, hover border, keyboard focus fill, disabled state, and error border. Standard fields are 36 px high with 12 px horizontal padding. Native Select and Textarea preserve their platform and editing behavior. Specialized Notebook editors keep their contextual layout.
 
 ### Navigation
 
@@ -226,13 +226,13 @@ The mode selector is a compact, centered button group with a 28 px control heigh
 
 ### Badges, menus, and overlays
 
-Source badges use ready, changed, and missing tones with text labels. Menus, popovers, and tooltips use elevated neutral surfaces, fine borders, small corners, and viewport-aware placement. Dialogs use an 8 px corner, 24 px padding, a bounded scroll area, explicit actions, and a backdrop; destructive confirmations state consequences and focus Cancel first.
+Source badges use ready, changed, and missing tones with text labels. Menus, popovers, and tooltips use elevated neutral surfaces, fine borders, rounded corners, and viewport-aware placement. Dialogs use a 12 px corner, 24 px padding, a bounded scroll area, explicit actions, and a backdrop; destructive confirmations state consequences and focus Cancel first.
 
 ### Tables and notebook
 
 Shared native table primitives support CSV previews, analytical results, and notebook result replay. Headers stick within bounded scroll regions; wide data scrolls horizontally. Notebook Home uses a compact list, a small New Notebook action aligned to its title, and adjacent 28 px search/sort controls. Editor cells make a continuous, readable document. Selection uses a quiet left edge and exposes a contextual Edit action for preview Code and Text cells. Code/Text insertion controls at cell boundaries appear on hover or keyboard focus; selecting a cell alone does not keep them visible.
 
-The Notebook code cell language control uses the shared searchable Combobox for Python and SQL. Empty project, Chat, Dashboard, and Notebook screens compose shadcn Empty. Conversation rows, selected context tiles, sources, notebooks, cells, and session results use the shared Context Menu for their available actions.
+The Notebook code cell language control uses a compact shared Combobox for Python and SQL without a search field. Empty project, Chat, Dashboard, and Notebook screens compose shadcn Empty. Conversation rows, selected context tiles, sources, notebooks, cells, and session results use the shared Context Menu for their available actions.
 
 
 ## Do's and Don'ts

@@ -1,5 +1,11 @@
 # DataForge progress
 
+## Compact Chat and Notebook selectors
+
+The Chat plus menu and Notebook code-language selector now show their two actions directly, without search fields. Both popups are narrower. Shared control radii are 6 px for compact items, 8 px for buttons, inputs, and menus, and 12 px for larger overlays. The same menu radius applies to dropdowns and context menus. The analytical context picker remains searchable because it contains many records. No provider behavior changed.
+
+`node tests/chat-components.cjs` passed ten rendered Chrome scenarios, including opening the compact Chat actions popup and selecting attachments. The popup screenshot was visually inspected. `npm.cmd run build -- --configLoader runner` passed frontend checks, TypeScript, and Vite. Impeccable doctor reported zero findings. `npm.cmd run tauri:build` passed and the release executable was verified to embed the current CSS and JavaScript bundles. The native Notebook selector has not yet been interactively exercised in WebView2.
+
 ## Shared shadcn Chat and Notebook controls
 
 The Chat composer now displays selected analytical records with the official vertical Attachment composition, including a type icon, name, source status, and remove action. Its plus button uses the shared searchable Base UI Combobox for Attach context and Save locally. The Notebook code-language control also uses that Combobox for Python and SQL. Conversation rows and attachment tiles have contextual actions through the shared Context Menu, alongside the existing source, notebook, cell, session-result, and workspace context menus. Project, Chat, Dashboard, and Notebook empty screens now compose the official Empty component. The Empty source omits its unused dashed border-style utility because this application does not load Tailwind Preflight and that utility otherwise renders a full-width dashed border. The Attachment source uses DataForge's existing Button size contract and retains its attachment slot when composed with the Context Menu trigger. The provider and analytical context contracts are unchanged.

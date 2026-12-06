@@ -23,7 +23,7 @@
   --space-9:36px;--space-10:40px;--space-11:44px;--space-12:48px;
   --space-control-x:12px;--space-panel:16px;--space-section:24px;
   --space-cell:12px;--space-page:32px;
-  --radius-small:3px;--radius-default:4px;--radius-large:8px;--radius-pill:999px;
+  --radius-small:6px;--radius-default:8px;--radius-large:12px;--radius-pill:999px;
   --border-width:1px;--focus-width:2px;
   --control-height-xs:24px;--control-height-small:28px;--control-height-default:36px;
   --control-height-large:44px;--control-height-icon:28px;
@@ -205,7 +205,7 @@
 .notebook-block:hover .notebook-block-toolbar,.notebook-block.selected .notebook-block-toolbar,.notebook-block-toolbar:focus-within,.notebook-block-toolbar.has-state,.notebook-block-toolbar:has([data-popup-open]){opacity:1;pointer-events:auto}
 .notebook-cell-state{padding:0 var(--space-2);white-space:nowrap}
 .notebook-block-toolbar .notebook-language-trigger{min-width:74px;padding-inline:var(--space-2)}
-.notebook-language-popup{min-width:180px}
+.notebook-language-popup{min-width:120px}
 .notebook-insertion{height:var(--space-3);position:relative;z-index:4}
 .notebook-insertion::before{content:"";position:absolute;inset-inline:0;top:50%;border-top:1px solid transparent;transition:border-color .12s ease}
 .notebook-insertion:hover::before,.notebook-insertion:focus-within::before{border-color:var(--color-text-subtle)}
@@ -615,7 +615,7 @@ input[type="checkbox"]{accent-color:var(--color-accent)}
 .chat-composer textarea[data-slot="input-group-control"]{max-height:30vh;outline:none}
 .chat-composer [data-slot="input-group"]:has(>textarea:focus-visible){border-color:transparent;box-shadow:none}
 .chat-composer textarea:focus-visible{background:transparent}
-.chat-prompt-actions{min-width:240px}
+.chat-prompt-actions{min-width:160px}
 .chat-context-dialog .ui-dialog-body{display:flex;flex-direction:column;gap:var(--space-3)}
 .chat-context-options{max-height:40vh;overflow:auto;padding-inline-end:var(--space-1)}
 .chat-context-options section + section{margin-top:var(--space-2)}

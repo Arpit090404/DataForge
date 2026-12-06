@@ -46,7 +46,7 @@ async function inspect() {
   });
   await call('Page.enable');
 
-  for (const mode of ['empty', 'attachments&tile', 'attachments', 'blocked', 'disclosure', 'replace', 'cancel', 'failed', 'preflight']) {
+  for (const mode of ['empty', 'attachments&actions-menu', 'attachments&tile', 'attachments', 'blocked', 'disclosure', 'replace', 'cancel', 'failed', 'preflight']) {
     const url = `http://127.0.0.1:1420/tests/conversation-provider-preview.html?${mode}&verify`;
     await call('Page.navigate', { url });
     let result;
@@ -61,9 +61,9 @@ async function inspect() {
     }
     if (result?.status !== 'passed') throw Error(`${mode}: ${result?.failure ?? 'timed out'}`);
     process.stdout.write(`${mode}: passed\n`);
-    if (mode === 'attachments&tile') {
+    if (mode === 'attachments&tile' || mode === 'attachments&actions-menu') {
       const image = await call('Page.captureScreenshot', { format: 'png' });
-      const screenshot = path.join(os.tmpdir(), 'dataforge-chat-attachment.png');
+      const screenshot = path.join(os.tmpdir(), mode === 'attachments&tile' ? 'dataforge-chat-attachment.png' : 'dataforge-chat-actions-menu.png');
       fs.writeFileSync(screenshot, Buffer.from(image.result.data, 'base64'));
       process.stdout.write(`Attachment screenshot: ${screenshot}\n`);
     }
