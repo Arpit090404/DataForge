@@ -1,10 +1,9 @@
-//! Diagnostic classification of the 87 notifications exported by Codex App Server 0.172.0.
-//! This list names diagnostics. Request and turn validation decide acceptance separately.
+//! Message envelopes and the notification policies used by the Chat adapter.
 
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use super::{valid_id, Result, RpcError};
+use super::valid_id;
 
 pub(super) enum Inbound<'a> {
     Reply,
@@ -37,155 +36,73 @@ pub(super) fn global_information(method: &str, params: &Value) -> bool {
         })
 }
 
+pub(super) const PRESENTATION: &[&str] = &[
+    "thread/readState/changed", "thread/name/updated", "thread/section/changed",
+];
+
 pub(super) fn thread_information(method: &str, params: &Value, thread: &str) -> bool {
-    if params["threadId"] != thread || params.get("turnId").is_some() { return false; }
-    match method {
-        "thread/readState/changed" => {
-            let state = &params["readState"];
-            let position = &state["firstUnread"];
-            // An unread receipt may point to an older turn of this thread.
-            valid_id(&state["revision"]).is_ok() && (position.is_null()
-                || position["type"] == "threadStart"
-                || (position["type"] == "turn" && valid_id(&position["turnId"]).is_ok()))
-        }
-        "thread/name/updated" => params["threadName"].is_null() || params["threadName"].is_string(),
-        "thread/section/changed" => params.get("sectionId")
-            .is_some_and(|section| section.is_null() || valid_id(section).is_ok()),
-        _ => false,
-    }
+    PRESENTATION.contains(&method) && params["threadId"] == thread
 }
 
 // The public envelope leaves metadata opaque. The pinned Responses implementation
 // documents the inline hint and consumes the nested final-answer decision.
-pub(super) fn moderation_target(metadata: &Value) -> Result<Option<&str>> {
-    let fields = metadata.as_object().ok_or(RpcError::Protocol)?;
-    if fields.is_empty() || fields.keys().any(|key| !matches!(key.as_str(), "presentation" | "final_answer_moderation"))
-        || fields.get("presentation").is_some_and(|value| value != "inline")
-    {
-        return Err(RpcError::Protocol);
-    }
-    let Some(marker) = fields.get("final_answer_moderation") else { return Ok(None); };
-    let marker_fields = marker.as_object().ok_or(RpcError::Protocol)?;
-    if marker["moderated"] != false || !marker["display"].is_null()
-        || marker_fields.keys().any(|key| !matches!(key.as_str(), "item_id" | "moderated" | "display"))
-    {
-        return Err(RpcError::Protocol);
-    }
-    valid_id(&marker["item_id"]).map(Some)
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum ModerationRejection {
+    ThreadScope, TurnScope, MissingMetadata, MetadataType, EmptyMetadata, UnknownMetadataField,
+    Presentation, DecisionType, MissingModerated, InvalidModerated, Moderated, Display,
+    UnknownDecisionField, MissingItemId, InvalidItemId, ConflictingTarget,
 }
 
-const INFORMATIONAL: &[&str] = &[
-    "account/rateLimits/updated",
-    "deprecationNotice",
-    "configWarning",
-    "warning",
-    "thread/readState/changed",
-    "thread/name/updated",
-    "thread/section/changed",
-    "thread/tokenUsage/updated",
-    "item/reasoning/summaryTextDelta",
-    "item/reasoning/summaryPartAdded",
-    "item/reasoning/textDelta",
-    "thread/search/partial",
-    "fuzzyFileSearch/sessionUpdated",
-    "fuzzyFileSearch/sessionCompleted",
-];
+pub(super) fn moderation_target(metadata: Option<&Value>) -> Result<Option<&str>, ModerationRejection> {
+    use ModerationRejection::*;
+    let fields = metadata.ok_or(MissingMetadata)?.as_object().ok_or(MetadataType)?;
+    if fields.is_empty() { return Err(EmptyMetadata); }
+    if fields.keys().any(|key| !matches!(key.as_str(), "presentation" | "final_answer_moderation")) {
+        return Err(UnknownMetadataField);
+    }
+    if fields.get("presentation").is_some_and(|value| value != "inline") { return Err(Presentation); }
+    let Some(marker) = fields.get("final_answer_moderation") else { return Ok(None); };
+    let marker_fields = marker.as_object().ok_or(DecisionType)?;
+    if marker.get("moderated").ok_or(MissingModerated)?.as_bool().ok_or(InvalidModerated)? {
+        return Err(Moderated);
+    }
+    if !marker["display"].is_null() { return Err(Display); }
+    if marker_fields.keys().any(|key| !matches!(key.as_str(), "item_id" | "moderated" | "display")) {
+        return Err(UnknownDecisionField);
+    }
+    valid_id(marker.get("item_id").ok_or(MissingItemId)?).map(Some).map_err(|_| InvalidItemId)
+}
 
-const LIFECYCLE: &[&str] = &[
-    "error",
-    "thread/started",
-    "thread/status/changed",
-    "thread/archived",
-    "thread/deleted",
-    "thread/unarchived",
-    "thread/closed",
-    "thread/reverted",
-    "thread/queue/changed",
-    "thread/compacted",
-    "turn/started",
-    "turn/completed",
-    "item/started",
-    "item/completed",
-    "item/agentMessage/delta",
-    "turn/plan/updated",
-    "item/plan/delta",
-    "thread/realtime/started",
-    "thread/realtime/itemAdded",
-    "thread/realtime/item/started",
-    "thread/realtime/item/transcript/delta",
-    "thread/realtime/item/completed",
-    "thread/realtime/transcript/delta",
-    "thread/realtime/transcript/done",
-    "thread/realtime/outputAudio/delta",
-    "thread/realtime/sdp",
-    "thread/realtime/error",
-    "thread/realtime/closed",
-];
-
-const SECURITY: &[&str] = &[
-    "skills/changed",
-    "thread/attachment/updated",
-    "thread/goal/updated",
-    "thread/prediction/updated",
-    "thread/goal/cleared",
-    "project/changed",
-    "thread/project/updated",
-    "thread/environment/connected",
-    "thread/environment/disconnected",
-    "thread/settings/updated",
-    "hook/started",
-    "hook/completed",
-    "turn/diff/updated",
-    "item/autoApprovalReview/started",
-    "item/autoApprovalReview/completed",
-    "autoApprovalReview/strictReviewRequired",
-    "command/exec/outputDelta",
-    "process/outputDelta",
-    "process/exited",
-    "item/commandExecution/outputDelta",
-    "item/commandExecution/terminalInteraction",
-    "item/fileChange/outputDelta",
-    "item/fileChange/patchUpdated",
-    "serverRequest/resolved",
-    "item/mcpToolCall/progress",
-    "mcpServer/oauthLogin/completed",
-    "mcpServer/startupStatus/updated",
-    "mcpServer/event/stream/notification",
-    "account/updated",
-    "account/gatewayOAuth/changed",
-    "app/list/updated",
-    "remoteControl/status/changed",
-    "externalAgentConfig/import/progress",
-    "externalAgentConfig/import/completed",
-    "fs/changed",
-    "model/rerouted",
-    "model/verification",
-    "modelProvider/authRecoveryStarted",
-    "modelProvider/authRecoveryCompleted",
-    "turn/moderationMetadata",
-    "model/safetyBuffering/updated",
-    "guardianWarning",
-    "windows/worldWritableWarning",
-    "windowsSandbox/setupCompleted",
-    "account/login/completed",
-];
-
-// Generated as payload schemas, but omitted from the public notification union.
-const INTERNAL: &[&str] = &["rawResponseItem/completed", "rawResponse/completed"];
-
-const SERVER_REQUESTS: &[&str] = &[
-    "item/commandExecution/requestApproval", "item/fileChange/requestApproval",
-    "item/tool/requestUserInput", "mcpServer/elicitation/request",
-    "item/permissions/requestApproval", "item/tool/call", "account/chatgptAuthTokens/refresh",
-    "attestation/generate", "applyPatchApproval", "execCommandApproval",
-];
+pub(super) fn moderation_shape(params: &Value) -> String {
+    fn kind(value: Option<&Value>) -> &'static str {
+        match value {
+            None => "missing", Some(Value::Null) => "null", Some(Value::Bool(_)) => "boolean",
+            Some(Value::Number(_)) => "number", Some(Value::String(_)) => "string",
+            Some(Value::Array(_)) => "array", Some(Value::Object(_)) => "object",
+        }
+    }
+    let metadata = &params["metadata"];
+    let decision = &metadata["final_answer_moderation"];
+    let extra = |value: &Value, keys: &[&str]| value.as_object().map_or(0, |fields| {
+        fields.keys().filter(|key| !keys.contains(&key.as_str())).count()
+    });
+    format!("threadId={} turnId={} metadata={} presentation={} final_answer_moderation={} item_id={} moderated={} display={} extra_metadata_fields={} extra_decision_fields={}",
+        kind(params.get("threadId")), kind(params.get("turnId")), kind(params.get("metadata")),
+        kind(metadata.get("presentation")), kind(metadata.get("final_answer_moderation")),
+        kind(decision.get("item_id")), kind(decision.get("moderated")), kind(decision.get("display")),
+        extra(metadata, &["presentation", "final_answer_moderation"]), extra(decision, &["item_id", "moderated", "display"]))
+}
 
 fn known(method: &str) -> Option<&'static str> {
-    if SERVER_REQUESTS.contains(&method) { Some("server-request") }
-    else if INFORMATIONAL.contains(&method) { Some("informational") }
-    else if LIFECYCLE.contains(&method) { Some("lifecycle-critical") }
-    else if SECURITY.contains(&method) || INTERNAL.contains(&method) { Some("security-sensitive") }
-    else { None }
+    match method {
+        "turn/moderationMetadata" | "mcpServer/startupStatus/updated"
+            | "remoteControl/status/changed" | "account/updated" => Some("security-sensitive"),
+        "thread/started" | "thread/status/changed" | "turn/started" | "turn/completed"
+            | "item/started" | "item/completed" | "item/agentMessage/delta" | "error" =>
+            Some("lifecycle-critical"),
+        _ if PRESENTATION.contains(&method) => Some("informational"),
+        _ => None,
+    }
 }
 
 pub(super) fn describe(frame: &Value) -> String {
@@ -208,6 +125,16 @@ pub(super) fn describe(frame: &Value) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn moderation_rejection_reports_structure_without_values() {
+        let params = json!({"threadId":"private-id","metadata":{"private-field":"private-value"}});
+        assert_eq!(moderation_target(params.get("metadata")), Err(ModerationRejection::UnknownMetadataField));
+        let shape = moderation_shape(&params);
+        assert!(shape.contains("threadId=string turnId=missing metadata=object"));
+        assert!(shape.contains("extra_metadata_fields=1"));
+        assert!(!shape.contains("private"));
+    }
 
     #[test]
     fn diagnoses_known_methods_and_redacts_untrusted_fields() {

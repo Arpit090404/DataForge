@@ -195,7 +195,7 @@ export function ChatWorkspace({ chat, onAddSource }: { chat: ChatActions; onAddS
       </div>
     </form>
     {disclosure?.id === active.id && <ConversationDisclosureDialog projectId={active.project_id} id={active.id}
-      question={disclosure.question} previousThreadUnavailable={chat.replyError?.code === 'conversation_thread_changed'}
+      question={disclosure.question}
       onClose={() => setDisclosure(null)}
       onAuthorize={(grant, reloadOff) => {
         if (chat.startReply(active.id, disclosure.question, grant, reloadOff)) setDisclosure(null);

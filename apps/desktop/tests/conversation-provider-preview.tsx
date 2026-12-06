@@ -49,11 +49,8 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
         if (fixtureMode.has('blocked')) {
           throw { code: 'conversation_provider_unverified', message: 'Codex Chat is unavailable until this installation has been verified.' };
         }
-        if (fixtureMode.has('replace') && !args?.replaceThread) {
-          throw { code: 'conversation_thread_changed', message: 'The previous provider thread cannot resume.' };
-        }
         grant = { text: String(args?.text), token: 'fixture-grant-' + callbackId };
-        return { ...grant, model: args?.model, recipient: 'Synthetic recipient', resumes_thread: !args?.replaceThread };
+        return { ...grant, model: args?.model, recipient: 'Synthetic recipient', includes_history: !args?.replaceThread };
       }
       case 'start_conversation_turn_v1': {
         if (!grant || args?.token !== grant.token || !args.acknowledgedDisclosure || !args.automaticReloadDisabled) {
@@ -133,8 +130,8 @@ if (fixtureMode.has('verify')) {
       return;
     }
     if (fixtureMode.has('replace')) {
-      (await waitFor('fresh-thread action', () => button('Use a fresh Codex thread'))).click();
-      await waitFor('replacement preview', () => document.body.textContent?.includes('Codex will start a fresh provider thread'));
+      (await waitFor('omit-history action', () => button('Omit saved messages'))).click();
+      await waitFor('new preview', () => document.body.textContent?.includes('This request includes the new message only.'));
     }
     const preview = await waitFor('exact preview', () => document.querySelector('pre[aria-label="Message to send"]'));
     check(preview.textContent === question, 'Outbound message changed');

@@ -1,6 +1,6 @@
 # DataForge roadmap
 
-**Status:** Revised 2026-12-05. Local Analytical Audit and guarded Codex advisory review are implemented; the analyst reports completed manual acceptance. Conversational Data Investigation is the next planned milestone. ACP feasibility is paused.
+**Status:** Local Analytical Audit and guarded Codex advisory review are implemented and manually accepted. Guarded text Chat is enabled on Windows after live acceptance. Evidence linking and approved typed analysis are planned. ACP feasibility is paused.
 
 ## Existing foundation
 
@@ -18,12 +18,14 @@ Milestone 1 retains its historical foundation criteria. Trusted Notebook executi
 
 ## Milestone 4 — Conversational Data Investigation
 
-[The conversation specification](../spec/CONVERSATIONAL_INVESTIGATION.md) and [ADR 0013](../spec/DECISIONS/0013-conversational-investigation.md) define a project-owned workflow with installed Codex App Server as the initial provider candidate. Reuse investigations, typed DuckDB execution, stable evidence, and ADR 0003 subscription admission. Keep conversation turns, grants, and answers separate from audit scope, grants, and findings. No automatic audits, Notebook execution, or autonomous analytical execution.
+[The conversation specification](../spec/CONVERSATIONAL_INVESTIGATION.md) and [ADR 0013](../spec/DECISIONS/0013-conversational-investigation.md) define a project-owned workflow using the installed Codex CLI. App Server conversation work is paused. Reuse investigations, typed DuckDB execution, stable evidence, and ADR 0003 subscription admission. Keep conversation turns, grants, and answers separate from audit scope, grants, and findings. No automatic audits, Notebook execution, or autonomous analytical execution.
 
 1. **Phase 7.2 — Durable offline conversations (implemented):** project SQLite schema 16 stores conversations, ordered messages, and typed turns. The Chats rail supports create, open, rename, and confirmed deletion. The composer saves questions and notes locally and the timeline restores saved messages on project reopen. Evidence links and provider sends belong to the following phases. See [progress.md](../progress.md) for verification.
-2. **Phase 7.3 — Guarded App Server turns (implemented behind release gate):** exact disclosure and subscription admission, bounded Codex 0.172.0 stdio turns, verified thread resume, interruption, terminal publication, and local recovery. Synthetic fixtures cover the lifecycle. Production sends require installed Windows compatibility and a separately authorized live proof with non-sensitive data.
+2. **Phase 7.3 — Guarded Codex exec turns (enabled on Windows):** exact disclosure and fresh subscription admission, bounded saved context in each subprocess, cancellation, atomic publication, and local recovery. Two separately authorized synthetic live turns passed semantic acceptance for the requested facts and continuity. See [progress.md](../progress.md) for measured usage and persistence checks.
 3. **Read-only evidence:** expose bounded, grant-checked project evidence/result reads; validate assistant citations and show links, limitations, and unavailable records in Chat and inspector. Preserve Notebook navigation and state.
 4. **Approved typed analysis:** add one narrow model proposal for the existing rows/group request, explicit analyst approval, host claim/execution, bounded result delivery, cancellation, and evidence linkage. Keep free-form SQL/Python and Notebook mutation unavailable to the model.
+
+**Future optimization:** Profile disclosure preparation and provider admission. The two live fixtures took 21.66 s and 23.22 s through persistence, with 3.93 s and 4.99 s in Codex exec. Preserve fresh admission and consent checks when reducing latency.
 
 Advance each phase only after migrations, negative permission tests, interruption/reopen behavior, and native UI acceptance for that phase. Do not import T3 Code's orchestration framework or build a custom harness.
 

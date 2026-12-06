@@ -37,7 +37,7 @@ enum Event {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-pub(super) struct Usage {
+pub(crate) struct Usage {
     input_tokens: u64,
     cached_input_tokens: u64,
     #[serde(default, deserialize_with = "present_token_count", skip_serializing_if = "Option::is_none")]
@@ -62,6 +62,25 @@ fn terminal_usage_preserves_absent_optional_cache_count_and_rejects_null() {
     assert!(serde_json::from_value::<Usage>(wire).is_err());
 }
 
+#[cfg(all(test, windows))]
+#[test]
+fn chat_rejects_a_tool_notification_before_accepting_a_terminal_answer() {
+    let mut command = Command::new("node.exe");
+    command.args(["-e", r#"
+        require('node:fs').readFileSync(0);
+        for (const event of [
+            {type:'thread.started',thread_id:'fixture'},
+            {type:'turn.started'},
+            {type:'item.started',item:{type:'command_execution',id:'tool'}},
+            {type:'item.completed',item:{type:'agent_message',id:'reply',text:'18'}},
+            {type:'turn.completed',usage:{input_tokens:5,cached_input_tokens:0,output_tokens:2,reasoning_output_tokens:0}},
+        ]) console.log(JSON.stringify(event));
+    "#]);
+    let mut diagnostics = Diagnostics::default();
+    assert!(chat_text(&mut command, "Synthetic context".into(), &mut || Ok(false), &mut diagnostics).is_err());
+    assert_eq!(diagnostics.rejected.unwrap().reason, "unexpected_chat_item");
+}
+
 #[derive(Deserialize)]
 struct StreamError { message: String }
 
@@ -81,7 +100,7 @@ enum ItemKind { AgentMessage { text: String }, Reasoning { text: String }, Error
 enum Phase { AwaitingThread, AwaitingTurn, InTurn, Finished }
 
 #[derive(Default, Debug, Deserialize, Serialize)]
-pub(super) struct Diagnostics {
+pub(crate) struct Diagnostics {
     rejected: Option<Rejection>,
     stderr_bytes: usize,
     stderr_truncated: bool,
@@ -146,6 +165,30 @@ pub(super) fn review(
     cancelled: &mut dyn FnMut() -> Result<bool>, progress: &mut dyn FnMut(Progress),
     diagnostics: &mut Diagnostics,
 ) -> Result<CompletedReview> {
+    let started = Instant::now();
+    let (text, token_usage) = execute_text(command, input.disclosure.markdown.clone(), timeout,
+        cancelled, progress, diagnostics, false)?;
+    let advisory = serde_json::from_str::<Advisory>(&text).map_err(|_| invalid_response())?;
+    validate(&advisory, &input.evidence)?;
+    if cancelled()? { return Err(error("audit_advisory_cancelled", "Advisory review was cancelled.")); }
+    if started.elapsed() >= timeout { return Err(error("audit_advisory_timeout", "Codex did not finish before the advisory deadline.")); }
+    let technical = Technical { provider: Provider::Codex, model: model.to_owned(),
+        duration_ms: started.elapsed().as_millis() as u64, token_usage };
+    Ok(CompletedReview { advisory, technical })
+}
+
+pub(crate) fn chat_text(
+    command: &mut Command, markdown: String, cancelled: &mut dyn FnMut() -> Result<bool>,
+    diagnostics: &mut Diagnostics,
+) -> Result<(String, Usage)> {
+    execute_text(command, markdown, Duration::from_secs(120), cancelled, &mut |_| (), diagnostics, true)
+}
+
+fn execute_text(
+    command: &mut Command, markdown: String, timeout: Duration,
+    cancelled: &mut dyn FnMut() -> Result<bool>, progress: &mut dyn FnMut(Progress),
+    diagnostics: &mut Diagnostics, text_only: bool,
+) -> Result<(String, Usage)> {
     let check = |cancelled: &mut dyn FnMut() -> Result<bool>, deadline: Instant| {
         if cancelled()? { return Err(error("audit_advisory_cancelled", "Advisory review was cancelled.")); }
         if Instant::now() >= deadline { return Err(error("audit_advisory_timeout", "Codex did not finish before the advisory deadline.")); }
@@ -160,7 +203,6 @@ pub(super) fn review(
     let stdout = process.child.stdout.take().ok_or_else(invalid_response)?;
     let stderr = process.child.stderr.take().ok_or_else(invalid_response)?;
     let stderr_reader = thread::spawn(move || summarize_stderr(stderr));
-    let markdown = input.disclosure.markdown.clone();
     let writer = thread::spawn(move || stdin.write_all(markdown.as_bytes()));
     let (sender, receiver) = mpsc::sync_channel(8);
     let reader = thread::spawn(move || {
@@ -204,6 +246,18 @@ pub(super) fn review(
                 reject("invalid_event_shape");
                 invalid_response()
             })?;
+            if text_only && matches!(event, Event::ItemStarted | Event::ItemUpdated | Event::ItemCompleted { .. }) {
+                let frame: Value = serde_json::from_slice(&line).map_err(|_| invalid_response())?;
+                if !matches!(frame["item"]["type"].as_str(), Some("agent_message" | "reasoning" | "error")) {
+                    reject("unexpected_chat_item");
+                    return Err(invalid_response());
+                }
+                if !frame["item"]["moderation"].is_null() {
+                    reject("unsupported_chat_item_moderation");
+                    return Err(invalid_response());
+                }
+                if matches!(event, Event::ItemStarted | Event::ItemUpdated) { continue; }
+            }
             match (phase, event) {
                 (Phase::AwaitingThread, Event::ThreadStarted { thread_id }) if !thread_id.trim().is_empty() => {
                     phase = Phase::AwaitingTurn;
@@ -260,10 +314,7 @@ pub(super) fn review(
                 None => thread::sleep(POLL),
             }
         }
-        let advisory = serde_json::from_str::<Advisory>(&final_text.ok_or_else(invalid_response)?)
-            .map_err(|_| invalid_response())?;
-        validate(&advisory, &input.evidence)?;
-        Ok((advisory, token_usage.ok_or_else(invalid_response)?))
+        Ok((final_text.ok_or_else(invalid_response)?, token_usage.ok_or_else(invalid_response)?))
     })();
     process.terminate();
     drop(receiver);
@@ -271,14 +322,8 @@ pub(super) fn review(
     let read = reader.join().is_ok();
     (diagnostics.stderr_bytes, diagnostics.stderr_truncated, diagnostics.stderr_read_failed) =
         stderr_reader.join().unwrap_or((0, false, true));
-    let (advisory, token_usage) = result?;
+    let completed = result?;
     if !wrote || !read { return Err(invalid_response()); }
     check(cancelled, deadline)?;
-    let technical = Technical {
-        provider: Provider::Codex,
-        model: model.to_owned(),
-        duration_ms: started.elapsed().as_millis() as u64,
-        token_usage,
-    };
-    Ok(CompletedReview { advisory, technical })
+    Ok(completed)
 }

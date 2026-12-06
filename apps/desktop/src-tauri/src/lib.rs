@@ -15,6 +15,7 @@ mod investigation;
 mod evidence;
 mod audit;
 mod conversation;
+#[cfg(test)]
 mod conversation_rpc;
 
 const SCHEMA_VERSION: i64 = 17;

@@ -39,7 +39,7 @@ export type TurnDisclosure = {
   model: string;
   text: string;
   recipient: string;
-  resumes_thread: boolean;
+  includes_history: boolean;
   expires_in_seconds?: number;
 };
 

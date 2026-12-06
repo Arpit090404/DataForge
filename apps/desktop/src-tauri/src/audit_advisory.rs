@@ -4,7 +4,7 @@ pub(crate) mod codex;
 #[path = "audit_advisory_process.rs"]
 pub(crate) mod process;
 #[path = "audit_advisory_stream.rs"]
-mod stream;
+pub(crate) mod stream;
 
 use std::{collections::{BTreeMap, HashSet}, fmt::Write, fs, path::{Path, PathBuf}, sync::{atomic::{AtomicBool, Ordering}, Mutex}, time::{Duration, Instant}};
 
