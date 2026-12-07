@@ -8,6 +8,11 @@ import { Button } from './components/ui/button';
 import { Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader, DialogTitle } from './components/ui/dialog';
 import { HoverCard, HoverCardContent, HoverCardTrigger } from './components/ui/hover-card';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from './components/ui/table';
+import { Input } from './components/ui/input';
+import { ChoiceSelect } from './components/ui/select';
+import { ToggleGroup, ToggleGroupItem } from './components/ui/toggle-group';
+import { AnalyticalChart } from './AnalyticalChart';
+import { chartKinds, isNumeric, recommendChart, validateChart, type AnalyticalChartSpec } from './analyticalCharts';
 
 export type ResultPreview = {
   schema_version: 1;
@@ -30,9 +35,9 @@ function ResultTable({ columns, rows }: Pick<ResultPreview, 'columns' | 'rows'>)
   </div>;
 }
 
-export function ChatResultDelivery({ proposal, projectId, onDiscuss, onPublished, onNotebook, onOpenSessionResult,
+export function ChatResultDelivery({ proposal, projectId, arrival, onDiscuss, onPublished, onNotebook, onOpenSessionResult,
   onPreviewLoaded }: {
-  proposal: AnalyticalProposal; projectId: string;
+  proposal: AnalyticalProposal; projectId: string; arrival?: boolean;
   onDiscuss: (proposal: AnalyticalProposal) => void;
   onPublished: (id: string) => void;
   onNotebook: (notebookId: string, blockId: string) => void;
@@ -47,12 +52,35 @@ export function ChatResultDelivery({ proposal, projectId, onDiscuss, onPublished
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [resultId, setResultId] = useState(proposal.result_id);
+  const [view, setView] = useState<'table' | 'chart'>('table');
+  const [chartConfig, setChartConfig] = useState<AnalyticalChartSpec | null>(null);
+  const [chartReady, setChartReady] = useState(false);
+  const [chartBusy, setChartBusy] = useState(false);
+  const [chartError, setChartError] = useState('');
+  const [draftXLabel, setDraftXLabel] = useState('');
+  const [draftYLabel, setDraftYLabel] = useState('');
   const preview = proposal.preview;
+  const previewIdentity = preview ? JSON.stringify(preview) : '';
   const executionId = proposal.execution_id;
   const evidenceId = proposal.evidence_id;
   const limit = proposal.request.limit ?? 100;
   const offset = proposal.request.offset ?? 0;
   useEffect(() => setResultId(proposal.result_id), [proposal.result_id]);
+  useEffect(() => {
+    if (!preview || !executionId || !evidenceId) return;
+    let live = true;
+    setChartReady(false); setChartError(''); setView('table');
+    void invoke<AnalyticalChartSpec | null>('get_analytical_chart_v1', {
+      projectId, id: proposal.conversation_id, proposalId: proposal.id, executionId, evidenceId,
+    }).then(saved => {
+      if (!live) return;
+      const next = saved ?? recommendChart(preview);
+      setChartConfig(next);
+      setDraftXLabel(next?.x_label ?? ''); setDraftYLabel(next?.y_label ?? '');
+      setChartReady(true);
+    }, cause => { if (live) { setChartReady(true); setChartError(conversationError(cause)); } });
+    return () => { live = false; };
+  }, [projectId, proposal.conversation_id, proposal.id, executionId, evidenceId, previewIdentity]);
   useEffect(() => {
     if (!open || !executionId) return;
     let live = true;
@@ -103,17 +131,64 @@ export function ChatResultDelivery({ proposal, projectId, onDiscuss, onPublished
     finally { setBusy(false); }
   }
 
-  if (!preview || !executionId || !evidenceId) return <div className="chat-result-delivery">
+  async function saveChart(next: AnalyticalChartSpec, openChart = true) {
+    if (!preview || !executionId || !evidenceId || chartBusy) return;
+    const problem = validateChart(preview, next);
+    if (problem) { setChartError(problem); return; }
+    setChartBusy(true); setChartError('');
+    try {
+      const saved = await invoke<AnalyticalChartSpec>('save_analytical_chart_v1', {
+        projectId, id: proposal.conversation_id, proposalId: proposal.id, executionId, evidenceId, config: next,
+      });
+      setChartConfig(saved);
+      setDraftXLabel(saved.x_label); setDraftYLabel(saved.y_label);
+      if (openChart) setView('chart');
+    } catch (cause) { setChartError(conversationError(cause)); }
+    finally { setChartBusy(false); }
+  }
+
+  if (!preview || !executionId || !evidenceId) return <div className="chat-result-delivery" data-arrival={arrival ? 'result' : undefined}>
     <p className="chat-result-notice">The execution and evidence remain recorded. Load a bounded preview from the saved representation to discuss this historical result.</p>
     {!!executionId && !!evidenceId && <Button size="small" variant="secondary" disabled={busy} onClick={() => void loadHistoricalPreview()}>Load historical preview</Button>}
     {error && <p className="inline-error" role="alert">{error}</p>}
   </div>;
   const partial = preview.has_more || preview.preview_truncated;
-  return <section className="chat-result-delivery" aria-label="Analytical result">
+  const numericColumns = preview.columns.filter(column => isNumeric(column.data_type));
+  return <section className="chat-result-delivery" data-arrival={arrival ? 'result' : undefined} aria-label="Analytical result">
     <div className="chat-result-heading"><span>Result preview</span><span className="text-muted-foreground">
       {preview.rows.length} shown{proposal.result_row_count != null ? ` · ${proposal.result_row_count} recorded` : ''}
     </span>{partial && <Badge variant="outline">Partial preview</Badge>}</div>
-    <ResultTable columns={preview.columns} rows={preview.rows}/>
+    <div className="chat-result-view-row">
+      <ToggleGroup value={[view]} aria-label="Result view">
+        <ToggleGroupItem value="table" aria-label="Table view" onClick={() => setView('table')}>Table</ToggleGroupItem>
+        <ToggleGroupItem value="chart" aria-label="Chart view" disabled={!chartReady || !chartConfig || chartBusy}
+          onClick={() => { if (chartConfig) void saveChart(chartConfig); }}>Chart</ToggleGroupItem>
+      </ToggleGroup>
+      {view === 'table' && chartConfig && <span className="chat-chart-recommendation">Suggested: {chartKinds.find(item => item.value === chartConfig.kind)?.label} chart</span>}
+    </div>
+    {view === 'chart' && chartConfig ? <>
+      <div className="chat-chart-controls">
+        <ChoiceSelect aria-label="Chart type" size="small" items={chartKinds.map(item => ({ ...item,
+          disabled: !!validateChart(preview, { ...chartConfig, kind: item.value }) }))} value={chartConfig.kind}
+          disabled={chartBusy} onValueChange={kind => void saveChart({ ...chartConfig, kind: kind as AnalyticalChartSpec['kind'] })}/>
+        <ChoiceSelect aria-label="Category column" size="small" items={preview.columns.map(column => ({ value: column.name, label: column.name,
+          disabled: !!validateChart(preview, { ...chartConfig, category: column.name }) }))} value={chartConfig.category}
+          disabled={chartBusy} onValueChange={category => void saveChart({ ...chartConfig, category, x_label: category })}/>
+        <ChoiceSelect aria-label="Value column" size="small" items={numericColumns.map(column => ({ value: column.name, label: column.name,
+          disabled: !!validateChart(preview, { ...chartConfig, value: column.name }) }))} value={chartConfig.value}
+          disabled={chartBusy} onValueChange={value => void saveChart({ ...chartConfig, value, y_label: value })}/>
+        <label className="chat-chart-legend-toggle"><input type="checkbox" checked={chartConfig.show_legend} disabled={chartBusy}
+          onChange={event => void saveChart({ ...chartConfig, show_legend: event.target.checked })}/> Legend</label>
+      </div>
+      {chartConfig.kind !== 'donut' && <div className="chat-chart-axis-controls">
+        <label>X label <Input value={draftXLabel} maxLength={80} disabled={chartBusy} onChange={event => setDraftXLabel(event.target.value)}
+          onBlur={() => { if (draftXLabel !== chartConfig.x_label) void saveChart({ ...chartConfig, x_label: draftXLabel }); }}/></label>
+        <label>Y label <Input value={draftYLabel} maxLength={80} disabled={chartBusy} onChange={event => setDraftYLabel(event.target.value)}
+          onBlur={() => { if (draftYLabel !== chartConfig.y_label) void saveChart({ ...chartConfig, y_label: draftYLabel }); }}/></label>
+      </div>}
+      <AnalyticalChart preview={preview} config={chartConfig}/>
+    </> : <ResultTable columns={preview.columns} rows={preview.rows}/>}
+    {chartError && <p className="inline-error" role="alert">{chartError}</p>}
     {preview.has_more && <p className="chat-result-notice">The approved operation reached its row limit. More matching rows may exist.</p>}
     {preview.preview_truncated && <p className="chat-result-notice">The saved preview omits rows, columns, or long cell values. Open the result to inspect the approved output.</p>}
     <div className="chat-result-provenance">

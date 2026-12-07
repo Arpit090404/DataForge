@@ -30,6 +30,10 @@ Milestone 1 retains its historical foundation criteria. Trusted Notebook executi
 
 Advance each phase only after migrations, negative permission tests, interruption/reopen behavior, and native UI acceptance for that phase. Do not import T3 Code's orchestration framework or build a custom harness.
 
+## Analytical visualization foundation
+
+Chat now offers Table/Chart switching for actual saved analytical previews. The shared typed renderer supports bar, line, area, and donut with schema-based recommendations, compact column/axis/legend controls, and partial-data notices. Project schema 23 stores validated configuration against conversation-scoped evidence, execution, source fingerprint, and preview hash. Notebook and Dashboard use of the renderer remains future work. Native WebView2 inspection remains open.
+
 ## Advancement gates
 
 Only advance after each milestone's tests and acceptance pass. Audit freshness, provider payload binding, unsupported citation rejection, and denial of model-requested mutation/execution are required gates. Existing sandbox and recovery limitations remain visible. Historical ACP research stays in ADR 0012 and the disposable spike; do not resume it without a new task.

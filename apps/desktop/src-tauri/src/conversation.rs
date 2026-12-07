@@ -12,6 +12,8 @@ pub(super) mod context;
 pub(super) mod provider;
 #[path = "conversation_proposal.rs"]
 pub(super) mod proposal;
+#[path = "conversation_chart.rs"]
+pub(super) mod chart;
 
 const DEFAULT_TITLE: &str = "New conversation";
 const MAX_CONVERSATIONS: i64 = 200;

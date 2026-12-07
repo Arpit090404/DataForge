@@ -15,7 +15,7 @@ export function ChatContextAttachments({ items, disabled, onRemove }: {
   onRemove: (item: ContextOption) => void;
 }) {
   const icons = { dataset: FileSpreadsheet, notebook_cell: NotebookPen, retained_output: FileCode2, analytical_result: Table2 };
-  return <AttachmentGroup aria-label="Attached context">
+  return <AttachmentGroup aria-label="Attached context" className="chat-draft-attachment-group">
     {items.map(item => {
       const notices = contextNotices(item);
       const Icon = icons[item.selection.kind];

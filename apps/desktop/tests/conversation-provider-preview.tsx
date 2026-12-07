@@ -23,6 +23,8 @@ const attachments: ContextOption[] = [
 ];
 const savedContext = new Map<string, ContextSelection[]>();
 if (fixtureMode.has('sent-attachment')) savedContext.set(id, [{ kind: 'notebook_cell', id: 'cell' }]);
+if (fixtureMode.has('preflight')) savedContext.set(id, [{ kind: 'notebook_cell', id: 'cell' }]);
+if (fixtureMode.has('attachment-wrap')) savedContext.set(id, attachments.map(item => item.selection));
 if (fixtureMode.has('analyze')) savedContext.set(id, [{ kind: 'dataset', id: 'dataset' }]);
 if (bigmartMode) savedContext.set(id, [{ kind: 'dataset', id: 'dataset' }]);
 let contextRevision = 0;
@@ -40,7 +42,7 @@ if (fixtureMode.has('citations')) {
       { evidence_id: unsupportedId, verified: false, selection: null, label: null, status: null },
     ] }];
 }
-const proposalMode = ['proposals', 'proposal-run', 'proposal-cancel', 'proposal-fail', 'proposal-reopen', 'result-delivery', 'result-historical', 'result-partial'].some(mode => fixtureMode.has(mode));
+const proposalMode = ['proposals', 'proposal-run', 'proposal-cancel', 'proposal-fail', 'proposal-reopen', 'result-delivery', 'result-historical', 'result-partial', 'chart-result', 'chart-time'].some(mode => fixtureMode.has(mode));
 if (proposalMode) {
   turns = [{ id: 'proposal-turn', conversation_id: id, status: 'completed', sequence: 1, schema_version: 1, created_at: now, updated_at: now }];
   messages = [{ id: 'proposal-answer', conversation_id: id, turn_id: 'proposal-turn', role: 'assistant', status: 'saved', sequence: 1,
@@ -68,13 +70,15 @@ const proposals: AnalyticalProposal[] = proposalMode ? [{
   run_error: null, result_row_count: null,
 }] : [];
 const resultPreview = { schema_version: 1 as const,
-  columns: bigmartMode ? [{ name: 'Item_Type', data_type: 'text' }, { name: 'total_revenue', data_type: 'decimal' }]
+  columns: fixtureMode.has('chart-time') ? [{ name: 'Sale_Date', data_type: 'DATE' }, { name: 'Revenue', data_type: 'DOUBLE' }]
+    : bigmartMode ? [{ name: 'Item_Type', data_type: 'text' }, { name: 'total_revenue', data_type: 'decimal' }]
     : [{ name: 'Category', data_type: 'text' }, { name: 'total', data_type: 'integer' }],
-  rows: bigmartMode ? [['Dairy', '30.0'], ['Snack Foods', '20.0']]
+  rows: fixtureMode.has('chart-time') ? [['2026-12-01', '7'], ['2026-12-02', '11'], ['2026-12-03', '13']]
+    : bigmartMode ? [['Dairy', '30.0'], ['Snack Foods', '20.0']]
     : [['A', '18'], ['B', '2']], has_more: false, preview_truncated: false };
-if (fixtureMode.has('result-delivery') || fixtureMode.has('result-historical') || fixtureMode.has('result-partial')) {
+if (fixtureMode.has('result-delivery') || fixtureMode.has('result-historical') || fixtureMode.has('result-partial') || fixtureMode.has('chart-result') || fixtureMode.has('chart-time')) {
   proposals[0] = { ...proposals[0], status: 'approved', decided_at: now, run_status: 'succeeded',
-    step_id: 'step-1', execution_id: 'execution-1', evidence_id: 'evidence-1', result_row_count: 2,
+    step_id: 'step-1', execution_id: 'execution-1', evidence_id: 'evidence-1', result_row_count: fixtureMode.has('chart-time') ? 3 : 2,
     preview: fixtureMode.has('result-historical') ? null : fixtureMode.has('result-partial')
       ? { ...resultPreview, rows: [resultPreview.rows[0]], has_more: true, preview_truncated: true } : resultPreview };
   attachments.push({ selection: { kind: 'analytical_result', id: 'execution-1' }, label: 'Grouped summary' });
@@ -91,6 +95,7 @@ let grant: { text: string; question: string; token: string; revision: number } |
 let stopped = false;
 let finish: (() => void) | undefined;
 let dispatches = 0;
+let chartSaved: Record<string, unknown> | null = null;
 
 function persistUser(text: string, status: ConversationTurn['status'], turnId = 'turn-' + turns.length) {
   turns = [...turns, { id: turnId, conversation_id: id, status, sequence: turns.length + 1,
@@ -116,9 +121,18 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
         installed: true,
         models: [{ model: 'synthetic-model', display_name: 'Synthetic model', is_default: true }],
       };
-      case 'list_conversations_v1': return fixtureMode.has('attachments') || fixtureMode.has('result-delivery') ? [summary, other] : [summary];
+      case 'list_conversations_v1': return fixtureMode.has('attachments') || fixtureMode.has('result-delivery') || fixtureMode.has('chart-result') || fixtureMode.has('chart-time') ? [summary, other] : [summary];
       case 'open_conversation_v1': return args?.id === other.id ? { ...other, messages: [], turns: [] } : detail();
       case 'list_conversation_proposals_v1': return args?.id === id ? [...proposals] : [];
+      case 'get_analytical_chart_v1': {
+        if (args?.id !== id || args?.proposalId !== 'proposal-1' || args?.executionId !== 'execution-1' || args?.evidenceId !== 'evidence-1') throw Error('Wrong chart result binding');
+        return chartSaved;
+      }
+      case 'save_analytical_chart_v1': {
+        if (args?.id !== id || args?.proposalId !== 'proposal-1' || args?.executionId !== 'execution-1' || args?.evidenceId !== 'evidence-1') throw Error('Wrong chart result binding');
+        chartSaved = args?.config as Record<string, unknown>;
+        return chartSaved;
+      }
       case 'decide_conversation_proposal_v1': {
         if (args?.id !== id || args?.turnId !== proposals[0]?.turn_id || args?.proposalId !== proposals[0]?.id || args?.binding !== proposals[0]?.binding) throw Error('Wrong proposal binding');
         if (proposals[0].status !== 'pending') throw Error('Already decided');
@@ -203,6 +217,7 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
         grant = null;
         const events = args.events as { id: number };
         const callback = callbacks.get(events.id);
+        if (fixtureMode.has('sent-attachment')) await new Promise(resolve => setTimeout(resolve, 400));
         callback?.({ index: 0, message: { kind: 'waiting' } });
         if (!fixtureMode.has('preflight')) {
           callback?.({ index: 1, message: { kind: 'stage', stage: 'subscription_admitted' } });
@@ -255,7 +270,7 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
 function Preview() {
   const conversations = useConversations(projectId, 1, error => { throw error; });
   return <div className="flex h-screen flex-col">
-    {(fixtureMode.has('attachments') || fixtureMode.has('result-delivery')) && <div>
+    {(fixtureMode.has('attachments') || fixtureMode.has('result-delivery') || fixtureMode.has('chart-result') || fixtureMode.has('chart-time')) && <div>
       <button type="button" onClick={() => conversations.open(id)}>Open first</button>
       <button type="button" onClick={() => conversations.open(other.id)}>Open second</button>
     </div>}
@@ -344,6 +359,10 @@ if (fixtureMode.has('verify')) {
       check(!!button('Save to Session Results')?.disabled, 'Partial result could be published as a complete table');
       check(document.body.textContent?.includes('More matching rows may exist'), 'Missing operation limit notice');
       check(document.body.textContent?.includes('omits rows, columns, or long cell values'), 'Missing preview truncation notice');
+      (await waitFor('partial chart option', () => !button('Chart view')?.disabled && button('Chart view'))).click();
+      await waitFor('partial chart rendered', () => document.querySelector('.analytical-chart svg.recharts-surface'));
+      check(document.body.textContent?.includes('Partial preview') && document.body.textContent?.includes('omits rows, columns, or long cell values'),
+        'Chart hid the partial or truncated data notice');
       return;
     }
     if (fixtureMode.has('result-historical')) {
@@ -382,6 +401,35 @@ if (fixtureMode.has('verify')) {
       button('Open first')?.click();
       await waitFor('restored historical result', () => document.querySelector('.chat-result-delivery [data-slot="table"]'));
       await waitFor('restored result attachment', () => button('Remove Grouped summary'));
+      return;
+    }
+    if (fixtureMode.has('chart-result') || fixtureMode.has('chart-time')) {
+      await waitFor('persisted chartable result', () => document.querySelector('.chat-result-delivery [data-slot="table"]'));
+      const recommended = fixtureMode.has('chart-time') ? 'Line' : 'Bar';
+      await waitFor('schema-based chart recommendation', () => document.body.textContent?.includes(`Suggested: ${recommended} chart`));
+      (await waitFor('chart switch', () => button('Chart view'))).click();
+      await waitFor('saved chart config', () => chartSaved?.kind === recommended.toLowerCase());
+      await waitFor('rendered chart', () => document.querySelector('.analytical-chart svg.recharts-surface'));
+      const nextKind = fixtureMode.has('chart-time') ? 'Area' : 'Donut';
+      button('Chart type')?.click();
+      await waitFor('chart type options', () => document.querySelector('.base-select-popup'));
+      const incompatible = [...document.querySelectorAll<HTMLElement>('[data-slot="select-item-text"]')]
+        .find(item => item.textContent?.trim() === (fixtureMode.has('chart-time') ? 'Donut' : 'Line'))?.parentElement;
+      check(incompatible?.getAttribute('aria-disabled') === 'true' || incompatible?.hasAttribute('data-disabled'), `An incompatible chart type remained selectable: ${incompatible?.outerHTML}; popup ${document.querySelector('.base-select-popup')?.outerHTML}`);
+      const option = await waitFor('compatible chart type', () => [...document.querySelectorAll<HTMLElement>('[data-slot="select-item-text"]')]
+        .find(item => item.textContent?.trim() === nextKind)?.parentElement);
+      option.click();
+      await waitFor('changed chart persisted', () => chartSaved?.kind === nextKind.toLowerCase());
+      await waitFor('selected chart rendered', () => document.querySelector(`.analytical-chart[aria-label^="${nextKind.toLowerCase()} chart"] svg.recharts-surface`));
+      button('Table view')?.click();
+      await waitFor('table restored', () => document.querySelector('.chat-result-delivery [data-slot="table"]'));
+      button('Open second')?.click();
+      await waitFor('different conversation', () => document.querySelector('#chat-title')?.textContent === other.title);
+      check(!document.querySelector('.analytical-chart'), 'Chart leaked into another conversation');
+      button('Open first')?.click();
+      await waitFor('saved result reopened', () => document.querySelector('.chat-result-delivery [data-slot="table"]'));
+      (await waitFor('reopened chart switch', () => !button('Chart view')?.disabled && button('Chart view'))).click();
+      await waitFor('reopened saved chart type', () => button('Chart type')?.textContent?.includes(nextKind));
       return;
     }
     if (['proposal-run', 'proposal-cancel', 'proposal-fail'].some(mode => fixtureMode.has(mode))) {
@@ -431,6 +479,15 @@ if (fixtureMode.has('verify')) {
     if (fixtureMode.has('citations')) {
       const cited = await waitFor('verified citation', () => button('Sales.csv, Dataset citation'));
       check(!!document.querySelector('.chat-citation-unsupported'), 'Unsupported ID was rendered as verified evidence');
+      const style = getComputedStyle(cited);
+      const swatch = document.createElement('span');
+      swatch.style.color = 'var(--color-link-foreground)';
+      document.body.append(swatch);
+      const linkColor = getComputedStyle(swatch).color;
+      swatch.remove();
+      check(style.backgroundColor === 'rgba(0, 0, 0, 0)' && style.borderTopWidth === '0px' &&
+        style.paddingLeft === '0px' && style.display.startsWith('inline') && style.color === linkColor,
+        'Verified citation still has button chrome or lacks the semantic link color');
       cited.focus();
       cited.click();
       await waitFor(`pinned historical preview (active=${document.activeElement?.getAttribute('aria-label')}, popup=${!!document.querySelector('[data-slot="hover-card-content"]')})`, () => document.body.textContent?.includes('Snapshot disclosed with this reply. Current source: stale.'));
@@ -439,10 +496,24 @@ if (fixtureMode.has('verify')) {
       check(document.documentElement.dataset.navigated === 'true', 'Citation did not navigate to source');
       return;
     }
+    if (fixtureMode.has('attachment-wrap')) {
+      const group = await waitFor('draft attachment group', () => document.querySelector<HTMLElement>('.chat-persistent-context [data-slot="attachment-group"]'));
+      check(!document.querySelector('.chat-context-caption'), 'Composer has an unnecessary attachment caption');
+      group.style.width = '340px';
+      const chips = [...group.querySelectorAll<HTMLElement>('[data-slot="attachment"]')];
+      check(chips.length === 4 && chips[0].textContent?.includes('Sales.csv') && chips[1].textContent?.includes('Forecast cell') &&
+        chips[0].getBoundingClientRect().left < chips[1].getBoundingClientRect().left &&
+        chips[2].getBoundingClientRect().top > chips[0].getBoundingClientRect().top,
+        'Draft attachments are not left aligned in insertion order with wrapping');
+      return;
+    }
     if (fixtureMode.has('long')) {
       const viewport = await waitFor('long conversation viewport', () => document.querySelector<HTMLElement>('.chat-transcript'));
       await waitFor('long conversation rendered', () => document.querySelectorAll('.chat-message').length === 90);
       check(viewport.scrollHeight > viewport.clientHeight * 3, 'Long conversation did not scroll');
+      check(!document.querySelector('.chat-message[data-arrival]'), 'Historical messages replayed entrance motion');
+      await new Promise(resolve => setTimeout(resolve, 330));
+      viewport.dispatchEvent(new WheelEvent('wheel', { deltaY: -200, bubbles: true }));
       viewport.scrollTop = 0;
       viewport.dispatchEvent(new Event('scroll'));
       await waitFor('earlier messages visible', () => viewport.scrollTop < 10);
@@ -458,6 +529,7 @@ if (fixtureMode.has('verify')) {
       growth.style.height = '240px';
       content.append(growth);
       await waitFor('bottom anchored after content growth', () => viewport.scrollTop > viewport.scrollHeight - viewport.clientHeight - 30);
+      viewport.dispatchEvent(new WheelEvent('wheel', { deltaY: -200, bubbles: true }));
       viewport.scrollTop = 0;
       viewport.dispatchEvent(new Event('scroll'));
       growth.style.height = '480px';
@@ -550,7 +622,7 @@ if (fixtureMode.has('verify')) {
       'Context sources did not match the disclosure');
     const preview = await waitFor('exact preview', () => document.querySelector('pre[aria-label="Message to send"]'));
     check(fixtureMode.has('analyze') || bigmartMode ? preview.textContent?.includes('Return a typed rows or grouped-summary proposal')
-      : fixtureMode.has('sent-attachment') ? preview.textContent?.includes('Forecast cell') && preview.textContent.endsWith(question)
+      : fixtureMode.has('sent-attachment') || fixtureMode.has('preflight') ? preview.textContent?.includes('Forecast cell') && preview.textContent.endsWith(question)
       : preview.textContent === question, 'Outbound message changed');
     if (fixtureMode.has('analyze') || bigmartMode) {
       check(preview.textContent?.includes(`## Latest user message\n\n    ${question}\n`),
@@ -565,6 +637,11 @@ if (fixtureMode.has('verify')) {
     if (fixtureMode.has('disclosure') || fixtureMode.has('analyze')) return;
     authorize.click();
     await waitFor('question in timeline', () => document.querySelector('.chat-message[data-role="user"] .chat-message-body')?.textContent === question);
+    if (fixtureMode.has('sent-attachment') || fixtureMode.has('preflight')) {
+      check(composer.value === '' && !button('Remove Forecast cell'), 'Attachment or text remained in the composer after Send');
+      check(!!document.querySelector('.chat-message[data-role="user"] [data-slot="attachment"]'),
+        'Pending message did not receive the attachment snapshot');
+    }
     if (fixtureMode.has('analyze-invalid')) {
       finish?.();
       await waitFor('visible proposal validation failure', () => document.querySelector<HTMLElement>('.chat-composer [role="alert"]')?.textContent?.includes('selected column is not in this dataset'));
@@ -580,11 +657,13 @@ if (fixtureMode.has('verify')) {
       check(composer.value === '', 'Accepted Analyze submission did not clear the draft');
       finish?.();
       await waitFor('generated BigMart proposal', () => button('Approve'));
+      check(!!document.querySelector('[data-slot="chat-analytical-proposal"][data-arrival="proposal"]'), 'New proposal did not enter');
       check(document.body.textContent?.includes('Item_Type') && document.body.textContent?.includes('Item_Outlet_Sales'),
         'The typed proposal does not show BigMart grouping and revenue fields');
       button('Approve')?.click();
       (await waitFor('approved BigMart run', () => button('Run analysis'))).click();
       const table = await waitFor('inline BigMart DuckDB result', () => document.querySelector<HTMLElement>('.chat-result-delivery [data-slot="table"]'));
+      check(!!document.querySelector('.chat-result-delivery[data-arrival="result"]'), 'New analytical result did not enter');
       check(table.textContent?.includes('Dairy') && table.textContent?.includes('30.0') &&
         table.textContent?.includes('Snack Foods') && table.textContent?.includes('20.0'),
         'Inline BigMart result omitted expected grouped totals');
@@ -601,7 +680,7 @@ if (fixtureMode.has('verify')) {
     }
     check(composer.value === '', 'Composer did not clear after authorization');
     check(document.querySelector('[data-slot="chat-turn-trace"] button[aria-expanded="true"]'), 'Active trace is not expanded');
-    if (!fixtureMode.has('preflight')) check(document.body.textContent?.includes('Codex request in progress'), 'Host processing checkpoint is missing');
+    if (!fixtureMode.has('preflight')) await waitFor('host processing checkpoint', () => document.body.textContent?.includes('Codex request in progress'));
     if (!fixtureMode.has('preflight')) check(messages.length === 1, 'Claimed question was not persisted');
     if (fixtureMode.has('cancel') || fixtureMode.has('preflight')) {
       (await waitFor('stop', () => button('Stop reply'))).click();
@@ -611,7 +690,8 @@ if (fixtureMode.has('verify')) {
     finish?.();
     if (fixtureMode.has('preflight')) {
       await waitFor('turn settled before dispatch', () => button('Send to Codex'));
-      check(composer.value === question && !messages.length, 'Early stop lost the unsent draft');
+      check(composer.value === question && !!button('Remove Forecast cell') && !messages.length,
+        'Early stop lost the unsent draft or attachment');
       return;
     }
     const expected = fixtureMode.has('cancel') ? 'Stopped after'
@@ -624,6 +704,8 @@ if (fixtureMode.has('verify')) {
     check(dispatches === 1, 'Authorized turn dispatched more than once');
     if (expected === 'Final fixture reply.') {
       check(document.querySelector('.chat-response strong')?.textContent === 'Final', 'Assistant reply was not rendered as Markdown');
+      check(!!document.querySelector('.chat-message[data-role="assistant"][data-arrival="response"]'),
+        'Newly completed assistant response did not enter as one unit');
       const trace = await waitFor('worked duration', () => document.querySelector<HTMLElement>('.chat-message[data-role="assistant"] [data-slot="chat-turn-trace"]'));
       const response = document.querySelector<HTMLElement>('.chat-response');
       check(!!response && trace.getBoundingClientRect().bottom <= response.getBoundingClientRect().top, 'Activity is not above the assistant reply');

@@ -46,9 +46,10 @@ function detail(label: string, value: string, muted = false) {
   </div>;
 }
 
-export function ChatProposal({ proposal, projectId, datasetName, busy, starting, cancelling, onDecide, onRun, onCancel,
+export function ChatProposal({ proposal, projectId, datasetName, busy, starting, cancelling, arrival, resultArrival, onDecide, onRun, onCancel,
   onDiscuss, onPublished, onNotebook, onOpenSessionResult, onPreviewLoaded }: {
   proposal: AnalyticalProposal; projectId: string; datasetName: string; busy: boolean; starting: boolean; cancelling: boolean;
+  arrival?: boolean; resultArrival?: boolean;
   onDecide: (proposal: AnalyticalProposal, approve: boolean) => void;
   onRun: (proposal: AnalyticalProposal) => void; onCancel: (proposal: AnalyticalProposal) => void;
   onDiscuss: (proposal: AnalyticalProposal) => void; onPublished: (id: string) => void;
@@ -63,7 +64,7 @@ export function ChatProposal({ proposal, projectId, datasetName, busy, starting,
       : proposal.run_status ? 'Running' : 'Approved to run',
     rejected: 'Rejected', invalidated: 'Invalidated — source or proposal changed',
   }[proposal.status];
-  return <Item variant="outline" size="sm" className="items-start" data-slot="chat-analytical-proposal">
+  return <Item variant="outline" size="sm" className="items-start" data-slot="chat-analytical-proposal" data-arrival={arrival ? 'proposal' : undefined}>
     <ItemMedia variant="icon"><ClipboardCheck aria-hidden="true"/></ItemMedia>
     <ItemContent className="min-w-0 basis-64">
       <ItemTitle className="flex-wrap">{label} <Badge variant="outline" role="status" aria-live="polite">{status}</Badge></ItemTitle>
@@ -94,7 +95,7 @@ export function ChatProposal({ proposal, projectId, datasetName, busy, starting,
         {(['claimed', 'running'] as const).includes(proposal.run_status as 'claimed' | 'running') &&
           <Button size="small" variant="secondary" disabled={cancelling} onClick={() => onCancel(proposal)}>Stop analysis</Button>}
       </Trace>}
-      {proposal.run_status === 'succeeded' && <ChatResultDelivery proposal={proposal} projectId={projectId} onDiscuss={onDiscuss}
+      {proposal.run_status === 'succeeded' && <ChatResultDelivery proposal={proposal} projectId={projectId} arrival={resultArrival} onDiscuss={onDiscuss}
         onPublished={onPublished} onNotebook={onNotebook} onOpenSessionResult={onOpenSessionResult}
         onPreviewLoaded={onPreviewLoaded}/>}
     </ItemContent>

@@ -239,6 +239,10 @@ Shared native table primitives support CSV previews, analytical results, and not
 The Notebook code cell language control uses a compact shared Combobox for Python and SQL without a search field. Empty project, Chat, Dashboard, and Notebook screens compose shadcn Empty. Conversation rows, selected context tiles, sources, notebooks, cells, and session results use the shared Context Menu for their available actions.
 
 
+### Analytical visualization
+
+The shared shadcn Chart wrapper and Recharts render typed bar, line, area, and donut views from actual persisted analytical previews. Chat places a compact Table/Chart switch and configuration beside its result delivery. Muted axes, subtle gridlines, semantic series colors, tooltips, and legends keep the data readable within the existing Chat width. Partial-data notices and provenance remain visible in both views. The renderer is reusable for future Notebook and Dashboard integration; neither surface has chart placement yet.
+
 ## Do's and Don'ts
 
 ### Do:
