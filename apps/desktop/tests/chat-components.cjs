@@ -6,8 +6,9 @@ const { spawn } = require('node:child_process');
 const chromePath = process.env.PROGRAMFILES + '/Google/Chrome/Application/chrome.exe';
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'dataforge-chat-'));
 const chrome = spawn(chromePath, [
-  '--headless=new', '--disable-gpu', '--no-first-run', '--disable-extensions',
-  '--window-size=1440,900', '--remote-debugging-port=0', `--user-data-dir=${profile}`,
+  '--headless=new', '--no-sandbox', '--disable-gpu', '--disable-gpu-sandbox', '--disable-software-rasterizer',
+  '--disable-features=Vulkan', '--no-first-run', '--disable-extensions',
+  '--window-size=1440,900', '--remote-debugging-port=0', `--user-data-dir=${profile}`, 'about:blank',
 ], { stdio: 'ignore', windowsHide: true });
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -24,10 +25,12 @@ async function inspect() {
   if (!port) throw Error('Headless Chrome did not start');
 
   const tabs = await (await fetch(`http://127.0.0.1:${port}/json`)).json();
+  if (!tabs[0]?.webSocketDebuggerUrl) throw Error('Headless Chrome returned no debuggable tab');
   const socket = new WebSocket(tabs[0].webSocketDebuggerUrl);
   await new Promise((resolve, reject) => {
     socket.addEventListener('open', resolve, { once: true });
     socket.addEventListener('error', reject, { once: true });
+    socket.addEventListener('close', () => reject(Error('DevTools socket closed before opening')), { once: true });
   });
   let id = 0;
   const pending = new Map();
@@ -39,14 +42,15 @@ async function inspect() {
       resolve(response);
     }
   });
-  const call = (method, params = {}) => new Promise(resolve => {
+  const call = (method, params = {}) => new Promise((resolve, reject) => {
     const requestId = ++id;
-    pending.set(requestId, resolve);
+    const timeout = setTimeout(() => { pending.delete(requestId); reject(Error(`DevTools ${method} timed out`)); }, 5000);
+    pending.set(requestId, response => { clearTimeout(timeout); resolve(response); });
     socket.send(JSON.stringify({ id: requestId, method, params }));
   });
   await call('Page.enable');
 
-  for (const mode of ['empty', 'citations', 'attachments&actions-menu', 'attachments&tile', 'attachments', 'blocked', 'disclosure', 'replace', 'cancel', 'failed', 'preflight']) {
+  for (const mode of ['empty', 'citations', 'attachments&actions-menu', 'attachments&tile', 'attachments', 'sent-attachment', 'blocked', 'disclosure', 'replace', 'cancel', 'failed', 'preflight', 'long']) {
     const url = `http://127.0.0.1:1420/tests/conversation-provider-preview.html?${mode}&verify`;
     await call('Page.navigate', { url });
     let result;
@@ -59,7 +63,10 @@ async function inspect() {
       result = response.result?.result?.value;
       if (result?.status) break;
     }
-    if (result?.status !== 'passed') throw Error(`${mode}: ${result?.failure ?? 'timed out'}`);
+    if (result?.status !== 'passed') {
+      const detail = await call('Runtime.evaluate', { expression: 'document.body.innerText.slice(0, 1800)', returnByValue: true });
+      throw Error(`${mode}: ${result?.failure ?? 'timed out'}\n${detail.result?.result?.value ?? ''}`);
+    }
     process.stdout.write(`${mode}: passed\n`);
     if (mode === 'citations') {
       const capture = await call('Page.captureScreenshot', { format: 'png' });

@@ -48,9 +48,10 @@ export type TurnDisclosure = {
   expires_in_seconds?: number;
 };
 
-type TurnEvent = { kind: 'progress'; text: string } | { kind: 'waiting' };
-type ReplyRequest = { token: string; id: string; projectId: string; ready: boolean; stopping: boolean };
-type ActiveReply = ReplyRequest & { text: string };
+type TurnStage = 'subscription_check' | 'subscription_admitted' | 'context_saved' | 'provider_starting';
+type TurnEvent = { kind: 'progress'; text: string } | { kind: 'waiting' } | { kind: 'stage'; stage: Exclude<TurnStage, 'subscription_check'> };
+type ReplyRequest = { token: string; id: string; projectId: string; ready: boolean; stopping: boolean; terminal?: boolean };
+type ActiveReply = ReplyRequest & { question: string; attachments: string[]; stage: TurnStage; startedAt: number };
 
 export function conversationError(failure: unknown): string {
   if (failure && typeof failure === 'object' && 'message' in failure && typeof failure.message === 'string') {
@@ -175,36 +176,66 @@ export function useConversations(projectId: string | undefined, projectSession: 
     });
   }
 
-  function startReply(id: string, question: string, disclosure: TurnDisclosure, automaticReloadDisabled: boolean) {
+  function startReply(id: string, question: string, disclosure: TurnDisclosure, automaticReloadDisabled: boolean, attachments: string[] = []) {
     if (!projectId || active?.id !== id || locked.current || draft !== question || !automaticReloadDisabled) return false;
     const current = generation.current;
-    const request = { token: disclosure.token, id, projectId, ready: false, stopping: false };
+    const request: ReplyRequest = { token: disclosure.token, id, projectId, ready: false, stopping: false };
     replyRequest.current = request;
-    setReply({ ...request, text: '' });
+    setReply({ ...request, question, attachments, stage: 'subscription_check', startedAt: Date.now() });
     setReplyError(null);
+    setDrafts(previous => ({ ...previous, [id]: '' }));
     const events = new Channel<TurnEvent>(event => {
       if (current !== generation.current || replyRequest.current !== request) return;
       request.ready = true;
       setReply(previous => previous?.token === request.token ? {
-        ...previous, ready: true, text: event.kind === 'progress' ? event.text : previous.text,
+        ...previous, ready: true, stage: event.kind === 'waiting' ? 'subscription_check'
+          : event.kind === 'stage' ? event.stage : previous.stage,
       } : previous);
-    });
-    void run<Conversation>('start_conversation_turn_v1', {
-      id, token: request.token, acknowledgedDisclosure: true, automaticReloadDisabled, events,
-    }, detail => {
-      updateSummary(detail);
-      select(detail);
-      if (detail.turns.some(turn => turn.id === request.token)) {
-        setDrafts(previous => ({ ...previous, [id]: '' }));
-        submission.current = null;
+      if (event.kind === 'stage' && event.stage === 'context_saved') {
+        void invoke<Conversation>('open_conversation_v1', { projectId, id }).then(detail => {
+          if (current === generation.current && replyRequest.current === request && !request.terminal) {
+            updateSummary(detail);
+            select(detail);
+          }
+        }).catch(() => { /* The terminal read will reconcile this turn. */ });
       }
-    }, failure => {
-      setReplyError({ id, message: conversationError(failure), code: conversationErrorCode(failure) });
-    }).finally(() => {
+    });
+    locked.current = true;
+    setPending(true);
+    void (async () => {
+      try {
+        const detail = await invoke<Conversation>('start_conversation_turn_v1', {
+          projectId, id, token: request.token, acknowledgedDisclosure: true, automaticReloadDisabled, events,
+        });
+        request.terminal = true;
+        if (current !== generation.current) return;
+        updateSummary(detail);
+        select(detail);
+        if (!detail.turns.some(turn => turn.id === request.token)) {
+          setDrafts(previous => ({ ...previous, [id]: previous[id] || question }));
+        }
+      } catch (failure) {
+        request.terminal = true;
+        if (current !== generation.current) return;
+        setReplyError({ id, message: conversationError(failure), code: conversationErrorCode(failure) });
+        try {
+          const detail = await invoke<Conversation>('open_conversation_v1', { projectId, id });
+          if (current !== generation.current) return;
+          updateSummary(detail);
+          select(detail);
+          if (!detail.turns.some(turn => turn.id === request.token)) {
+            setDrafts(previous => ({ ...previous, [id]: previous[id] || question }));
+          }
+        } catch {
+          if (current === generation.current) setDrafts(previous => ({ ...previous, [id]: previous[id] || question }));
+        }
+      } finally {
+        if (current === generation.current) { locked.current = false; setPending(false); }
       if (current !== generation.current || replyRequest.current !== request) return;
       replyRequest.current = null;
       setReply(null);
-    });
+      }
+    })();
     return true;
   }
 

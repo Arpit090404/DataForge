@@ -19,7 +19,7 @@ export function ChatContextAttachments({ items, disabled, onRemove }: {
     {items.map(item => {
       const notices = contextNotices(item);
       const Icon = icons[item.selection.kind];
-      return <ContextMenu key={contextKey(item.selection)}><ContextMenuTrigger render={<Attachment orientation="vertical" size="sm" state={item.status === 'missing' ? 'error' : 'done'}/> }>
+      return <ContextMenu key={contextKey(item.selection)}><ContextMenuTrigger render={<Attachment orientation="horizontal" size="xs" state={item.status === 'missing' ? 'error' : 'done'}/> }>
         <AttachmentMedia><Icon aria-hidden="true"/></AttachmentMedia>
         <AttachmentContent>
           <AttachmentTitle title={item.label}>{item.label}</AttachmentTitle>
