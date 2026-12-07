@@ -407,6 +407,7 @@ pub(super) fn save_message(
     }
     let turn_id = Uuid::new_v4().to_string();
     let timestamp = now();
+    let evidence = context::assemble(&tx, project_id, id, 24 * 1024)?;
     tx.execute(
         "INSERT INTO conversation_turns(id, conversation_id, sequence, status, created_at, updated_at)
          SELECT ?1,?2,COALESCE(MAX(sequence), 0) + 1,'local_only',?3,?3
@@ -418,6 +419,8 @@ pub(super) fn save_message(
          VALUES(?1,?2,?3,?4,'user','saved',?5,?6)",
         params![message_id, id, turn_id, last_sequence + 1, text, timestamp],
     ).map_err(|_| storage_error())?;
+    context::pin(&tx, &turn_id, &evidence)?;
+    context::clear_after_pin(&tx, id)?;
     tx.execute(
         "UPDATE conversations SET updated_at=?1 WHERE project_id=?2 AND id=?3",
         params![timestamp, project_id, id],

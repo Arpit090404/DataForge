@@ -8,6 +8,7 @@ import { contextKey, type ContextOption, type ContextSelection } from '../src/ch
 import { useConversations, type ConversationMessage, type ConversationTurn } from '../src/conversations';
 
 const fixtureMode = new URLSearchParams(location.search);
+const bigmartMode = fixtureMode.has('bigmart') || fixtureMode.has('analyze-invalid');
 const now = '2026-12-05T10:00:00Z';
 const projectId = 'synthetic-project';
 const id = 'synthetic-conversation';
@@ -15,7 +16,7 @@ const summary = { id, project_id: projectId, title: 'Revenue investigation', inv
   created_at: now, updated_at: now };
 const other = { ...summary, id: 'second-conversation', title: 'Second conversation' };
 const attachments: ContextOption[] = [
-  { selection: { kind: 'dataset', id: 'dataset' }, label: 'Sales.csv', status: 'stale' },
+  { selection: { kind: 'dataset', id: 'dataset' }, label: bigmartMode ? 'BigMart_Sales.csv' : 'Sales.csv', status: bigmartMode ? 'current' : 'stale' },
   { selection: { kind: 'notebook_cell', id: 'cell' }, label: 'Forecast cell' },
   { selection: { kind: 'retained_output', id: 'output' }, label: 'Saved output' },
   { selection: { kind: 'analytical_result', id: 'result' }, label: 'Regional totals' },
@@ -23,6 +24,7 @@ const attachments: ContextOption[] = [
 const savedContext = new Map<string, ContextSelection[]>();
 if (fixtureMode.has('sent-attachment')) savedContext.set(id, [{ kind: 'notebook_cell', id: 'cell' }]);
 if (fixtureMode.has('analyze')) savedContext.set(id, [{ kind: 'dataset', id: 'dataset' }]);
+if (bigmartMode) savedContext.set(id, [{ kind: 'dataset', id: 'dataset' }]);
 let contextRevision = 0;
 const selectedContext = (owner: string) => (savedContext.get(owner) ?? []).map(selection =>
   attachments.find(item => contextKey(item.selection) === contextKey(selection)) ?? { selection, label: 'Removed dataset', status: 'missing' });
@@ -66,8 +68,10 @@ const proposals: AnalyticalProposal[] = proposalMode ? [{
   run_error: null, result_row_count: null,
 }] : [];
 const resultPreview = { schema_version: 1 as const,
-  columns: [{ name: 'Category', data_type: 'text' }, { name: 'total', data_type: 'integer' }],
-  rows: [['A', '18'], ['B', '2']], has_more: false, preview_truncated: false };
+  columns: bigmartMode ? [{ name: 'Item_Type', data_type: 'text' }, { name: 'total_revenue', data_type: 'decimal' }]
+    : [{ name: 'Category', data_type: 'text' }, { name: 'total', data_type: 'integer' }],
+  rows: bigmartMode ? [['Dairy', '30.0'], ['Snack Foods', '20.0']]
+    : [['A', '18'], ['B', '2']], has_more: false, preview_truncated: false };
 if (fixtureMode.has('result-delivery') || fixtureMode.has('result-historical') || fixtureMode.has('result-partial')) {
   proposals[0] = { ...proposals[0], status: 'approved', decided_at: now, run_status: 'succeeded',
     step_id: 'step-1', execution_id: 'execution-1', evidence_id: 'evidence-1', result_row_count: 2,
@@ -79,7 +83,8 @@ if (fixtureMode.has('proposal-reopen')) proposals[0] = {
   ...proposals[0], status: 'approved', decided_at: now, run_status: 'interrupted',
   step_id: 'step-1', execution_id: 'execution-1', run_error: 'Execution was interrupted before completion.',
 };
-const detail = () => ({ ...summary, messages, turns });
+let conversationRevision = 0;
+const detail = () => ({ ...summary, updated_at: new Date(Date.parse(now) + conversationRevision * 1000).toISOString(), messages, turns });
 const callbacks = new Map<number, (event: unknown) => void>();
 let callbackId = 0;
 let grant: { text: string; question: string; token: string; revision: number } | null = null;
@@ -92,6 +97,7 @@ function persistUser(text: string, status: ConversationTurn['status'], turnId = 
     schema_version: 1, created_at: now, updated_at: now }];
   messages = [...messages, { id: 'message-' + messages.length, conversation_id: id, turn_id: turnId,
     role: 'user', status: 'saved', text, sequence: messages.length + 1, schema_version: 1, created_at: now, citations: [] }];
+  conversationRevision++;
   return turnId;
 }
 
@@ -114,13 +120,13 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
       case 'open_conversation_v1': return args?.id === other.id ? { ...other, messages: [], turns: [] } : detail();
       case 'list_conversation_proposals_v1': return args?.id === id ? [...proposals] : [];
       case 'decide_conversation_proposal_v1': {
-        if (args?.id !== id || args?.turnId !== 'proposal-turn' || args?.proposalId !== proposals[0]?.id || args?.binding !== proposals[0]?.binding) throw Error('Wrong proposal binding');
+        if (args?.id !== id || args?.turnId !== proposals[0]?.turn_id || args?.proposalId !== proposals[0]?.id || args?.binding !== proposals[0]?.binding) throw Error('Wrong proposal binding');
         if (proposals[0].status !== 'pending') throw Error('Already decided');
         proposals[0] = { ...proposals[0], status: args?.approve ? 'approved' : 'rejected', decided_at: now };
         return proposals[0];
       }
       case 'run_conversation_proposal_v1': {
-        if (args?.id !== id || args?.turnId !== 'proposal-turn' || args?.proposalId !== proposals[0]?.id || args?.binding !== proposals[0]?.binding) throw Error('Wrong execution binding');
+        if (args?.id !== id || args?.turnId !== proposals[0]?.turn_id || args?.proposalId !== proposals[0]?.id || args?.binding !== proposals[0]?.binding) throw Error('Wrong execution binding');
         if (proposals[0].status !== 'approved' || proposals[0].run_status) throw Error('Already run');
         proposals[0] = { ...proposals[0], run_status: 'running', step_id: 'step-1', execution_id: 'execution-1' };
         await new Promise(resolve => setTimeout(resolve, 900));
@@ -133,7 +139,7 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
         return proposals[0];
       }
       case 'cancel_conversation_proposal_v1': {
-        if (args?.id !== id || args?.turnId !== 'proposal-turn' || args?.proposalId !== proposals[0]?.id || proposals[0].run_status !== 'running') throw Error('No running proposal');
+        if (args?.id !== id || args?.turnId !== proposals[0]?.turn_id || args?.proposalId !== proposals[0]?.id || proposals[0].run_status !== 'running') throw Error('No running proposal');
         proposals[0] = { ...proposals[0], run_status: 'cancel_requested' };
         return proposals[0];
       }
@@ -156,7 +162,11 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
         return { result_id: proposals[0].result_id, notebooks: [{ notebook_id: 'notebook-1', block_id: 'block-1' }] };
       }
       case 'get_conversation_context_state_v1': return { selected: selectedContext(String(args?.id)), limit: 8 };
-      case 'get_conversation_turn_evidence_v1': return fixtureMode.has('sent-attachment') ? [{ evidence_id: evidenceId,
+      case 'get_conversation_turn_evidence_v1': return bigmartMode ? [{ evidence_id: evidenceId,
+        selection: { kind: 'dataset', id: 'dataset' }, current_status: 'current',
+        snapshot: { status: 'current', name: 'BigMart_Sales.csv', limitations: [],
+          cached_schema: { columns: [{ name: 'Item_Type', data_type: 'text' }, { name: 'Item_Outlet_Sales', data_type: 'decimal' }] } } }]
+        : fixtureMode.has('sent-attachment') ? [{ evidence_id: evidenceId,
         selection: { kind: 'notebook_cell', id: 'cell' }, current_status: 'current',
         snapshot: { status: 'current', name: 'Forecast cell', limitations: [] } }]
         : fixtureMode.has('citations') ? [{ evidence_id: evidenceId,
@@ -173,7 +183,9 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
           throw { code: 'conversation_provider_unverified', message: 'Codex Chat is unavailable until this installation has been verified.' };
         }
         const evidence = selectedContext(String(args?.id)).map(item => ({ ...item, limitations: ['record_truncated_by_context_budget'] }));
-        const markdown = evidence.length ? `## Selected analytical evidence\n${evidence.map(item => item.label + (item.selection.id === 'execution-1' ? `\n${JSON.stringify(resultPreview)}` : '')).join('\n')}\n\n${args?.text}` : String(args?.text);
+        const markdown = args?.mode === 'analyze'
+          ? `## Analyst-requested typed analysis\nReturn a typed rows or grouped-summary proposal.\n\n${evidence.length ? `## Selected analytical evidence\n${evidence.map(item => item.label).join('\n')}\n\n` : ''}## Latest user message\n\n    ${args?.text}\n`
+          : evidence.length ? `## Selected analytical evidence\n${evidence.map(item => item.label + (item.selection.id === 'execution-1' ? `\n${JSON.stringify(resultPreview)}` : '')).join('\n')}\n\n${args?.text}` : String(args?.text);
         grant = { text: markdown, question: String(args?.text), token: 'fixture-grant-' + callbackId, revision: contextRevision };
         return { ...grant, evidence, model: args?.model, recipient: 'Synthetic recipient', includes_history: !args?.replaceThread };
       }
@@ -195,10 +207,17 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
         if (!fixtureMode.has('preflight')) {
           callback?.({ index: 1, message: { kind: 'stage', stage: 'subscription_admitted' } });
           persistUser(question, 'running', grantId);
+          savedContext.delete(id);
+          contextRevision++;
           callback?.({ index: 2, message: { kind: 'stage', stage: 'context_saved' } });
           callback?.({ index: 3, message: { kind: 'stage', stage: 'provider_starting' } });
         }
         await new Promise<void>(resolve => { finish = resolve; });
+        if (fixtureMode.has('analyze-invalid')) {
+          turns = turns.map(turn => turn.id === grantId ? { ...turn, status: 'failed' as const } : turn);
+          callback?.({ index: 4, end: true });
+          throw { code: 'unknown_column', message: 'The selected column is not in this dataset.' };
+        }
         if (fixtureMode.has('preflight') && stopped) {
           callback?.({ index: 4, end: true });
           return detail();
@@ -209,6 +228,15 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
         if (status === 'completed') {
           messages = [...messages, { id: 'final-reply', conversation_id: id, turn_id: turnId, role: 'assistant',
             status: 'saved', text: '**Final** fixture reply.', sequence: messages.length + 1, schema_version: 1, created_at: now, citations: [] }];
+          if (fixtureMode.has('bigmart')) proposals.push({
+            id: 'proposal-1', conversation_id: id, turn_id: turnId, investigation_id: 'synthetic-investigation',
+            dataset_id: 'dataset', source_fingerprint: 'a'.repeat(64), binding: 'b'.repeat(64), created_at: now, decided_at: null,
+            status: 'pending', request: { kind: 'group', filters: null, sort: [], group_by: ['Item_Type'],
+              aggregations: [{ op: 'sum', column: 'Item_Outlet_Sales', alias: 'total_revenue' }], limit: 10, offset: 0 },
+            run_status: null, step_id: null, execution_id: null, evidence_id: null, result_id: null, preview: null,
+            run_error: null, result_row_count: null,
+          });
+          conversationRevision++;
         }
         callback?.({ index: 4, end: true });
         return detail();
@@ -231,7 +259,7 @@ function Preview() {
       <button type="button" onClick={() => conversations.open(id)}>Open first</button>
       <button type="button" onClick={() => conversations.open(other.id)}>Open second</button>
     </div>}
-    <ChatWorkspace chat={{ ...conversations, start: () => {} }} datasets={[{ id: 'dataset', name: 'Sales.csv' }]}
+    <ChatWorkspace chat={{ ...conversations, start: () => {} }} datasets={[{ id: 'dataset', name: bigmartMode ? 'BigMart_Sales.csv' : 'Sales.csv' }]}
       onNavigateEvidence={() => { document.documentElement.dataset.navigated = 'true'; }}
       onNotebookResult={(notebookId, blockId) => { document.documentElement.dataset.notebook = `${notebookId}/${blockId}`; }}
       onOpenSessionResult={resultId => { document.documentElement.dataset.sessionResult = resultId; }}
@@ -256,7 +284,7 @@ if (fixtureMode.has('verify')) {
     }
     throw Error('Timed out: ' + description);
   }
-  const question = 'How was revenue calculated?';
+  const question = bigmartMode ? 'analyse revenue per item type' : 'How was revenue calculated?';
   function type(input: HTMLInputElement | HTMLTextAreaElement, value: string) {
     const prototype = input instanceof HTMLInputElement ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype;
     Object.getOwnPropertyDescriptor(prototype, 'value')?.set?.call(input, value);
@@ -396,7 +424,7 @@ if (fixtureMode.has('verify')) {
       }
       check(card.querySelector('[data-slot="item"]') === null && card.getAttribute('data-variant') === 'outline', 'Confirmation is not the outlined Item');
       button('Approve')?.click();
-      await waitFor('persisted approval label', () => card.textContent?.includes('Approved for planning'));
+      await waitFor('persisted approval label', () => card.textContent?.includes('Approved to run'));
       check(!button('Approve') && !button('Reject'), 'Decided proposal still has actions');
       return;
     }
@@ -487,7 +515,7 @@ if (fixtureMode.has('verify')) {
       return;
     }
     if (fixtureMode.has('attachments')) return verifyAttachments(composer);
-    if (fixtureMode.has('analyze')) {
+    if (fixtureMode.has('analyze') || bigmartMode) {
       button('Analyze')?.click();
       await waitFor('analyze mode', () => button('Analyze')?.getAttribute('aria-pressed') === 'true');
       check(composer.placeholder.includes('typed analysis'), 'Analyze mode does not explain typed analysis');
@@ -521,9 +549,13 @@ if (fixtureMode.has('verify')) {
     check(document.body.textContent?.includes('Recent saved messages from this conversation') !== fixtureMode.has('replace'),
       'Context sources did not match the disclosure');
     const preview = await waitFor('exact preview', () => document.querySelector('pre[aria-label="Message to send"]'));
-    check(fixtureMode.has('analyze') ? preview.textContent?.includes('propose a typed rows or grouped-summary operation')
+    check(fixtureMode.has('analyze') || bigmartMode ? preview.textContent?.includes('Return a typed rows or grouped-summary proposal')
       : fixtureMode.has('sent-attachment') ? preview.textContent?.includes('Forecast cell') && preview.textContent.endsWith(question)
       : preview.textContent === question, 'Outbound message changed');
+    if (fixtureMode.has('analyze') || bigmartMode) {
+      check(preview.textContent?.includes(`## Latest user message\n\n    ${question}\n`),
+        'Analyze instructions leaked into the analyst message');
+    }
     const boxes = [...document.querySelectorAll<HTMLInputElement>('[role="dialog"] input[type="checkbox"]')];
     check(boxes.length === 2 && button('Authorize and send')?.disabled, 'Consent was preselected');
     boxes[0].click();
@@ -533,6 +565,33 @@ if (fixtureMode.has('verify')) {
     if (fixtureMode.has('disclosure') || fixtureMode.has('analyze')) return;
     authorize.click();
     await waitFor('question in timeline', () => document.querySelector('.chat-message[data-role="user"] .chat-message-body')?.textContent === question);
+    if (fixtureMode.has('analyze-invalid')) {
+      finish?.();
+      await waitFor('visible proposal validation failure', () => document.querySelector<HTMLElement>('.chat-composer [role="alert"]')?.textContent?.includes('selected column is not in this dataset'));
+      check(!button('Remove BigMart_Sales.csv') && !!document.querySelector('.chat-message[data-role="user"] [data-slot="attachment"]'),
+        'Failed post-claim analysis lost its sent snapshot or retained draft context');
+      check(!button('Approve'), 'Invalid proposal became approvable');
+      return;
+    }
+    if (fixtureMode.has('bigmart')) {
+      const sent = await waitFor('pinned BigMart attachment', () => document.querySelector<HTMLElement>('.chat-message[data-role="user"] [data-slot="attachment"]'));
+      check(sent.textContent?.includes('BigMart_Sales.csv'), 'Submitted BigMart snapshot is missing');
+      await waitFor('cleared draft context', () => !button('Remove BigMart_Sales.csv'));
+      check(composer.value === '', 'Accepted Analyze submission did not clear the draft');
+      finish?.();
+      await waitFor('generated BigMart proposal', () => button('Approve'));
+      check(document.body.textContent?.includes('Item_Type') && document.body.textContent?.includes('Item_Outlet_Sales'),
+        'The typed proposal does not show BigMart grouping and revenue fields');
+      button('Approve')?.click();
+      (await waitFor('approved BigMart run', () => button('Run analysis'))).click();
+      const table = await waitFor('inline BigMart DuckDB result', () => document.querySelector<HTMLElement>('.chat-result-delivery [data-slot="table"]'));
+      check(table.textContent?.includes('Dairy') && table.textContent?.includes('30.0') &&
+        table.textContent?.includes('Snack Foods') && table.textContent?.includes('20.0'),
+        'Inline BigMart result omitted expected grouped totals');
+      check(!button('Remove BigMart_Sales.csv') && !!document.querySelector('.chat-message[data-role="user"] [data-slot="attachment"]'),
+        'Draft context or historical snapshot did not reconcile after execution');
+      return;
+    }
     check(![...document.querySelectorAll('.chat-message-meta strong')].some(label => ['You', 'Assistant'].includes(label.textContent ?? '')),
       'Role labels remain visible');
     if (fixtureMode.has('sent-attachment')) {

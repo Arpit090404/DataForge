@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use crate::{error, storage_error, Result};
+use crate::{analytics, error, storage_error, Result};
 
 #[path = "conversation_context_records.rs"]
 mod records;
@@ -157,18 +157,49 @@ impl Pin {
 }
 
 pub(super) fn assemble(conn: &Connection, project_id: &str, id: &str, available: usize) -> Result<EvidenceContext> {
+    assemble_inner(conn, None, project_id, id, available)
+}
+
+pub(super) fn assemble_for_analysis(conn: &Connection, project: &Path, project_id: &str, id: &str,
+    available: usize) -> Result<EvidenceContext> {
+    assemble_inner(conn, Some(project), project_id, id, available)
+}
+
+fn assemble_inner(conn: &Connection, analysis_project: Option<&Path>, project_id: &str, id: &str,
+    available: usize) -> Result<EvidenceContext> {
     let (revision, selected) = read(conn, id)?;
     let mut evidence = EvidenceContext { revision, ..EvidenceContext::default() };
-    if selected.is_empty() { return Ok(evidence); }
+    if selected.is_empty() {
+        return if analysis_project.is_some() {
+            Err(error("conversation_analyze_context", "Attach a current dataset before requesting a typed analysis."))
+        } else { Ok(evidence) };
+    }
     let budget = available.min(MAX_EVIDENCE_BYTES);
     let item_budget = budget.saturating_sub(EVIDENCE_INTRO.len()) / selected.len();
     if item_budget < MIN_ITEM_BYTES {
         return Err(error("conversation_context_limit", "Shorten the message or select fewer analytical records."));
     }
     evidence.markdown.push_str(EVIDENCE_INTRO);
+    let mut eligible_datasets = 0;
     for selection in selected {
-        let snapshot = records::resolve(conn, project_id, &selection)?;
+        let mut snapshot = records::resolve(conn, project_id, &selection)?;
+        if let (Some(project), Selection::Dataset { id }) = (analysis_project, &selection) {
+            if snapshot["status"] == "current" {
+                if snapshot["cached_schema"].is_null() {
+                    let columns = analytics::inspect_proposal_source(project, id)?;
+                    snapshot["cached_schema"] = json!({"columns":columns});
+                    if let Some(limitations) = snapshot["limitations"].as_array_mut() {
+                        limitations.retain(|item| item != "cached_schema_missing");
+                    }
+                }
+                eligible_datasets += 1;
+            }
+        }
         let (pin, block) = Pin::render(selection.clone(), snapshot)?;
+        if analysis_project.is_some() && matches!(selection, Selection::Dataset { .. }) &&
+            block.len() > item_budget && pin.snapshot["status"] == "current" {
+            return Err(error("conversation_analyze_context", "Select fewer records so the dataset schema fits in the Analyze disclosure."));
+        }
         let (pin, block) = if block.len() <= item_budget {
             (pin, block)
         } else {
@@ -188,7 +219,16 @@ pub(super) fn assemble(conn: &Connection, project_id: &str, id: &str, available:
         evidence.markdown.push_str(&block);
         evidence.pins.push(pin);
     }
+    if analysis_project.is_some() && eligible_datasets == 0 {
+        return Err(error("conversation_analyze_context", "Attach a current dataset before requesting a typed analysis."));
+    }
     Ok(evidence)
+}
+
+pub(super) fn clear_after_pin(conn: &Connection, conversation_id: &str) -> Result<()> {
+    conn.execute("DELETE FROM conversation_context_selections WHERE conversation_id=?1", [conversation_id])
+        .map_err(|_| storage_error())?;
+    Ok(())
 }
 
 pub(super) fn pin(conn: &Connection, turn_id: &str, evidence: &EvidenceContext) -> Result<()> {

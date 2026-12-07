@@ -118,7 +118,7 @@ export function ChatWorkspace({ chat, datasets, onAddSource, onNavigateEvidence,
   const context = useChatContext(active?.project_id, active?.id);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [contextError, setContextError] = useState<string>();
-  const [disclosure, setDisclosure] = useState<{ id: string; question: string; draft: string } | null>(null);
+  const [disclosure, setDisclosure] = useState<{ id: string; question: string; mode: 'ask' | 'analyze' } | null>(null);
   const [mode, setMode] = useState<'ask' | 'analyze'>('ask');
   const [atBottom, setAtBottom] = useState(true);
   const [model, setModel] = useState<{ id: string; label: string }>();
@@ -207,7 +207,7 @@ export function ChatWorkspace({ chat, datasets, onAddSource, onNavigateEvidence,
   </Empty>;
 
   function save() {
-    void chat.submit()?.then(() => composer.current?.focus());
+    void chat.submit()?.then(() => { context.refresh(); composer.current?.focus(); });
   }
 
   function toggleContext(item: ContextOption) {
@@ -261,7 +261,7 @@ export function ChatWorkspace({ chat, datasets, onAddSource, onNavigateEvidence,
                           {new Date(message.created_at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}
                         </time>
                       </MessageHeader>
-                      {user && turn && turn.status !== 'local_only' && <ChatTurnContext projectId={active.project_id} conversationId={active.id}
+                      {user && turn && <ChatTurnContext projectId={active.project_id} conversationId={active.id}
                         turnId={turn.id} pendingLabels={reply?.token === turn.id ? reply.attachments : []}/>}
                       {!user && turn && <TurnActivityTrace turn={turn}/>}
                       {user ? <Bubble align="end" variant="muted" className="chat-user-bubble">
@@ -313,10 +313,7 @@ export function ChatWorkspace({ chat, datasets, onAddSource, onNavigateEvidence,
       <form className="chat-composer" onSubmit={event => {
         event.preventDefault();
         if (canSend) {
-          const question = mode === 'analyze'
-            ? `${chat.draft}\n\nUsing the selected analytical context, propose a typed rows or grouped-summary operation if it would help answer this question. Do not execute it.`
-            : chat.draft;
-          setDisclosure({ id: active.id, question, draft: chat.draft });
+          setDisclosure({ id: active.id, question: chat.draft, mode });
         }
       }}>
         {chat.replyError && <p className="inline-error" role="alert">{chat.replyError.message}</p>}
@@ -328,7 +325,7 @@ export function ChatWorkspace({ chat, datasets, onAddSource, onNavigateEvidence,
           : 'Attach a dataset as selected context to request a typed analytical proposal.'}</p>}
         <InputGroup>
           {!!context.value?.selected.length && <InputGroupAddon align="block-start" className="chat-persistent-context">
-            <span className="chat-context-caption">Selected context · included only after disclosure approval</span>
+            <span className="chat-context-caption">Draft attachments · pinned when sent or saved</span>
             <ChatContextAttachments items={context.value.selected} disabled={!context.ready || chat.pending || !!reply} onRemove={item => {
               promptActions.current?.focus();
               toggleContext(item);
@@ -384,13 +381,14 @@ export function ChatWorkspace({ chat, datasets, onAddSource, onNavigateEvidence,
       error={contextError || context.error} onRetry={context.error ? context.refresh : undefined} onToggle={toggleContext}
       returnFocus={promptActions} onClose={() => setPickerOpen(false)}/>}
     {disclosure?.id === active.id && <ConversationDisclosureDialog projectId={active.project_id} id={active.id}
-      question={disclosure.question} preferredModel={model?.id}
+      question={disclosure.question} mode={disclosure.mode} preferredModel={model?.id}
       onModelSelected={(id, label) => setModel({ id, label })}
       contextItems={context.value?.selected ?? []}
       onClose={() => setDisclosure(null)}
       onAuthorize={(grant, reloadOff) => {
         if (chat.startReply(active.id, disclosure.question, grant, reloadOff,
-          (grant.evidence ?? []).map(evidence => context.value?.selected.find(item => contextKey(item.selection) === contextKey(evidence.selection))?.label ?? evidence.selection.kind), disclosure.draft)) {
+          (grant.evidence ?? []).map(evidence => context.value?.selected.find(item => contextKey(item.selection) === contextKey(evidence.selection))?.label ?? evidence.selection.kind),
+          disclosure.question, context.refresh)) {
           followBottom.current = true;
           setDisclosure(null);
         }
