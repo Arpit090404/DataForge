@@ -1,13 +1,13 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowUp, ChevronDown, CircleCheck, Ellipsis, MessageSquare, Pencil, Plus, Square, Trash2 } from 'lucide-react';
 import { ChatContextAttachments, ChatContextPicker } from './ChatContextPicker';
 import { CitedMarkdown, type NavigateEvidence } from './ChatCitation';
 import { ChatProposal, useChatProposals } from './ChatProposal';
+import { ChatTurnContext } from './ChatTurnContext';
 import { contextKey, useChatContext, type ContextOption } from './chatContext';
 import { conversationError } from './conversations';
 import type { Conversations, ConversationSummary, ConversationTurn } from './conversations';
 import { ConversationDisclosureDialog } from './ConversationDisclosureDialog';
-import { Badge } from './components/ui/badge';
 import { Button, IconButton } from './components/ui/button';
 import { ConfirmationDialog, Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader, DialogTitle } from './components/ui/dialog';
 import { Combobox, ComboboxContent, ComboboxItem, ComboboxList, ComboboxTrigger } from './components/ui/combobox';
@@ -20,17 +20,10 @@ import { Bubble, BubbleContent } from './components/ui/bubble';
 import { Message, MessageContent, MessageHeader } from './components/ui/message';
 import { MessageScroller, MessageScrollerButton, MessageScrollerContent, MessageScrollerItem, MessageScrollerProvider, MessageScrollerViewport } from './components/ui/message-scroller';
 import { SidebarMenuButton, SidebarMenuItem, SidebarMenuSub, SidebarMenuSubItem } from './components/ui/sidebar';
-import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceIcon, TraceLine, TraceTitle } from './components/ui/trace';
+import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceDescription, TraceIcon, TraceLine, TraceTitle } from './components/ui/trace';
 
 type ChatActions = Conversations & { start: () => void };
 type Edit = { kind: 'rename' | 'delete'; item: ConversationSummary };
-
-const turnNotice: Partial<Record<ConversationTurn['status'], { label: string; variant: 'outline' | 'changed' | 'missing' }>> = {
-  cancelled: { label: 'Stopped', variant: 'outline' },
-  failed: { label: 'Codex reply failed', variant: 'missing' },
-  interrupted: { label: 'Codex turn interrupted', variant: 'changed' },
-  outcome_unknown: { label: 'Codex turn outcome unknown', variant: 'changed' },
-};
 
 export function ChatSidebar({ chat, enabled, visible, onOpen, errorMessage }: {
   chat: ChatActions;
@@ -122,6 +115,7 @@ export function ChatWorkspace({ chat, datasets, onAddSource, onNavigateEvidence 
   const composer = useRef<HTMLTextAreaElement>(null);
   const stopButton = useRef<HTMLButtonElement>(null);
   const promptActions = useRef<HTMLButtonElement>(null);
+  const priorReply = useRef(false);
   const reply = chat.reply;
   const replyToken = reply?.token;
   useLayoutEffect(() => {
@@ -131,7 +125,15 @@ export function ChatWorkspace({ chat, datasets, onAddSource, onNavigateEvidence 
   }, [active?.project_id, active?.id]);
   useLayoutEffect(() => {
     if (reply?.ready) stopButton.current?.focus();
+    if (!reply && priorReply.current) composer.current?.focus();
+    priorReply.current = !!reply;
   }, [reply?.ready, replyToken]);
+  useLayoutEffect(() => {
+    const field = composer.current;
+    if (!field) return;
+    field.style.height = 'auto';
+    field.style.height = `${Math.min(field.scrollHeight, window.innerHeight * 0.3)}px`;
+  }, [chat.draft, active?.id]);
 
   if (!active) return <Empty className="chat-empty">
     <EmptyHeader>
@@ -165,8 +167,7 @@ export function ChatWorkspace({ chat, datasets, onAddSource, onNavigateEvidence 
   const empty = active.messages.length === 0 && !reply;
   const canSave = !chat.pending && !reply && !!chat.draft.trim();
   const canSend = canSave && context.ready;
-  const replyStatus = reply?.stopping ? 'Stop requested. Waiting for Codex.'
-    : reply?.ready ? 'Codex turn in progress…' : 'Preparing Codex turn…';
+  const pendingVisible = !!reply && !active.messages.some(message => message.role === 'user' && message.turn_id === reply.token);
 
   return <section className="chat-workspace" aria-labelledby="chat-title">
     <header className="chat-header">
@@ -180,21 +181,22 @@ export function ChatWorkspace({ chat, datasets, onAddSource, onNavigateEvidence 
               {active.messages.map(message => {
                 const turn = active.turns.find(turn => turn.id === message.turn_id);
                 const user = message.role === 'user';
-                const notice = user && turn ? turnNotice[turn.status] : undefined;
-                return <MessageScrollerItem key={message.id} messageId={message.id}>
+                return <MessageScrollerItem key={message.id} messageId={message.id} scrollAnchor={user}>
                   <Message align={user ? 'end' : 'start'} className="chat-message" data-role={message.role}>
                     <MessageContent>
                       <MessageHeader className="chat-message-meta">
-                        <strong>{user ? 'You' : 'Assistant'}</strong>
                         <time dateTime={message.created_at} title={new Date(message.created_at).toLocaleString()}>
                           {new Date(message.created_at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}
                         </time>
                       </MessageHeader>
+                      {user && turn && turn.status !== 'local_only' && <ChatTurnContext projectId={active.project_id} conversationId={active.id}
+                        turnId={turn.id} pendingLabels={reply?.token === turn.id ? reply.attachments : []}/>}
+                      {!user && turn && <TurnActivityTrace turn={turn}/>}
                       {user ? <Bubble align="end" variant="muted" className="chat-user-bubble">
                         <BubbleContent className="chat-message-body">{message.text}</BubbleContent>
                       </Bubble> : <div className="chat-response"><CitedMarkdown message={message} projectId={active.project_id} conversationId={active.id} onNavigate={onNavigateEvidence}/></div>}
-                      {notice && <div data-slot="chat-turn-notice"><Badge variant={notice.variant}>{notice.label}</Badge></div>}
-                      {!user && turn?.status === 'completed' && <CompletedTurnTrace/>}
+                      {user && turn && ['failed', 'interrupted', 'outcome_unknown'].includes(turn.status) && !reply &&
+                        <Button size="xs" variant="ghost" disabled={!!chat.draft} onClick={() => { chat.setDraft(message.text); composer.current?.focus(); }}>Copy to composer</Button>}
                       {!user && proposals.items.filter(item => item.turn_id === message.turn_id).map(item =>
                         <ChatProposal key={item.id} proposal={item} datasetName={datasets.find(dataset => dataset.id === item.dataset_id)?.name ?? item.dataset_id}
                           busy={proposals.busy} starting={proposals.runningId === item.id} cancelling={proposals.cancellingId === item.id}
@@ -202,16 +204,21 @@ export function ChatWorkspace({ chat, datasets, onAddSource, onNavigateEvidence 
                           onRun={proposal => void proposals.run(proposal)} onCancel={proposal => void proposals.cancel(proposal)}/>)}
                     </MessageContent>
                   </Message>
+                  {user && turn && turn.status !== 'local_only' && !active.messages.some(other => other.role === 'assistant' && other.turn_id === turn.id) &&
+                    <Message align="start" className="chat-message chat-activity-message" data-role="activity"><MessageContent>
+                      <TurnActivityTrace turn={turn} reply={reply?.token === turn.id ? reply : null}/>
+                    </MessageContent></Message>}
                 </MessageScrollerItem>;
               })}
               {proposals.error && <p className="inline-error" role="alert">{proposals.error}</p>}
-              {reply && <MessageScrollerItem messageId={`pending-${reply.token}`}>
-                <Message className="chat-message" data-role="assistant"><MessageContent>
-                  <Trace><TraceLine status="running" role="status"><TraceTitle>{replyStatus}</TraceTitle></TraceLine></Trace>
-                  {reply.text && <>
-                    <MessageHeader className="chat-message-meta"><strong>Assistant</strong><span>Draft reply</span></MessageHeader>
-                    <div className="chat-message-body">{reply.text}</div>
-                  </>}
+              {pendingVisible && reply && <MessageScrollerItem messageId={`pending-${reply.token}`} scrollAnchor>
+                <Message align="end" className="chat-message" data-role="user"><MessageContent>
+                  {reply.attachments.length > 0 && <ChatTurnContext projectId={active.project_id} conversationId={active.id}
+                    turnId={reply.token} pendingLabels={reply.attachments} pendingOnly/>}
+                  <Bubble align="end" variant="muted" className="chat-user-bubble"><BubbleContent className="chat-message-body">{reply.question}</BubbleContent></Bubble>
+                </MessageContent></Message>
+                <Message align="start" className="chat-message chat-activity-message" data-role="activity"><MessageContent>
+                  <TurnActivityTrace reply={reply}/>
                 </MessageContent></Message>
               </MessageScrollerItem>}
             </MessageScrollerContent>
@@ -289,21 +296,48 @@ export function ChatWorkspace({ chat, datasets, onAddSource, onNavigateEvidence 
       contextItems={context.value?.selected ?? []}
       onClose={() => setDisclosure(null)}
       onAuthorize={(grant, reloadOff) => {
-        if (chat.startReply(active.id, disclosure.question, grant, reloadOff)) setDisclosure(null);
+        if (chat.startReply(active.id, disclosure.question, grant, reloadOff,
+          (grant.evidence ?? []).map(evidence => context.value?.selected.find(item => contextKey(item.selection) === contextKey(evidence.selection))?.label ?? evidence.selection.kind))) setDisclosure(null);
       }}/>}
   </section>;
 }
 
-function CompletedTurnTrace() {
-  return <Trace>
-    <TraceCollapsible>
-      <TraceCollapsibleTrigger>
-        <TraceLine><TraceIcon><CircleCheck/></TraceIcon><TraceTitle>Turn activity</TraceTitle></TraceLine>
+type ActiveTurn = NonNullable<Conversations['reply']>;
+function TurnActivityTrace({ turn, reply }: { turn?: ConversationTurn; reply?: ActiveTurn | null }) {
+  const [clock, setClock] = useState(Date.now());
+  const active = !!reply;
+  useEffect(() => {
+    if (!active) return;
+    const timer = window.setInterval(() => setClock(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [active]);
+  const start = reply?.startedAt ?? Date.parse(turn?.created_at ?? '');
+  const end = reply ? clock : Date.parse(turn?.updated_at ?? '');
+  const elapsed = Number.isFinite(start) && Number.isFinite(end) ? `${Math.max(0, Math.floor((end - start) / 1000))}s` : '';
+  const status = turn?.status;
+  const title = reply?.stopping ? 'Stopping' : active ? 'Working'
+    : status === 'completed' ? `Worked for ${elapsed}` : status === 'cancelled' ? `Stopped after ${elapsed}`
+    : status === 'failed' ? `Failed after ${elapsed}` : status === 'outcome_unknown' ? `Outcome unknown after ${elapsed}`
+    : status === 'interrupted' ? `Interrupted after ${elapsed}` : 'Working';
+  const failed = status === 'failed' || status === 'outcome_unknown' || status === 'interrupted';
+  const stage = reply?.stage;
+  return <Trace className="chat-turn-trace" data-slot="chat-turn-trace" aria-live={active ? 'polite' : 'off'}>
+    <TraceCollapsible key={active ? 'active' : status} defaultOpen={active}>
+      <TraceCollapsibleTrigger aria-label={title}>
+        <TraceLine status={failed ? 'error' : active ? 'running' : undefined}>
+          {!active && status === 'completed' && <TraceIcon><CircleCheck/></TraceIcon>}
+          <TraceTitle>{title}</TraceTitle>{active && <TraceDescription>{elapsed}</TraceDescription>}
+        </TraceLine>
       </TraceCollapsibleTrigger>
       <TraceCollapsibleContent>
         <Trace>
-          <TraceLine><TraceTitle>Question saved to this conversation</TraceTitle></TraceLine>
-          <TraceLine><TraceTitle>Codex reply received and saved</TraceTitle></TraceLine>
+          {active && <TraceLine status={stage === 'subscription_check' ? 'running' : undefined}><TraceTitle>{stage === 'subscription_check' ? 'Checking subscription and account' : 'Subscription and account checked'}</TraceTitle></TraceLine>}
+          {active && stage !== 'subscription_check' && <TraceLine><TraceTitle>Context prepared for disclosure</TraceTitle></TraceLine>}
+          {(stage === 'context_saved' || stage === 'provider_starting' || !!turn) && <TraceLine><TraceTitle>Question saved to this conversation</TraceTitle></TraceLine>}
+          {stage === 'provider_starting' && <TraceLine status="running"><TraceTitle>Codex request in progress</TraceTitle></TraceLine>}
+          {reply?.stopping && <TraceLine status="running"><TraceTitle>Stop requested</TraceTitle></TraceLine>}
+          {status === 'completed' && <TraceLine><TraceTitle>Codex reply received and saved</TraceTitle></TraceLine>}
+          {status && status !== 'completed' && status !== 'local_only' && !active && <TraceLine status={failed ? 'error' : undefined}><TraceTitle>{title}</TraceTitle></TraceLine>}
         </Trace>
       </TraceCollapsibleContent>
     </TraceCollapsible>

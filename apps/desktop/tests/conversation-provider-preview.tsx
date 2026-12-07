@@ -21,6 +21,7 @@ const attachments: ContextOption[] = [
   { selection: { kind: 'analytical_result', id: 'result' }, label: 'Regional totals' },
 ];
 const savedContext = new Map<string, ContextSelection[]>();
+if (fixtureMode.has('sent-attachment')) savedContext.set(id, [{ kind: 'notebook_cell', id: 'cell' }]);
 let contextRevision = 0;
 const selectedContext = (owner: string) => (savedContext.get(owner) ?? []).map(selection =>
   attachments.find(item => contextKey(item.selection) === contextKey(selection)) ?? { selection, label: 'Removed dataset', status: 'missing' });
@@ -42,6 +43,18 @@ if (proposalMode) {
   messages = [{ id: 'proposal-answer', conversation_id: id, turn_id: 'proposal-turn', role: 'assistant', status: 'saved', sequence: 1,
     schema_version: 1, created_at: now, text: 'I found a useful grouped summary.', citations: [] }];
 }
+if (fixtureMode.has('long')) {
+  for (let index = 0; index < 45; index++) {
+    const turnId = `long-turn-${index}`;
+    turns.push({ id: turnId, conversation_id: id, status: 'completed', sequence: index + 1, schema_version: 1,
+      created_at: now, updated_at: now });
+    messages.push({ id: `long-question-${index}`, conversation_id: id, turn_id: turnId, role: 'user', status: 'saved',
+      sequence: index * 2 + 1, schema_version: 1, created_at: now, text: `Question ${index}: Compare the recorded values.`, citations: [] });
+    messages.push({ id: `long-answer-${index}`, conversation_id: id, turn_id: turnId, role: 'assistant', status: 'saved',
+      sequence: index * 2 + 2, schema_version: 1, created_at: now,
+      text: `Answer ${index}: The recorded values are shown in the selected project evidence.`, citations: [] });
+  }
+}
 const proposals: AnalyticalProposal[] = proposalMode ? [{
   id: 'proposal-1', conversation_id: id, turn_id: 'proposal-turn', investigation_id: 'synthetic-investigation',
   dataset_id: 'dataset', source_fingerprint: 'a'.repeat(64), binding: 'b'.repeat(64), created_at: now, decided_at: null,
@@ -53,7 +66,7 @@ const proposals: AnalyticalProposal[] = proposalMode ? [{
 const detail = () => ({ ...summary, messages, turns });
 const callbacks = new Map<number, (event: unknown) => void>();
 let callbackId = 0;
-let grant: { text: string; token: string; revision: number } | null = null;
+let grant: { text: string; question: string; token: string; revision: number } | null = null;
 let stopped = false;
 let finish: (() => void) | undefined;
 let dispatches = 0;
@@ -106,7 +119,10 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
         return proposals[0];
       }
       case 'get_conversation_context_state_v1': return { selected: selectedContext(String(args?.id)), limit: 8 };
-      case 'get_conversation_turn_evidence_v1': return fixtureMode.has('citations') ? [{ evidence_id: evidenceId,
+      case 'get_conversation_turn_evidence_v1': return fixtureMode.has('sent-attachment') ? [{ evidence_id: evidenceId,
+        selection: { kind: 'notebook_cell', id: 'cell' }, current_status: 'current',
+        snapshot: { status: 'current', name: 'Forecast cell', limitations: [] } }]
+        : fixtureMode.has('citations') ? [{ evidence_id: evidenceId,
         selection: { kind: 'dataset', id: 'dataset' }, current_status: 'stale', snapshot: { status: 'current', name: 'Sales.csv',
           cached_schema: { columns: [{ name: 'revenue', data_type: 'integer' }] }, limitations: [] } }] : [];
       case 'list_conversation_context_options_v1': return { has_more: false,
@@ -121,7 +137,7 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
         }
         const evidence = selectedContext(String(args?.id)).map(item => ({ ...item, limitations: ['record_truncated_by_context_budget'] }));
         const markdown = evidence.length ? `## Selected analytical evidence\n${evidence.map(item => item.label).join('\n')}\n\n${args?.text}` : String(args?.text);
-        grant = { text: markdown, token: 'fixture-grant-' + callbackId, revision: contextRevision };
+        grant = { text: markdown, question: String(args?.text), token: 'fixture-grant-' + callbackId, revision: contextRevision };
         return { ...grant, evidence, model: args?.model, recipient: 'Synthetic recipient', includes_history: !args?.replaceThread };
       }
       case 'start_conversation_turn_v1': {
@@ -133,25 +149,31 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
           throw { code: 'conversation_consent_required', message: 'Review and approve a fresh disclosure for this exact message.' };
         }
         dispatches += 1;
-        const question = grant.text;
+        const question = grant.question;
         const grantId = grant.token;
         grant = null;
         const events = args.events as { id: number };
         const callback = callbacks.get(events.id);
         callback?.({ index: 0, message: { kind: 'waiting' } });
-        callback?.({ index: 1, message: { kind: 'progress', text: 'Provisional fixture reply.' } });
+        if (!fixtureMode.has('preflight')) {
+          callback?.({ index: 1, message: { kind: 'stage', stage: 'subscription_admitted' } });
+          persistUser(question, 'running', grantId);
+          callback?.({ index: 2, message: { kind: 'stage', stage: 'context_saved' } });
+          callback?.({ index: 3, message: { kind: 'stage', stage: 'provider_starting' } });
+        }
         await new Promise<void>(resolve => { finish = resolve; });
         if (fixtureMode.has('preflight') && stopped) {
-          callback?.({ index: 2, end: true });
+          callback?.({ index: 4, end: true });
           return detail();
         }
         const status = stopped ? 'cancelled' : fixtureMode.has('failed') ? 'outcome_unknown' : 'completed';
-        const turnId = persistUser(question, status, grantId);
+        const turnId = grantId;
+        turns = turns.map(turn => turn.id === turnId ? { ...turn, status } : turn);
         if (status === 'completed') {
           messages = [...messages, { id: 'final-reply', conversation_id: id, turn_id: turnId, role: 'assistant',
             status: 'saved', text: '**Final** fixture reply.', sequence: messages.length + 1, schema_version: 1, created_at: now, citations: [] }];
         }
-        callback?.({ index: 2, end: true });
+        callback?.({ index: 4, end: true });
         return detail();
       }
       case 'stop_conversation_turn_v1':
@@ -219,7 +241,7 @@ if (fixtureMode.has('verify')) {
     (await waitFor('close picker', () => !button('Done')?.disabled && button('Done'))).click();
     await waitFor('attached chip', () => button('Remove Sales.csv'));
     check(document.querySelector('[aria-label="Attached context"]')?.textContent?.includes('Stale'), 'Stale chip is unlabelled');
-    check(document.querySelector('[data-slot="attachment"][data-orientation="vertical"]'),
+    check(document.querySelector('[data-slot="attachment"][data-orientation="horizontal"]'),
       `Selected context is not an Attachment tile: ${document.querySelector('[aria-label="Attached context"]')?.innerHTML.slice(0, 500)}`);
     if (fixtureMode.has('tile')) return;
     button('Open second')?.click();
@@ -240,6 +262,7 @@ if (fixtureMode.has('verify')) {
     (await waitFor('authorize preview', () => !button('Authorize and send')?.disabled && button('Authorize and send'))).click();
     await waitFor('stale grant rejection', () => document.body.textContent?.includes('Review and approve a fresh disclosure'));
     check(dispatches === 0, 'Stale disclosure dispatched');
+    check(composer.value === question && !document.querySelector('.chat-message[data-role="user"]'), 'Rejected disclosure lost the recoverable draft');
     (await waitFor('remove attachment', () => !button('Remove Sales.csv')?.disabled && button('Remove Sales.csv'))).click();
     await waitFor('no attachment chips', () => !document.querySelector('[aria-label="Attached context"]'));
     (await waitFor('request new disclosure', () => !button('Send to Codex')?.disabled && button('Send to Codex'))).click();
@@ -289,6 +312,22 @@ if (fixtureMode.has('verify')) {
       check(document.documentElement.dataset.navigated === 'true', 'Citation did not navigate to source');
       return;
     }
+    if (fixtureMode.has('long')) {
+      const viewport = await waitFor('long conversation viewport', () => document.querySelector<HTMLElement>('.chat-transcript'));
+      await waitFor('long conversation rendered', () => document.querySelectorAll('.chat-message').length === 90);
+      check(viewport.scrollHeight > viewport.clientHeight * 3, 'Long conversation did not scroll');
+      viewport.scrollTop = 0;
+      viewport.dispatchEvent(new Event('scroll'));
+      await waitFor('earlier messages visible', () => viewport.scrollTop < 10);
+      const firstTrace = document.querySelector<HTMLElement>('[data-slot="chat-turn-trace"] button');
+      firstTrace?.click();
+      await waitFor('expanded historical activity', () => firstTrace?.getAttribute('aria-expanded') === 'true');
+      check(viewport.scrollTop < 30, 'Expanding an earlier trace moved the reading position');
+      check(!!document.querySelector('[data-slot="message-scroller-button"]'), 'Jump to latest control is missing');
+      (document.querySelector<HTMLElement>('[data-slot="message-scroller-button"]'))?.click();
+      await waitFor('jumped to latest', () => viewport.scrollTop > viewport.scrollHeight - viewport.clientHeight - 30);
+      return;
+    }
     const composer = await waitFor('composer', () => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]'));
     const frame = await waitFor('conversation frame', () => document.querySelector('.chat-conversation'));
     const firstPrompt = await waitFor('first prompt', () => document.querySelector('.chat-first-prompt'));
@@ -303,7 +342,7 @@ if (fixtureMode.has('verify')) {
     check(submit.getBoundingClientRect().width === 32 && submit.getBoundingClientRect().height === 32,
       'Send button differs from the upstream icon-sm dimensions');
     check(getComputedStyle(composer).fontSize === '14px', `Prompt text differs from Base Rhea desktop size: ${getComputedStyle(composer).fontSize}`);
-    check(inputGroup.getBoundingClientRect().width === 640, 'Prompt did not reach the wider desktop width');
+    check(inputGroup.getBoundingClientRect().width > 500, 'Prompt did not reach the shared conversation width');
     const unfocusedGroupColor = getComputedStyle(inputGroup).backgroundColor;
     const unfocusedTextColor = getComputedStyle(composer).backgroundColor;
     composer.focus();
@@ -351,12 +390,14 @@ if (fixtureMode.has('verify')) {
       (await waitFor('omit-history action', () => button('Omit saved messages'))).click();
       await waitFor('new preview', () => document.body.textContent?.includes('This request includes the new message only.'));
     }
-    (await waitFor('context sources', () => button('Context sources'))).click();
+    (await waitFor('context sources', () => [...document.querySelectorAll('button')]
+      .find(item => item.textContent?.trim().startsWith('Context sources')))).click();
     await waitFor('new message source', () => document.body.textContent?.includes('New message'));
     check(document.body.textContent?.includes('Recent saved messages from this conversation') !== fixtureMode.has('replace'),
       'Context sources did not match the disclosure');
     const preview = await waitFor('exact preview', () => document.querySelector('pre[aria-label="Message to send"]'));
-    check(preview.textContent === question, 'Outbound message changed');
+    check(fixtureMode.has('sent-attachment') ? preview.textContent?.includes('Forecast cell') && preview.textContent.endsWith(question)
+      : preview.textContent === question, 'Outbound message changed');
     const boxes = [...document.querySelectorAll<HTMLInputElement>('[role="dialog"] input[type="checkbox"]')];
     check(boxes.length === 2 && button('Authorize and send')?.disabled, 'Consent was preselected');
     boxes[0].click();
@@ -365,12 +406,22 @@ if (fixtureMode.has('verify')) {
     const authorize = await waitFor('authorization', () => !button('Authorize and send')?.disabled && button('Authorize and send'));
     if (fixtureMode.has('disclosure')) return;
     authorize.click();
-    await waitFor('provisional stream', () => document.body.textContent?.includes('Provisional fixture reply.'));
-    check(!messages.length, 'Provisional stream became durable');
+    await waitFor('question in timeline', () => document.querySelector('.chat-message[data-role="user"] .chat-message-body')?.textContent === question);
+    check(![...document.querySelectorAll('.chat-message-meta strong')].some(label => ['You', 'Assistant'].includes(label.textContent ?? '')),
+      'Role labels remain visible');
+    if (fixtureMode.has('sent-attachment')) {
+      const chip = await waitFor('sent attachment', () => document.querySelector<HTMLElement>('.chat-message[data-role="user"] [data-slot="attachment"]'));
+      const bubble = document.querySelector<HTMLElement>('.chat-message[data-role="user"] [data-slot="bubble"]');
+      check(!!bubble && chip.getBoundingClientRect().bottom <= bubble.getBoundingClientRect().top, 'Sent attachment is below the message bubble');
+    }
+    check(composer.value === '', 'Composer did not clear after authorization');
+    check(document.querySelector('[data-slot="chat-turn-trace"] button[aria-expanded="true"]'), 'Active trace is not expanded');
+    if (!fixtureMode.has('preflight')) check(document.body.textContent?.includes('Codex request in progress'), 'Host processing checkpoint is missing');
+    if (!fixtureMode.has('preflight')) check(messages.length === 1, 'Claimed question was not persisted');
     if (fixtureMode.has('cancel') || fixtureMode.has('preflight')) {
       (await waitFor('stop', () => button('Stop reply'))).click();
       await waitFor('pending stop', () => button('Stopping…')?.disabled);
-      check(!turns.length, 'Stop acknowledgement was treated as terminal');
+      check(!turns.some(turn => turn.status === 'cancelled'), 'Stop acknowledgement was treated as terminal');
     }
     finish?.();
     if (fixtureMode.has('preflight')) {
@@ -378,21 +429,27 @@ if (fixtureMode.has('verify')) {
       check(composer.value === question && !messages.length, 'Early stop lost the unsent draft');
       return;
     }
-    const expected = fixtureMode.has('cancel') ? 'Stopped'
-      : fixtureMode.has('failed') ? 'Codex turn outcome unknown' : 'Final fixture reply.';
+    const expected = fixtureMode.has('cancel') ? 'Stopped after'
+      : fixtureMode.has('failed') ? 'Outcome unknown after' : 'Final fixture reply.';
     await waitFor('terminal state', () => document.body.textContent?.includes(expected));
     check(!document.querySelector('.chat-first-prompt'), 'First prompt stayed visible after starting the conversation');
     check(form === composer.form && Math.abs(form.getBoundingClientRect().bottom - frame.getBoundingClientRect().bottom) <= 4,
       'The same composer did not dock at the bottom of the conversation');
-    check(!document.body.textContent?.includes('Provisional fixture reply.'), 'Draft leaked into terminal transcript');
+    check(document.querySelectorAll('.chat-message[data-role="user"]').length === 1, 'Claimed question was duplicated');
     check(dispatches === 1, 'Authorized turn dispatched more than once');
     if (expected === 'Final fixture reply.') {
       check(document.querySelector('.chat-response strong')?.textContent === 'Final', 'Assistant reply was not rendered as Markdown');
-      (await waitFor('recorded activity', () => button('Turn activity'))).click();
+      const trace = await waitFor('worked duration', () => document.querySelector<HTMLElement>('.chat-message[data-role="assistant"] [data-slot="chat-turn-trace"]'));
+      const response = document.querySelector<HTMLElement>('.chat-response');
+      check(!!response && trace.getBoundingClientRect().bottom <= response.getBoundingClientRect().top, 'Activity is not above the assistant reply');
+      (await waitFor('recorded activity', () => button('Worked for 0s'))).click();
       await waitFor('saved reply trace', () => document.body.textContent?.includes('Codex reply received and saved'));
-    } else {
-      check(!button('Turn activity'), 'An unfinished turn showed a completed trace');
-    }
+      if (fixtureMode.has('sent-attachment')) {
+        const chip = await waitFor('saved sent attachment', () => document.querySelector<HTMLElement>('.chat-message[data-role="user"] [data-slot="attachment"]'));
+        const bubble = document.querySelector<HTMLElement>('.chat-message[data-role="user"] [data-slot="bubble"]');
+        check(!!bubble && chip.getBoundingClientRect().bottom <= bubble.getBoundingClientRect().top, 'Saved sent attachment is below the message bubble');
+      }
+    } else check(!!document.querySelector('[data-slot="chat-turn-trace"]'), 'Terminal trace is missing');
   })().then(() => { document.documentElement.dataset.verification = 'passed'; document.title = 'PASS · Chat fixture'; }, error => {
     document.documentElement.dataset.verification = 'failed';
     document.documentElement.dataset.failure = String(error);

@@ -46,6 +46,7 @@ pub(crate) struct Preview {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum Progress {
     Waiting,
+    Stage { stage: &'static str },
     Progress { text: String },
 }
 
@@ -352,6 +353,7 @@ fn start_guarded(
     if codex::chat_admission(&diagnostic, &grant.model)? != grant.identity {
         return Err(error("conversation_provider_identity", "The Codex harness or ChatGPT account changed. Review a fresh disclosure."));
     }
+    emit(Progress::Stage { stage: "subscription_admitted" });
     #[cfg(test)]
     if live_diagnostics {
         println!("pre-turn allowance: {}", serde_json::to_value(&diagnostic).unwrap()["usage_windows"]);
@@ -371,6 +373,8 @@ fn dispatch(grant: &Grant, command: &mut std::process::Command, cancelled: impl 
         }
         claim(grant)?;
     }
+    emit(Progress::Stage { stage: "context_saved" });
+    emit(Progress::Stage { stage: "provider_starting" });
     let mut diagnostics = stream::Diagnostics::default();
     #[cfg(test)]
     let started = Instant::now();
@@ -855,14 +859,26 @@ mod tests {
                 ]) console.log(JSON.stringify(event));
             "#, question, answer, &index.to_string()]);
             let mut published = false;
+            let mut stages = Vec::new();
             dispatch(&grant, &mut command, || false, &mut |event| {
-                if let Progress::Progress { text } = event {
-                    let saved = open(&grant.project, &grant.project_id, &grant.conversation_id).unwrap();
-                    assert_eq!(saved.messages.last().unwrap().text, text);
-                    published = true;
+                match event {
+                    Progress::Stage { stage } => {
+                        if stage == "context_saved" {
+                            let saved = open(&grant.project, &grant.project_id, &grant.conversation_id).unwrap();
+                            assert_eq!(saved.messages.last().unwrap().text, question);
+                        }
+                        stages.push(stage);
+                    }
+                    Progress::Progress { text } => {
+                        let saved = open(&grant.project, &grant.project_id, &grant.conversation_id).unwrap();
+                        assert_eq!(saved.messages.last().unwrap().text, text);
+                        published = true;
+                    }
+                    Progress::Waiting => {}
                 }
             }, false).unwrap();
             assert!(published);
+            assert_eq!(stages, ["context_saved", "provider_starting"]);
             crate::open_project_inner(grant.project.to_str().unwrap()).unwrap();
             let saved = open(&grant.project, &grant.project_id, &grant.conversation_id).unwrap();
             assert_eq!(saved.messages.len(), (index + 1) * 2);
