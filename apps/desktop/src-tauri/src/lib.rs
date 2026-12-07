@@ -18,7 +18,7 @@ mod conversation;
 #[cfg(test)]
 mod conversation_rpc;
 
-const SCHEMA_VERSION: i64 = 19;
+const SCHEMA_VERSION: i64 = 20;
 const MAX_SCAN_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_SCAN_ROWS: usize = 20_000;
 const MAX_COLUMNS: usize = 128;
@@ -111,6 +111,7 @@ fn db(project: &Path) -> Result<Connection> {
         if current < 17 { conversation::provider::create_tables(&conn)?; }
         if current < 18 { conversation::context::create_tables(&conn)?; }
         if current < 19 { conversation::proposal::create_tables(&conn)?; }
+        if current < 20 { conversation::proposal::create_decision_columns(&conn)?; }
         conn.pragma_update(None, "user_version", SCHEMA_VERSION).map_err(|_| storage_error())?;
         conn.execute_batch("COMMIT").map_err(|_| storage_error())?;
     } else if version != SCHEMA_VERSION {
@@ -169,6 +170,7 @@ fn create_project_inner(name: &str, location: &str) -> Result<ProjectState> {
     conversation::provider::create_tables(&conn)?;
     conversation::context::create_tables(&conn)?;
     conversation::proposal::create_tables(&conn)?;
+    conversation::proposal::create_decision_columns(&conn)?;
     conn.pragma_update(None, "user_version", SCHEMA_VERSION).map_err(|_| storage_error())?;
     conn.execute_batch("COMMIT").map_err(|_| storage_error())?;
     conn.execute("INSERT INTO project (id,name,created_at) VALUES (?1,?2,?3)",
@@ -594,6 +596,19 @@ async fn open_conversation_v1(project_id: String, id: String, state: State<'_, A
         .await.map_err(|_| storage_error())?
 }
 #[tauri::command]
+async fn list_conversation_proposals_v1(project_id: String, id: String, state: State<'_, ActiveProject>) -> Result<Vec<conversation::proposal::Proposal>> {
+    let project = active(&state)?;
+    tauri::async_runtime::spawn_blocking(move || conversation::proposal::list(&project, &project_id, &id))
+        .await.map_err(|_| storage_error())?
+}
+#[tauri::command]
+async fn decide_conversation_proposal_v1(project_id: String, id: String, turn_id: String,
+    proposal_id: String, binding: String, approve: bool, state: State<'_, ActiveProject>) -> Result<conversation::proposal::Proposal> {
+    let project = active(&state)?;
+    tauri::async_runtime::spawn_blocking(move || conversation::proposal::decide(&project, &project_id,
+        &id, &turn_id, &proposal_id, &binding, approve)).await.map_err(|_| storage_error())?
+}
+#[tauri::command]
 async fn rename_conversation_v1(project_id: String, id: String, title: String, state: State<'_, ActiveProject>) -> Result<conversation::ConversationSummary> {
     let project = active(&state)?;
     tauri::async_runtime::spawn_blocking(move || conversation::rename(&project, &project_id, &id, &title))
@@ -909,6 +924,7 @@ pub fn run() {
             list_notebooks, get_notebook, get_notebook_code_outputs, clear_notebook_code_outputs, notebook_output_usage, cleanup_notebook_outputs, create_notebook, rename_notebook, delete_notebook,
             add_block, update_block, update_result_block, delete_block, move_block, get_execution_result,
             list_conversations_v1, create_conversation_v1, open_conversation_v1,
+            list_conversation_proposals_v1, decide_conversation_proposal_v1,
             rename_conversation_v1, delete_conversation_v1, save_conversation_message_v1,
             prepare_conversation_turn_v1, start_conversation_turn_v1, stop_conversation_turn_v1,
             get_conversation_context_v1, set_conversation_context_v1, get_conversation_turn_evidence_v1,

@@ -3,6 +3,7 @@ import '@fontsource-variable/inter';
 import '../src/tailwind.css';
 import '../src/styles.css';
 import { ChatWorkspace } from '../src/ChatWorkspace';
+import type { AnalyticalProposal } from '../src/ChatProposal';
 import { contextKey, type ContextOption, type ContextSelection } from '../src/chatContext';
 import { useConversations, type ConversationMessage, type ConversationTurn } from '../src/conversations';
 
@@ -35,6 +36,18 @@ if (fixtureMode.has('citations')) {
       { evidence_id: unsupportedId, verified: false, selection: null, label: null, status: null },
     ] }];
 }
+if (fixtureMode.has('proposals')) {
+  turns = [{ id: 'proposal-turn', conversation_id: id, status: 'completed', sequence: 1, schema_version: 1, created_at: now, updated_at: now }];
+  messages = [{ id: 'proposal-answer', conversation_id: id, turn_id: 'proposal-turn', role: 'assistant', status: 'saved', sequence: 1,
+    schema_version: 1, created_at: now, text: 'I found a useful grouped summary.', citations: [] }];
+}
+const proposals: AnalyticalProposal[] = fixtureMode.has('proposals') ? [{
+  id: 'proposal-1', conversation_id: id, turn_id: 'proposal-turn', investigation_id: 'synthetic-investigation',
+  dataset_id: 'dataset', source_fingerprint: 'a'.repeat(64), binding: 'b'.repeat(64), created_at: now, decided_at: null,
+  status: 'pending', request: { kind: 'group', filters: { op: 'gt', column: 'Amount', value: '5' },
+    sort: [{ column: 'total', direction: 'desc', nulls: 'last' }], group_by: ['Category'],
+    aggregations: [{ op: 'sum', column: 'Amount', alias: 'total' }], limit: 10, offset: null },
+}] : [];
 const detail = () => ({ ...summary, messages, turns });
 const callbacks = new Map<number, (event: unknown) => void>();
 let callbackId = 0;
@@ -67,6 +80,13 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
       };
       case 'list_conversations_v1': return fixtureMode.has('attachments') ? [summary, other] : [summary];
       case 'open_conversation_v1': return args?.id === other.id ? { ...other, messages: [], turns: [] } : detail();
+      case 'list_conversation_proposals_v1': return args?.id === id ? proposals : [];
+      case 'decide_conversation_proposal_v1': {
+        if (args?.id !== id || args?.turnId !== 'proposal-turn' || args?.proposalId !== proposals[0]?.id || args?.binding !== proposals[0]?.binding) throw Error('Wrong proposal binding');
+        if (proposals[0].status !== 'pending') throw Error('Already decided');
+        proposals[0] = { ...proposals[0], status: args?.approve ? 'approved' : 'rejected', decided_at: now };
+        return proposals[0];
+      }
       case 'get_conversation_context_state_v1': return { selected: selectedContext(String(args?.id)), limit: 8 };
       case 'get_conversation_turn_evidence_v1': return fixtureMode.has('citations') ? [{ evidence_id: evidenceId,
         selection: { kind: 'dataset', id: 'dataset' }, current_status: 'stale', snapshot: { status: 'current', name: 'Sales.csv',
@@ -134,7 +154,8 @@ function Preview() {
       <button type="button" onClick={() => conversations.open(id)}>Open first</button>
       <button type="button" onClick={() => conversations.open(other.id)}>Open second</button>
     </div>}
-    <ChatWorkspace chat={{ ...conversations, start: () => {} }} onNavigateEvidence={() => { document.documentElement.dataset.navigated = 'true'; }}/>
+    <ChatWorkspace chat={{ ...conversations, start: () => {} }} datasets={[{ id: 'dataset', name: 'Sales.csv' }]}
+      onNavigateEvidence={() => { document.documentElement.dataset.navigated = 'true'; }}/>
   </div>;
 }
 
@@ -209,6 +230,17 @@ if (fixtureMode.has('verify')) {
   }
 
   void (async () => {
+    if (fixtureMode.has('proposals')) {
+      const card = await waitFor('proposal confirmation', () => document.querySelector<HTMLElement>('[data-slot="chat-analytical-proposal"]'));
+      for (const expected of ['Sales.csv', 'Amount > 5', 'Category', 'total: SUM(Amount)', 'total desc, nulls last', 'Limit', '10']) {
+        check(card.textContent?.includes(expected), `Missing proposal detail: ${expected}`);
+      }
+      check(card.querySelector('[data-slot="item"]') === null && card.getAttribute('data-variant') === 'outline', 'Confirmation is not the outlined Item');
+      button('Approve')?.click();
+      await waitFor('persisted approval label', () => card.textContent?.includes('Approved for planning'));
+      check(!button('Approve') && !button('Reject'), 'Decided proposal still has actions');
+      return;
+    }
     if (fixtureMode.has('citations')) {
       const cited = await waitFor('verified citation', () => button('Sales.csv, Dataset citation'));
       check(!!document.querySelector('.chat-citation-unsupported'), 'Unsupported ID was rendered as verified evidence');
