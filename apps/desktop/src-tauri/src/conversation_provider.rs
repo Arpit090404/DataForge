@@ -524,6 +524,58 @@ mod tests {
     }
 
     #[test]
+    fn synthetic_investigation_runs_from_generated_proposal_to_disclosed_follow_up() {
+        let group = json!({"schema_version":1,"dataset_id":"selected","request":{"kind":"group","group_by":["Category"],
+            "aggregations":[{"op":"sum","column":"Amount","alias":"total"}],"sort":[],"limit":10,"offset":0}});
+        let (_, grant, answer) = generated_turn(true, vec![group]);
+        assert_eq!(answer.messages.last().unwrap().text, "The selected values total 18.");
+        let pending = serde_json::to_value(proposal::list(&grant.project,&grant.project_id,&grant.conversation_id).unwrap()).unwrap();
+        let item = &pending[0];
+        let id = item["id"].as_str().unwrap();
+        let binding = item["binding"].as_str().unwrap();
+        let turn = grant.token.to_string();
+        let control = crate::analytics::AnalyticsControl::default();
+        assert_eq!(item["status"], "pending");
+        assert!(item["execution_id"].is_null());
+        proposal::decide(&grant.project,&grant.project_id,&grant.conversation_id,&turn,id,binding,true).unwrap();
+        let result = proposal::run(&grant.project,&grant.project_id,&grant.conversation_id,&turn,id,binding,&control).unwrap();
+        let result = serde_json::to_value(result).unwrap();
+        assert_eq!(result["run_status"], "succeeded");
+        assert_eq!(result["preview"]["rows"].as_array().unwrap().len(), 2);
+        assert_eq!(result["preview"]["rows"][0][0], "A");
+        assert_eq!(result["preview"]["rows"][0][1].as_str().unwrap().parse::<f64>().unwrap(), 18.0);
+        assert_eq!(result["preview"]["rows"][1][0], "B");
+        assert_eq!(result["preview"]["rows"][1][1].as_str().unwrap().parse::<f64>().unwrap(), 2.0);
+        assert_eq!(result["preview"]["has_more"], false);
+        let execution = result["execution_id"].as_str().unwrap().to_owned();
+        let evidence = result["evidence_id"].as_str().unwrap();
+        let attached = crate::evidence::attach(&grant.project,evidence,None,Some("Synthetic investigation")).unwrap();
+        assert_eq!(serde_json::to_value(attached).unwrap()["notebooks"].as_array().unwrap().len(),1);
+        context::set(&grant.project,&grant.project_id,&grant.conversation_id,
+            vec![context::Selection::AnalyticalResult { id:execution.clone() }]).unwrap();
+        let conn = connected(&grant.project,&grant.project_id).unwrap();
+        let (markdown,_,context) = conversation_markdown(&conn,&grant.project_id,&grant.conversation_id,
+            "Interpret the two grouped totals and their combined amount.",false).unwrap();
+        assert!(markdown.contains("18.0") && markdown.contains("\"B\",\"2.0\""));
+        assert_eq!(context.pins.len(),1);
+        let citation = serde_json::to_value(&context.pins[0]).unwrap()["evidence_id"].as_str().unwrap().to_owned();
+        drop(conn);
+        let follow_up = Grant { token:Uuid::new_v4(), text:"Interpret the two grouped totals and their combined amount.".into(),
+            markdown, evidence:context, replace:false, expires:Instant::now()+GRANT_TTL,
+            project:grant.project.clone(), project_id:grant.project_id.clone(), conversation_id:grant.conversation_id.clone(),
+            model:grant.model.clone(), identity:grant.identity.clone() };
+        claim(&follow_up).unwrap();
+        let interpretation = format!("Category A totals 18 and B totals 2; combined amount 20 [{citation}].");
+        let saved = finish(&follow_up,Ok(interpretation.clone())).unwrap();
+        assert_eq!(saved.messages.last().unwrap().text, interpretation);
+        assert_eq!(serde_json::to_value(&saved.messages.last().unwrap().citations).unwrap()[0]["verified"],true);
+        crate::open_project_inner(grant.project.to_str().unwrap()).unwrap();
+        let reopened = open(&grant.project,&grant.project_id,&grant.conversation_id).unwrap();
+        assert_eq!(reopened.messages.last().unwrap().text, interpretation);
+        assert_eq!(serde_json::to_value(proposal::list(&grant.project,&grant.project_id,&grant.conversation_id).unwrap()).unwrap()[0]["run_status"],"succeeded");
+    }
+
+    #[test]
     fn generated_invalid_unsupported_and_unselected_proposals_are_rejected() {
         let invalid = json!({"schema_version":1,"dataset_id":"selected","request":{"kind":"group","group_by":["Unknown"],
             "aggregations":[{"op":"median","column":"Amount","alias":"middle"}]}});
@@ -588,6 +640,175 @@ mod tests {
         assert!(synthetic_reply_matches("QUILL-17:36", Some("QUILL-17"), 36));
         assert!(!synthetic_reply_matches("QUILL-18: 36", Some("QUILL-17"), 36));
         assert!(!synthetic_reply_matches("QUILL-17: 18", Some("QUILL-17"), 36));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "each live Phase 7.6 request requires separate exact-disclosure authorization"]
+    fn phase_76_synthetic_live_turn_one() {
+        let stage = std::env::var("DATAFORGE_PHASE76_STAGE").unwrap();
+        let fixture = Uuid::parse_str(&std::env::var("DATAFORGE_PHASE76_FIXTURE").unwrap()).unwrap();
+        let root = std::env::temp_dir().join(format!("dataforge-phase76-{fixture}"));
+        let project = root.join("Synthetic investigation");
+        let question1 = "Using the selected synthetic rows, briefly state the Category totals and propose a typed grouped summary by Category that sums Amount as total, with limit 10. Cite the selected evidence used for numerical claims. These figures are only a test.";
+        let question2 = "Using the selected saved grouped result and our conversation history, interpret which Category has the larger total, by how much, and give the combined total. Cite the selected result evidence. These are synthetic test numbers.";
+        let question = if stage.ends_with('2') { question2 } else { question1 };
+        if stage == "prepare1" {
+            fs::create_dir(&root).unwrap();
+            let state = crate::create_project_inner("Synthetic investigation",root.to_str().unwrap()).unwrap();
+            let source = root.join("phase76.csv");
+            fs::write(&source,"Category,Amount\nA,7\nA,11\nB,2\n").unwrap();
+            let dataset = crate::register_csv_inner(&project,source.to_str().unwrap()).unwrap();
+            let request = serde_json::from_value(json!({"kind":"rows","limit":3,"offset":0})).unwrap();
+            let result = crate::analytics::run_analytics_inner(&project,&dataset.id,request,
+                &crate::analytics::AnalyticsControl::default()).unwrap();
+            let result = serde_json::to_value(result).unwrap();
+            assert_eq!(result["rows"].as_array().unwrap().len(),3);
+            let conn = connected(&project,&state.project.id).unwrap();
+            let notebook = crate::notebook::create_in_connection(&conn,"Synthetic source rows").unwrap();
+            let block = crate::notebook::add_block_inner(&project,&notebook,"markdown",
+                "Synthetic phase 7.6 source rows: Category A has Amount 7 and Amount 11; Category B has Amount 2. These are test values, not real project data.",
+                None,None,None,None).unwrap();
+            let cell = serde_json::to_value(block).unwrap()["id"].as_str().unwrap().to_owned();
+            let chat = create(&project,&state.project.id).unwrap();
+            context::set(&project,&state.project.id,&chat.summary.id,vec![
+                context::Selection::Dataset { id:dataset.id },
+                context::Selection::NotebookCell { id:cell },
+            ]).unwrap();
+        }
+        let state = crate::open_project_inner(project.to_str().unwrap()).unwrap();
+        let id = list(&project,&state.project.id).unwrap().pop().unwrap().id;
+        if stage == "prepare2" {
+            let proposals = serde_json::to_value(proposal::list(&project,&state.project.id,&id).unwrap()).unwrap();
+            assert_eq!(proposals[0]["run_status"],"succeeded");
+            let execution_id = proposals[0]["execution_id"].as_str().unwrap();
+            context::set(&project,&state.project.id,&id,vec![context::Selection::AnalyticalResult { id:execution_id.into() }]).unwrap();
+        }
+        let conn = connected(&project,&state.project.id).unwrap();
+        let (markdown,_,evidence) = conversation_markdown(&conn,&state.project.id,&id,question,false).unwrap();
+        assert_eq!(evidence.pins.len(),if stage.ends_with('2') {1} else {2});
+        if stage.ends_with('2') {
+            assert!(markdown.contains("18.0") && markdown.contains("2.0"));
+            assert!(markdown.contains("The synthetic test totals are"));
+        } else {
+            assert!(markdown.contains("Category A has Amount 7 and Amount 11; Category B has Amount 2"));
+        }
+        let disclosure = root.join(if stage.ends_with('2') { "turn-2-disclosure.md" } else { "turn-1-disclosure.md" });
+        if stage == "prepare1" {
+            fs::write(&disclosure,&markdown).unwrap();
+            println!("fixture: {fixture}; disclosure: {}\n{markdown}",disclosure.display());
+            return;
+        }
+        if stage == "prepare2" {
+            fs::write(&disclosure,&markdown).unwrap();
+            println!("fixture: {fixture}; disclosure: {}\n{markdown}",disclosure.display());
+            return;
+        }
+        if stage == "verify1" {
+            let saved = open(&project,&state.project.id,&id).unwrap();
+            assert_eq!(saved.turns.len(),1);
+            assert!(matches!(saved.turns[0].status,TurnStatus::Completed));
+            let answer = saved.messages.last().unwrap();
+            assert!(answer.text.contains("18") && answer.text.contains("2"));
+            let citations = serde_json::to_value(&answer.citations).unwrap();
+            assert_eq!(citations.as_array().unwrap().len(),2);
+            assert!(citations.as_array().unwrap().iter().all(|item|item["verified"]==true));
+            let proposals = serde_json::to_value(proposal::list(&project,&state.project.id,&id).unwrap()).unwrap();
+            assert_eq!(proposals.as_array().unwrap().len(),1);
+            assert_eq!(proposals[0]["status"],"pending");
+            assert_eq!(proposals[0]["request"]["kind"],"group");
+            assert_eq!(proposals[0]["request"]["group_by"],json!(["Category"]));
+            assert_eq!(proposals[0]["request"]["aggregations"][0]["op"],"sum");
+            assert_eq!(proposals[0]["request"]["aggregations"][0]["column"],"Amount");
+            assert_eq!(proposals[0]["request"]["limit"],10);
+            let runs: i64 = conn.query_row("SELECT COUNT(*) FROM executions WHERE investigation_id=?1",
+                [&saved.summary.investigation_id],|row|row.get(0)).unwrap();
+            assert_eq!(runs,0);
+            println!("verified turn 1 citations and pending proposal: {}",proposals[0]);
+            return;
+        }
+        if stage == "approve_run1" {
+            let proposals = serde_json::to_value(proposal::list(&project,&state.project.id,&id).unwrap()).unwrap();
+            assert_eq!(proposals.as_array().unwrap().len(),1);
+            let item = &proposals[0];
+            assert_eq!(item["status"],"pending");
+            assert_eq!(item["source_fingerprint"],"691ce981a94f6e019aee15600e259dcb12b6d5f42e99521fa8441f3a2d3eb2db");
+            assert_eq!(item["request"],json!({"kind":"group","filters":null,"sort":[],"group_by":["Category"],
+                "aggregations":[{"op":"sum","column":"Amount","alias":"total"}],"limit":10,"offset":0}));
+            let turn = item["turn_id"].as_str().unwrap();
+            let proposal_id = item["id"].as_str().unwrap();
+            let binding = item["binding"].as_str().unwrap();
+            let control = crate::analytics::AnalyticsControl::default();
+            proposal::decide(&project,&state.project.id,&id,turn,proposal_id,binding,true).unwrap();
+            let result = proposal::run(&project,&state.project.id,&id,turn,proposal_id,binding,&control).unwrap();
+            let result = serde_json::to_value(result).unwrap();
+            assert_eq!(result["run_status"],"succeeded");
+            assert_eq!(result["source_fingerprint"],item["source_fingerprint"]);
+            let rows = result["preview"]["rows"].as_array().unwrap();
+            assert_eq!(rows.len(),2);
+            assert_eq!(rows[0][0],"A");
+            assert_eq!(rows[0][1].as_str().unwrap().parse::<f64>().unwrap(),18.0);
+            assert_eq!(rows[1][0],"B");
+            assert_eq!(rows[1][1].as_str().unwrap().parse::<f64>().unwrap(),2.0);
+            assert_eq!(result["preview"]["has_more"],false);
+            let evidence_id = result["evidence_id"].as_str().unwrap();
+            let attached = crate::evidence::attach(&project,evidence_id,None,Some("Phase 7.6 grouped result")).unwrap();
+            assert_eq!(serde_json::to_value(attached).unwrap()["notebooks"].as_array().unwrap().len(),1);
+            let published = crate::evidence::publish_result(&project,evidence_id,"Phase76_totals",&control).unwrap();
+            assert!(serde_json::to_value(published).unwrap()["result_id"].as_str().is_some());
+            println!("approved, executed, and attached: {result}");
+            return;
+        }
+        if stage == "verify2" {
+            let saved = open(&project,&state.project.id,&id).unwrap();
+            assert_eq!(saved.turns.len(),2);
+            assert!(saved.turns.iter().all(|turn|matches!(turn.status,TurnStatus::Completed)));
+            assert_eq!(saved.messages.len(),4);
+            let answer = saved.messages.last().unwrap();
+            assert!(answer.text.contains("18") && answer.text.contains('2') &&
+                answer.text.contains("16") && answer.text.contains("20"));
+            let citations = serde_json::to_value(&answer.citations).unwrap();
+            assert_eq!(citations.as_array().unwrap().len(),1);
+            assert_eq!(citations[0]["verified"],true);
+            assert_eq!(citations[0]["selection"]["kind"],"analytical_result");
+            let proposals = serde_json::to_value(proposal::list(&project,&state.project.id,&id).unwrap()).unwrap();
+            assert_eq!(proposals.as_array().unwrap().len(),1);
+            assert_eq!(proposals[0]["run_status"],"succeeded");
+            assert!(proposals[0]["result_id"].as_str().is_some());
+            assert_eq!(proposals[0]["preview"]["rows"].as_array().unwrap().len(),2);
+            let notebook_count: i64 = conn.query_row("SELECT COUNT(*) FROM evidence_notebooks WHERE evidence_id=?1",
+                [proposals[0]["evidence_id"].as_str().unwrap()],|row|row.get(0)).unwrap();
+            assert_eq!(notebook_count,1);
+            println!("reopened two-turn acceptance: {}",answer.text);
+            return;
+        }
+        if stage == "send2" {
+            assert_eq!(std::env::var("DATAFORGE_CHAT_RELOAD_DISABLED").as_deref(),Ok("confirmed"));
+            assert_eq!(fs::read_to_string(disclosure).unwrap(),markdown);
+            fs::OpenOptions::new().write(true).create_new(true).open(root.join("turn-2-attempted")).unwrap();
+            let preview = prepare_guarded(|| Ok(project.clone()),&state.project.id,&id,question.into(),
+                "gpt-6.2-sol".into(),false).unwrap();
+            assert_eq!(preview.text,markdown);
+            let saved = start_guarded(|| Ok(project.clone()),&state.project.id,&id,&preview.token.to_string(),
+                true,true, |_| {},true).unwrap();
+            assert_eq!(saved.turns.len(),2);
+            assert!(matches!(saved.turns[1].status,TurnStatus::Completed));
+            println!("saved follow-up: {}",saved.messages.last().unwrap().text);
+            println!("follow-up citations: {}",serde_json::to_value(&saved.messages.last().unwrap().citations).unwrap());
+            return;
+        }
+        assert_eq!(stage,"send1");
+        assert_eq!(std::env::var("DATAFORGE_CHAT_RELOAD_DISABLED").as_deref(),Ok("confirmed"));
+        assert_eq!(fs::read_to_string(disclosure).unwrap(),markdown);
+        fs::OpenOptions::new().write(true).create_new(true).open(root.join("turn-1-attempted")).unwrap();
+        let preview = prepare_guarded(|| Ok(project.clone()),&state.project.id,&id,question.into(),
+            "gpt-6.2-sol".into(),false).unwrap();
+        assert_eq!(preview.text,markdown);
+        let saved = start_guarded(|| Ok(project.clone()),&state.project.id,&id,&preview.token.to_string(),
+            true,true, |_| {},true).unwrap();
+        assert!(matches!(saved.turns[0].status,TurnStatus::Completed));
+        println!("saved answer: {}",saved.messages.last().unwrap().text);
+        println!("saved proposals: {}",serde_json::to_value(proposal::list(&project,&state.project.id,&id).unwrap()).unwrap());
     }
 
     #[cfg(windows)]
