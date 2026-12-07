@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "generatedAt": "2026-12-07T10:36:08.219Z",
+  "generatedAt": "2026-12-07T13:14:47.3434047Z",
   "title": "Design System: DataForge",
   "extensions": {
     "colorMeta": {
@@ -127,7 +127,7 @@
       "text": {
         "role": "neutral",
         "displayName": "Primary text",
-        "canonical": "#cdd6f4",
+        "canonical": "#e8e7f0",
         "tonalRamp": [
           "#060606",
           "#1f2124",
@@ -135,14 +135,14 @@
           "#5f6370",
           "#82879a",
           "#a7aec6",
-          "#cdd6f4",
+          "#e8e7f0",
           "#f5f5f5"
         ]
       },
       "text-secondary": {
         "role": "neutral",
         "displayName": "Secondary text",
-        "canonical": "#bac2de",
+        "canonical": "#b6b5c4",
         "tonalRamp": [
           "#060606",
           "#1d1e22",
@@ -150,36 +150,36 @@
           "#565a66",
           "#767b8c",
           "#979eb4",
-          "#bac2de",
+          "#b6b5c4",
           "#f5f5f5"
         ]
       },
       "text-muted": {
         "role": "neutral",
-        "displayName": "Muted metadata",
-        "canonical": "#a6adc8",
+        "displayName": "Muted metadata and hints",
+        "canonical": "#9c9baa",
         "tonalRamp": [
           "#060606",
           "#1f2025",
           "#3e4049",
           "#5e6271",
           "#81879b",
-          "#a6adc8",
+          "#9c9baa",
           "#cdd1df",
           "#f5f5f5"
         ]
       },
       "text-subtle": {
         "role": "neutral",
-        "displayName": "Subtle/inactive text",
-        "canonical": "#949ab3",
+        "displayName": "Nonessential decorative marks",
+        "canonical": "#636270",
         "tonalRamp": [
           "#060606",
           "#1d1e22",
           "#393b42",
           "#565a66",
-          "#767b8c",
-          "#949ab3",
+          "#585766",
+          "#636270",
           "#bec3d4",
           "#f5f5f5"
         ]
@@ -583,14 +583,14 @@
       "kind": "custom",
       "description": "Selected source in the sidebar.",
       "html": "<button class=\"ds-source\"><span>survey.csv</span><small>CSV source</small></button>",
-      "css": ".ds-source{display:flex;flex-direction:column;gap:var(--space-1);padding:var(--space-2);border:1px solid transparent;border-radius:var(--radius-default);background:transparent;color:var(--color-text-secondary);text-align:left;font:var(--font-weight-semibold) var(--font-size-body) var(--font-family-ui);cursor:pointer}.ds-source small{color:var(--color-text-subtle);font-size:var(--font-size-meta)}.ds-source:hover{background:var(--color-surface-secondary)}.ds-source:focus-visible{outline:none;color:var(--color-text);text-decoration:underline;text-underline-offset:3px}"
+      "css": ".ds-source{display:flex;flex-direction:column;gap:var(--space-1);padding:var(--space-2);border:1px solid transparent;border-radius:var(--radius-default);background:transparent;color:var(--color-text-secondary);text-align:left;font:var(--font-weight-semibold) var(--font-size-body) var(--font-family-ui);cursor:pointer}.ds-source small{color:var(--color-text-muted);font-size:var(--font-size-meta)}.ds-source:hover{background:var(--color-surface-secondary)}.ds-source:focus-visible{outline:none;color:var(--color-text);text-decoration:underline;text-underline-offset:3px}"
     },
     {
       "name": "Chat Composer",
       "kind": "custom",
       "description": "Base Rhea prompt input sharing the Chat reading width, with compact horizontal Attachment chips for selected analytical context.",
       "html": "<form class=\"ds-composer-box\"><textarea class=\"ds-field\" aria-label=\"Message\" placeholder=\"Ask a question or write a note&#8230;\"></textarea><div class=\"ds-composer-actions\"><button type=\"button\" aria-label=\"Prompt actions\">+</button><button class=\"ds-model\" type=\"button\" disabled>Model</button><button type=\"button\" disabled>Effort Low</button><button class=\"ds-send\" type=\"submit\" aria-label=\"Review and send to Codex\" disabled>&#8593;</button></div></form>",
-      "css": ".ds-composer-box{width:min(100%,72ch);margin-inline:auto;display:flex;flex-direction:column;border:1px solid transparent;border-radius:16px;background:color-mix(in oklab,var(--color-input-border) 50%,transparent);color:var(--color-text)}.ds-field{width:100%;box-sizing:border-box;field-sizing:content;min-height:64px;max-height:30vh;resize:none;padding:var(--space-3);border:0;background:transparent;outline:0;color:inherit;font:400 14px/20px var(--font-family-ui)}.ds-field::placeholder{color:var(--color-text-subtle)}.ds-composer-actions{display:flex;align-items:center;gap:var(--space-2);padding:6px 10px 8px}.ds-composer-actions button{height:32px;border:1px solid var(--color-border);border-radius:16px;padding:0 var(--space-3);background:transparent;color:inherit;font:var(--font-weight-semibold) 14px var(--font-family-ui)}.ds-composer-actions button:focus-visible{outline:none;text-decoration:underline;text-underline-offset:3px}.ds-composer-actions button:first-child,.ds-composer-actions .ds-send{width:32px;padding:0;border-radius:50%}.ds-composer-actions .ds-send{background:var(--color-action);color:var(--color-action-text);border-color:transparent}.ds-composer-actions .ds-model{margin-inline-start:auto}.ds-composer-actions button:disabled{opacity:.5}"
+      "css": ".ds-composer-box{width:min(100%,72ch);margin-inline:auto;display:flex;flex-direction:column;border:1px solid transparent;border-radius:16px;background:color-mix(in oklab,var(--color-input-border) 50%,transparent);color:var(--color-text)}.ds-field{width:100%;box-sizing:border-box;field-sizing:content;min-height:64px;max-height:30vh;resize:none;padding:var(--space-3);border:0;background:transparent;outline:0;color:inherit;font:400 14px/20px var(--font-family-ui)}.ds-field::placeholder{color:var(--color-text-muted)}.ds-composer-actions{display:flex;align-items:center;gap:var(--space-2);padding:6px 10px 8px}.ds-composer-actions button{height:32px;border:1px solid var(--color-border);border-radius:16px;padding:0 var(--space-3);background:transparent;color:inherit;font:var(--font-weight-semibold) 14px var(--font-family-ui)}.ds-composer-actions button:focus-visible{outline:none;text-decoration:underline;text-underline-offset:3px}.ds-composer-actions button:first-child,.ds-composer-actions .ds-send{width:32px;padding:0;border-radius:50%}.ds-composer-actions .ds-send{background:var(--color-action);color:var(--color-action-text);border-color:transparent}.ds-composer-actions .ds-model{margin-inline-start:auto}.ds-composer-actions button:disabled{opacity:.5}"
     }
   ],
   "narrative": {

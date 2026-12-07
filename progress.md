@@ -1,5 +1,15 @@
 # DataForge progress
 
+## Local Windows release build after stronger foreground separation (2026-12-07)
+
+Rebuilt the standalone desktop executable from the current working tree with `npm.cmd run tauri:build -- --config .tauri-build-runner.tmp.json`. The temporary override selected Vite's runner config loader for the known local filesystem sandbox issue and was removed after the build. Frontend checks, TypeScript, Vite, and optimized Rust release compilation passed; Rust reported six unused-item warnings. The refreshed `apps/desktop/src-tauri/target/release/dataforge.exe` is 43,868,160 bytes, SHA-256 `A4EDCA945C0C0571604327BB3569B59D28BA821BF9F24D220E191B0E454D4DB0`. Its bytes contain the built `index-CYm_2tGZ.css` and `index-CvQuxxmL.js` asset markers. Native interaction was not exercised during this rebuild.
+
+## Stronger semantic foreground separation (2026-12-07)
+
+Strengthened the shared text roles to primary `#e8e7f0`, secondary `#b6b5c4`, muted `#9c9baa`, and decorative subtle `#636270`. Primary and subtle match the visual targets. Secondary and muted are slightly brighter than the targets so readable text keeps at least 4.5:1 contrast on Surface 0; secondary also meets 4.5:1 on selected Surface 1. Moved metadata, hints, placeholders, and trace durations from subtle to muted, while selected controls keep primary or secondary text. The subtle role remains on nonessential separators and a selected border cue. Typography weights, layout, font family and sizes, background surfaces, and status colors remain unchanged. Synchronized `DESIGN.md`, `spec/DESIGN_SYSTEM.md`, and the Impeccable sidecar.
+
+Verification: `npm.cmd run build -- --configLoader runner` passed design-system and component checks, TypeScript, and Vite production build. `node tests/chat-components.cjs` passed 13 synthetic Chat scenarios plus audit, mode tabs, and computed typography checks for shell, Explorer, inspector, settings, table values, metadata, and disabled controls. Inspected rendered Chat, Explorer, and settings fixture screenshots at desktop size. `.agents/skills/impeccable/scripts/impeccable.cmd detect --json --scope type apps/desktop/src` returned no findings. Native WebView2 interaction was not exercised; the standalone executable was not rebuilt in this pass.
+
 ## Local Windows release build after typography refinement (2026-12-07)
 
 Rebuilt the standalone desktop executable from the current working tree with `npm.cmd run tauri:build -- --config .tauri-build-runner.tmp.json`. The temporary override used Vite's runner config loader for the known local filesystem sandbox issue and was removed after the build. Frontend checks, TypeScript, Vite, and optimized Rust release compilation passed. The refreshed `apps/desktop/src-tauri/target/release/dataforge.exe` is 43,868,160 bytes, SHA-256 `85320FF8631CB97508C8A0D857F96ED501E22DEC577D5FAF3959D393C382ACFD`. Its bytes contain the built `index-XC41Gm4-.js` and `index-Cv7qUB-P.css` asset markers. Rust reported six unused-item warnings. Native interaction was not exercised during this rebuild.
