@@ -29,7 +29,7 @@ export function TabsList({ className, variant = 'default', ...props }:
 
 export function TabsTrigger({ className, ...props }: ComponentProps<typeof TabsPrimitive.Tab>) {
   return <TabsPrimitive.Tab data-slot="tabs-trigger" className={cn(
-    'relative inline-flex h-[calc(100%-1px)] flex-1 items-center justify-center gap-1.5 rounded-md border border-transparent px-2 py-1 text-sm font-medium whitespace-nowrap text-foreground/60 transition-all hover:text-foreground disabled:pointer-events-none disabled:opacity-50 aria-disabled:pointer-events-none aria-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:size-4 [&_svg]:shrink-0',
+    'relative inline-flex h-[calc(100%-1px)] flex-1 items-center justify-center gap-1.5 rounded-md border border-transparent px-2 py-1 text-sm font-[var(--font-weight-semibold)] whitespace-nowrap text-[var(--color-text-secondary)] transition-all hover:text-foreground disabled:pointer-events-none disabled:text-[var(--color-text-muted)] aria-disabled:pointer-events-none aria-disabled:text-[var(--color-text-muted)] [&_svg]:pointer-events-none [&_svg]:size-4 [&_svg]:shrink-0',
     'data-active:bg-background data-active:text-foreground group-data-[variant=line]/tabs-list:data-active:bg-transparent',
     'after:absolute after:bg-foreground after:opacity-0 after:transition-opacity group-data-[orientation=horizontal]/tabs:after:inset-x-0 group-data-[orientation=horizontal]/tabs:after:bottom-[-5px] group-data-[orientation=horizontal]/tabs:after:h-0.5 group-data-[variant=line]/tabs-list:data-active:after:opacity-100',
     className,

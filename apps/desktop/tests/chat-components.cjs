@@ -181,6 +181,53 @@ async function inspect() {
   const tabScreenshot = path.join(os.tmpdir(), 'dataforge-mode-tabs.png');
   fs.writeFileSync(tabScreenshot, Buffer.from(tabImage.result.data, 'base64'));
   process.stdout.write(`Mode tabs screenshot: ${tabScreenshot}\n`);
+  await call('Page.navigate', { url: 'http://127.0.0.1:1420/tests/typography-surfaces-preview.html?settings' });
+  let typography;
+  for (let attempt = 0; attempt < 100; attempt++) {
+    await pause(100);
+    const response = await call('Runtime.evaluate', {
+      expression: `(() => {
+        if (!document.querySelector('.ai-provider-model small')) return null;
+        const root = getComputedStyle(document.documentElement);
+        const role = name => root.getPropertyValue('--color-text' + name).trim();
+        const sample = selector => {
+          const style = getComputedStyle(document.querySelector(selector));
+          return { color: style.color, weight: style.fontWeight, opacity: style.opacity };
+        };
+        const button = document.querySelector('.sidebar-menu-button').cloneNode(true);
+        button.disabled = true;
+        document.body.append(button);
+        const disabled = sample('body > .sidebar-menu-button');
+        button.remove();
+        return { roles: ['','-secondary','-muted','-subtle'].map(role),
+          nav: sample('.sidebar-menu-button'), selected: sample('.source-item.selected .source-name'),
+          metadata: sample('.source-meta'), subtitle: sample('.dataset-subtitle'),
+          head: sample('[data-slot=table-head]'), cell: sample('[data-slot=table-cell]'),
+          inspector: sample('.inspector-group dd'), settingsLabel: sample('.ai-provider-row>span'),
+          hint: sample('.ai-provider-model small'), disabled,
+          overflow: document.documentElement.scrollWidth > innerWidth };
+      })()`,
+      returnByValue: true,
+    });
+    typography = response.result?.result?.value;
+    if (typography) break;
+  }
+  if (!typography) throw Error('Typography surfaces did not render');
+  const [primary, secondary, muted, subtle] = typography.roles.map(value => {
+    const parts = value.match(/[\da-f]{2}/gi);
+    return `rgb(${parts.map(part => parseInt(part, 16)).join(', ')})`;
+  });
+  if (typography.nav.color !== secondary || typography.nav.weight !== '600' ||
+      typography.selected.color !== primary || typography.selected.weight !== '600' ||
+      typography.metadata.color !== subtle || typography.subtitle.color !== muted ||
+      typography.head.color !== secondary || typography.head.weight !== '600' ||
+      typography.cell.color !== primary || typography.cell.weight !== '400' ||
+      typography.inspector.color !== muted || typography.settingsLabel.color !== secondary ||
+      typography.settingsLabel.weight !== '600' || typography.hint.color !== subtle ||
+      typography.disabled.color !== muted || typography.disabled.opacity !== '1' || typography.overflow) {
+    throw Error(`Typography roles or state contrast drifted: ${JSON.stringify(typography)}`);
+  }
+  process.stdout.write('shell, explorer, inspector, settings, table, and disabled type roles: passed\n');
   socket.close();
 }
 

@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "generatedAt": "2026-12-06T20:29:34.848Z",
+  "generatedAt": "2026-12-07T10:36:08.219Z",
   "title": "Design System: DataForge",
   "extensions": {
     "colorMeta": {
@@ -157,21 +157,6 @@
       "text-muted": {
         "role": "neutral",
         "displayName": "Muted metadata",
-        "canonical": "#bac2de",
-        "tonalRamp": [
-          "#060606",
-          "#1d1e22",
-          "#393b42",
-          "#565a66",
-          "#767b8c",
-          "#979eb4",
-          "#bac2de",
-          "#f5f5f5"
-        ]
-      },
-      "text-subtle": {
-        "role": "neutral",
-        "displayName": "Subtle/inactive text",
         "canonical": "#a6adc8",
         "tonalRamp": [
           "#060606",
@@ -181,6 +166,21 @@
           "#81879b",
           "#a6adc8",
           "#cdd1df",
+          "#f5f5f5"
+        ]
+      },
+      "text-subtle": {
+        "role": "neutral",
+        "displayName": "Subtle/inactive text",
+        "canonical": "#949ab3",
+        "tonalRamp": [
+          "#060606",
+          "#1d1e22",
+          "#393b42",
+          "#565a66",
+          "#767b8c",
+          "#949ab3",
+          "#bec3d4",
           "#f5f5f5"
         ]
       },
@@ -466,7 +466,7 @@
       },
       "component": {
         "displayName": "Component",
-        "purpose": "Compact headings and prominent controls."
+        "purpose": "Compact headings and semibold interface controls."
       },
       "body": {
         "displayName": "Body",
@@ -561,14 +561,14 @@
       "refersTo": "input",
       "description": "Standard editable field.",
       "html": "<input class=\"ds-input\" aria-label=\"Project name\" placeholder=\"Project name\">",
-      "css": ".ds-input{height:var(--control-height-default);padding:0 var(--space-3);border:1px solid var(--color-input-border);border-radius:var(--radius-default);background:var(--color-surface);color:var(--color-text);font:var(--font-weight-normal) var(--font-size-body) var(--font-family-ui)}.ds-input::placeholder{color:var(--color-text-muted)}.ds-input:hover{border-color:var(--color-text-muted)}.ds-input:focus-visible{outline:none;caret-color:var(--color-accent)}.ds-input[aria-invalid=true]{border-color:var(--color-error-border)}.ds-input:disabled{opacity:.5;cursor:not-allowed}"
+      "css": ".ds-input{height:var(--control-height-default);padding:0 var(--space-3);border:1px solid var(--color-input-border);border-radius:var(--radius-default);background:var(--color-surface);color:var(--color-text);font:var(--font-weight-normal) var(--font-size-body) var(--font-family-ui)}.ds-input::placeholder{color:var(--color-text-muted)}.ds-input:hover{border-color:var(--color-text-muted)}.ds-input:focus-visible{outline:none;caret-color:var(--color-accent)}.ds-input[aria-invalid=true]{border-color:var(--color-error-border)}.ds-input:disabled{color:var(--color-text-muted);border-color:var(--color-border);cursor:not-allowed}"
     },
     {
       "name": "Mode Navigation",
       "kind": "nav",
       "description": "Centered shadcn Base Tabs line variant with Lucide icons and labels for Chat, Notebook, and Dashboard.",
       "html": "<div class=\"ds-tabs\"><div class=\"ds-nav\" role=\"tablist\" data-variant=\"line\"><button role=\"tab\" data-active><svg aria-hidden=\"true\"></svg>Chat</button><button role=\"tab\"><svg aria-hidden=\"true\"></svg>Notebook</button><button role=\"tab\"><svg aria-hidden=\"true\"></svg>Dashboard</button></div></div>",
-      "css": ".ds-nav{display:inline-flex;align-items:center;gap:4px;height:var(--control-height-default);background:transparent}.ds-nav button{position:relative;display:inline-flex;align-items:center;justify-content:center;height:100%;padding:0 var(--space-2);border:0;border-radius:var(--radius-default);background:transparent;color:var(--color-text-muted);font:var(--font-weight-medium) var(--font-size-body) var(--font-family-ui)}.ds-nav button svg{width:var(--icon-size-default);height:var(--icon-size-default);margin-right:var(--space-1)}.ds-nav button:hover,.ds-nav button[data-active]{color:var(--color-text)}.ds-nav button[data-active]::after{content:\"\";position:absolute;inset-inline:0;bottom:-5px;height:2px;background:var(--color-text)}"
+      "css": ".ds-nav{display:inline-flex;align-items:center;gap:4px;height:var(--control-height-default);background:transparent}.ds-nav button{position:relative;display:inline-flex;align-items:center;justify-content:center;height:100%;padding:0 var(--space-2);border:0;border-radius:var(--radius-default);background:transparent;color:var(--color-text-secondary);font:var(--font-weight-semibold) var(--font-size-body) var(--font-family-ui)}.ds-nav button svg{width:var(--icon-size-default);height:var(--icon-size-default);margin-right:var(--space-1)}.ds-nav button:hover,.ds-nav button[data-active]{color:var(--color-text)}.ds-nav button[data-active]::after{content:\"\";position:absolute;inset-inline:0;bottom:-5px;height:2px;background:var(--color-text)}"
     },
     {
       "name": "Status Badge",
@@ -583,14 +583,14 @@
       "kind": "custom",
       "description": "Selected source in the sidebar.",
       "html": "<button class=\"ds-source\"><span>survey.csv</span><small>CSV source</small></button>",
-      "css": ".ds-source{display:flex;flex-direction:column;gap:var(--space-1);padding:var(--space-2);border:1px solid transparent;border-radius:var(--radius-default);background:transparent;color:var(--color-text);text-align:left;font:var(--font-weight-normal) var(--font-size-body) var(--font-family-ui);cursor:pointer}.ds-source small{color:var(--color-text-subtle);font-size:var(--font-size-meta)}.ds-source:hover{background:var(--color-surface-secondary)}.ds-source:focus-visible{outline:none;color:var(--color-text);text-decoration:underline;text-underline-offset:3px}"
+      "css": ".ds-source{display:flex;flex-direction:column;gap:var(--space-1);padding:var(--space-2);border:1px solid transparent;border-radius:var(--radius-default);background:transparent;color:var(--color-text-secondary);text-align:left;font:var(--font-weight-semibold) var(--font-size-body) var(--font-family-ui);cursor:pointer}.ds-source small{color:var(--color-text-subtle);font-size:var(--font-size-meta)}.ds-source:hover{background:var(--color-surface-secondary)}.ds-source:focus-visible{outline:none;color:var(--color-text);text-decoration:underline;text-underline-offset:3px}"
     },
     {
       "name": "Chat Composer",
       "kind": "custom",
-      "description": "Base Rhea prompt input with compact Combobox actions and vertical Attachment tiles for selected analytical context.",
+      "description": "Base Rhea prompt input sharing the Chat reading width, with compact horizontal Attachment chips for selected analytical context.",
       "html": "<form class=\"ds-composer-box\"><textarea class=\"ds-field\" aria-label=\"Message\" placeholder=\"Ask a question or write a note&#8230;\"></textarea><div class=\"ds-composer-actions\"><button type=\"button\" aria-label=\"Prompt actions\">+</button><button class=\"ds-model\" type=\"button\" disabled>Model</button><button type=\"button\" disabled>Effort Low</button><button class=\"ds-send\" type=\"submit\" aria-label=\"Review and send to Codex\" disabled>&#8593;</button></div></form>",
-      "css": ".ds-composer-box{width:min(100%,40rem);margin-inline:auto;display:flex;flex-direction:column;border:1px solid transparent;border-radius:16px;background:color-mix(in oklab,var(--color-input-border) 50%,transparent);color:var(--color-text)}.ds-field{width:100%;box-sizing:border-box;field-sizing:content;min-height:64px;max-height:30vh;resize:none;padding:var(--space-3);border:0;background:transparent;outline:0;color:inherit;font:400 14px/20px var(--font-family-ui)}.ds-field::placeholder{color:var(--color-text-muted)}.ds-composer-actions{display:flex;align-items:center;gap:var(--space-2);padding:6px 10px 8px}.ds-composer-actions button{height:32px;border:1px solid var(--color-border);border-radius:16px;padding:0 var(--space-3);background:transparent;color:inherit;font:500 14px var(--font-family-ui)}.ds-composer-actions button:focus-visible{outline:none;text-decoration:underline;text-underline-offset:3px}.ds-composer-actions button:first-child,.ds-composer-actions .ds-send{width:32px;padding:0;border-radius:50%}.ds-composer-actions .ds-send{background:var(--color-action);color:var(--color-action-text);border-color:transparent}.ds-composer-actions .ds-model{margin-inline-start:auto}.ds-composer-actions button:disabled{opacity:.5}"
+      "css": ".ds-composer-box{width:min(100%,72ch);margin-inline:auto;display:flex;flex-direction:column;border:1px solid transparent;border-radius:16px;background:color-mix(in oklab,var(--color-input-border) 50%,transparent);color:var(--color-text)}.ds-field{width:100%;box-sizing:border-box;field-sizing:content;min-height:64px;max-height:30vh;resize:none;padding:var(--space-3);border:0;background:transparent;outline:0;color:inherit;font:400 14px/20px var(--font-family-ui)}.ds-field::placeholder{color:var(--color-text-subtle)}.ds-composer-actions{display:flex;align-items:center;gap:var(--space-2);padding:6px 10px 8px}.ds-composer-actions button{height:32px;border:1px solid var(--color-border);border-radius:16px;padding:0 var(--space-3);background:transparent;color:inherit;font:var(--font-weight-semibold) 14px var(--font-family-ui)}.ds-composer-actions button:focus-visible{outline:none;text-decoration:underline;text-underline-offset:3px}.ds-composer-actions button:first-child,.ds-composer-actions .ds-send{width:32px;padding:0;border-radius:50%}.ds-composer-actions .ds-send{background:var(--color-action);color:var(--color-action-text);border-color:transparent}.ds-composer-actions .ds-model{margin-inline-start:auto}.ds-composer-actions button:disabled{opacity:.5}"
     }
   ],
   "narrative": {
@@ -610,7 +610,7 @@
       },
       {
         "name": "The Data First Rule",
-        "body": "Use the type roles to clarify data and actions; keep long technical values selectable and allow names to truncate only where the full value remains accessible.",
+        "body": "Use primary foreground for working content, secondary for labels, muted for metadata, and subtle for hints. Interface labels use 600 while reading text, code, and table values stay at 400. Keep long technical values selectable and allow names to truncate only where the full value remains accessible.",
         "section": "typography"
       },
       {

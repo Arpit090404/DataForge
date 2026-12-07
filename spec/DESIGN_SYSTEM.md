@@ -26,8 +26,8 @@ Use these `:root` variables by role. Do not introduce a nearly matching local he
 | Code surface | `--color-code-surface` | `#181825` |
 | Primary text | `--color-text` | `#cdd6f4` |
 | Secondary text | `--color-text-secondary` | `#bac2de` |
-| Muted metadata | `--color-text-muted` | `#bac2de` |
-| Subtle/inactive text | `--color-text-subtle` | `#a6adc8` |
+| Muted metadata | `--color-text-muted` | `#a6adc8` |
+| Subtle/inactive text | `--color-text-subtle` | `#949ab3` |
 | Divider/border | `--color-border` | `#45475a` |
 | Input border | `--color-input-border` | `#585b70` |
 | Focus ring | `--color-focus-ring` | `#b4befe` |
@@ -47,13 +47,13 @@ Use these `:root` variables by role. Do not introduce a nearly matching local he
 | Floating surface shadow | `--color-shadow` | `#11111b99` |
 | Modal backdrop | `--color-backdrop` | `#11111bcc` |
 
-These values follow the [official Catppuccin Mocha palette](https://catppuccin.com/palette/) and its [usage guide](https://github.com/catppuccin/catppuccin/blob/main/docs/style-guide.md). White remains the primary action fill as requested; light Mocha text keeps content legible. Status includes text or an icon as well as color. Small text tokens maintain at least 4.5:1 contrast on the lightest shared hover surface. Use the same roles in Notebook, Chat, Sources, Inspector, dialogs, and analytical tables.
+These values follow the [official Catppuccin Mocha palette](https://catppuccin.com/palette/) and its [usage guide](https://github.com/catppuccin/catppuccin/blob/main/docs/style-guide.md); the subtle text value slightly lightens Overlay 2 to maintain 4.5:1 contrast on Surface 0. White remains the primary action fill. Status includes text or an icon as well as color. Use primary for active content and important values, secondary for navigation and supporting labels, muted for timestamps, file sizes and types, durations, provenance, and completed activity, and subtle for low-priority hints. All four foregrounds maintain at least 4.5:1 contrast on the lightest shared hover surface. Surface 1 selected options use primary text rather than muted or subtle text. Keep status colors tied to their meanings, including in focused and disabled states.
 
 ## Typography, spacing, and shape
 
 The app keeps its bundled Inter Variable font and semantic type sizes for controls. Use a 1.5 line height for general workspace text. Rendered Notebook Markdown follows the Typeset rhythm approach with local size, leading, and flow variables mapped to DataForge tokens; it does not apply prose element rules to interactive controls, tables, or editors.
 
-`--font-family-ui` starts with the locally bundled Inter Variable font, then Inter, Segoe UI, Arial, and sans-serif fallbacks. Apply it across the interface, including controls, metadata, technical paths, inline code, and reports. `--font-family-code` is Cascadia Code, Consolas, monospace and is reserved for Notebook Code cell source, editors, and code output. Use font roles, not one-off sizes. Normal text is weight 400, controls and labels 500–600, headings 600–650. In the left rail, source and result names and the Search and Session Results controls use the 13 px component role at medium weight; supporting source and result metadata uses the 11 px secondary role. Use the existing secondary, muted, and subtle text colors for this hierarchy. Keep the existing rail dimensions and interaction patterns.
+`--font-family-ui` starts with the locally bundled Inter Variable font, then Inter, Segoe UI, Arial, and sans-serif fallbacks. Apply it across the interface, including controls, metadata, technical paths, inline code, and reports. `--font-family-code` is Cascadia Code, Consolas, monospace and is reserved for Notebook Code cell source, editors, and code output. Use font roles, not one-off sizes. Normal reading text, code, and analytical table values are weight 400. Interface labels and controls use `--font-weight-semibold` 600; prominent headings may use 600–650. In the left rail, source and result names and the Search and Session Results controls use the 13 px component role at 600; supporting source and result metadata uses the 11 px secondary size role with muted or subtle foreground. Keep the existing rail dimensions and interaction patterns.
 
 | Role | Token | Size |
 | --- | --- | --- |
