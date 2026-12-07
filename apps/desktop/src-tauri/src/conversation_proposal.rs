@@ -150,6 +150,15 @@ pub(crate) fn create_delivery_columns(conn: &rusqlite::Connection) -> Result<()>
 }
 
 pub(super) fn propose(project: &Path, project_id: &str, conversation_id: &str, turn_id: &str, response: &str) -> Result<Proposal> {
+    let mut conn = connected(project, project_id)?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|_| storage_error())?;
+    let proposal = propose_in_tx(&tx, project, project_id, conversation_id, turn_id, response)?;
+    tx.commit().map_err(|_| storage_error())?;
+    Ok(proposal)
+}
+
+pub(super) fn propose_in_tx(tx: &rusqlite::Transaction<'_>, project: &Path, project_id: &str,
+    conversation_id: &str, turn_id: &str, response: &str) -> Result<Proposal> {
     if response.is_empty() || response.len() > MAX_RESPONSE_BYTES {
         return Err(error("invalid_proposal", "The analytical proposal must be at most 16 KiB."));
     }
@@ -159,9 +168,8 @@ pub(super) fn propose(project: &Path, project_id: &str, conversation_id: &str, t
         .filter(|id| id.get_version_num() == 4 && id.to_string() == parsed.dataset_id).is_none() {
         return Err(error("invalid_proposal", "Use version 1 and a registered dataset ID."));
     }
-    let mut conn = connected(project, project_id)?;
-    let conversation = summary(&conn, project_id, conversation_id)?;
-    let turn_status: Option<String> = conn.query_row(
+    let conversation = summary(tx, project_id, conversation_id)?;
+    let turn_status: Option<String> = tx.query_row(
         "SELECT status FROM conversation_turns WHERE id=?1 AND conversation_id=?2",
         params![turn_id, conversation_id], |row| row.get(0),
     ).optional().map_err(|_| storage_error())?;
@@ -170,7 +178,6 @@ pub(super) fn propose(project: &Path, project_id: &str, conversation_id: &str, t
     }
     let dataset = analytics::validate_proposed_request(project, &parsed.dataset_id, &parsed.request)?;
     let request_json = serde_json::to_string(&parsed.request).map_err(|_| storage_error())?;
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|_| storage_error())?;
     let current_status: Option<String> = tx.query_row(
         "SELECT status FROM conversation_turns WHERE id=?1 AND conversation_id=?2",
         params![turn_id, conversation_id], |row| row.get(0),
@@ -207,7 +214,6 @@ pub(super) fn propose(project: &Path, project_id: &str, conversation_id: &str, t
         params![item.id,item.conversation_id,item.turn_id,item.investigation_id,item.dataset_id,
             item.source_fingerprint,request_json,item.created_at],
     ).map_err(|_| storage_error())?;
-    tx.commit().map_err(|_| storage_error())?;
     Ok(item)
 }
 

@@ -6,7 +6,8 @@ use std::{
 };
 
 use rusqlite::Transaction;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use super::*;
 use crate::{
@@ -17,6 +18,27 @@ const GRANT_TTL: Duration = Duration::from_secs(300);
 const RECIPIENT: &str = "OpenAI ChatGPT through the installed Codex CLI";
 const CONTEXT_BYTES: usize = 48 * 1024;
 const MAX_ANSWER_BYTES: usize = 64 * 1024;
+const PROPOSAL_INSTRUCTIONS: &str = "## Optional analytical proposals\n\nOnly propose an operation for a selected dataset record whose status is current and whose cached_schema lists the columns. Use that record's dataset_id and exact column names. The host will validate the source and every parameter; a proposal never runs automatically. Supported request kinds: rows (filtered/sorted row view) and group (group_by columns with count, sum, average, min, max, or distinct_count aggregations). Filters use {\"op\":\"eq|ne|gt|lt|ge|le|contains\",\"column\":\"name\",\"value\":\"text\"}, {\"op\":\"is_null|is_not_null\",\"column\":\"name\"}, or and/or conditions. Sort entries have column, direction asc/desc, and nulls first/last. Use a bounded limit and offset. Never emit SQL or Python.\n\nIf proposing, return only a fenced dataforge-response JSON object with schema_version 1, answer (ordinary Markdown), and proposals (up to eight objects, each with schema_version 1, dataset_id, and request). A request has kind, filters (or null), sort, group_by, aggregations, limit, and offset (or null). Example JSON body: {\"schema_version\":1,\"answer\":\"I can inspect the rows.\",\"proposals\":[{\"schema_version\":1,\"dataset_id\":\"<selected dataset_id>\",\"request\":{\"kind\":\"rows\",\"filters\":null,\"sort\":[],\"group_by\":[],\"aggregations\":[],\"limit\":50,\"offset\":0}}]}. Replace the placeholder dataset ID. If no supported proposal is warranted, reply in ordinary Markdown. Cite selected evidence IDs in the answer as usual.\n\n";
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StructuredReply {
+    schema_version: u32,
+    answer: String,
+    proposals: Vec<Value>,
+}
+
+fn parse_reply(raw: &str) -> (String, Vec<Value>) {
+    let framed = raw.trim();
+    let Some(body) = framed.strip_prefix("```dataforge-response\n").and_then(|body| body.strip_suffix("\n```")) else {
+        return (raw.to_owned(), Vec::new());
+    };
+    let Ok(reply) = serde_json::from_str::<StructuredReply>(body) else { return (raw.to_owned(), Vec::new()) };
+    if reply.schema_version != 1 || reply.proposals.len() > 8 || reply.answer.trim().is_empty() {
+        return (raw.to_owned(), Vec::new());
+    }
+    (reply.answer, reply.proposals)
+}
 
 struct Grant {
     token: Uuid,
@@ -151,7 +173,7 @@ impl Drop for Scratch {
 fn conversation_markdown(conn: &Connection, project_id: &str, id: &str, question: &str, omit_history: bool)
     -> Result<(String, bool, context::EvidenceContext)>
 {
-    const INTRO: &str = "# DataForge conversation\nReply to the latest user message in ordinary Markdown. Earlier messages are conversation context. Do not use tools.\n\n";
+    const INTRO: &str = "# DataForge conversation\nReply to the latest user message. Earlier messages are conversation context. Do not use tools.\n\n";
     const HISTORY_LIMITATION: &str = "Older conversation messages were omitted to fit the context limit.\n\n";
     fn section(role: &str, text: &str) -> String {
         let mut block = format!("## {role}\n\n");
@@ -165,7 +187,7 @@ fn conversation_markdown(conn: &Connection, project_id: &str, id: &str, question
     }
 
     let latest = section("Latest user message", question);
-    let mut size = INTRO.len() + latest.len();
+    let mut size = INTRO.len() + PROPOSAL_INSTRUCTIONS.len() + latest.len();
     if size > CONTEXT_BYTES {
         return Err(error("conversation_context_limit", "The message exceeds the Codex disclosure limit."));
     }
@@ -189,6 +211,7 @@ fn conversation_markdown(conn: &Connection, project_id: &str, id: &str, question
     }
     let mut markdown = String::with_capacity(size);
     markdown.push_str(INTRO);
+    markdown.push_str(PROPOSAL_INSTRUCTIONS);
     if truncated {
         if size + HISTORY_LIMITATION.len() > CONTEXT_BYTES {
             return Err(error("conversation_context_limit", "Shorten the message or omit conversation history."));
@@ -310,9 +333,17 @@ fn finish(grant: &Grant, outcome: Result<String>) -> Result<ConversationDetail> 
     let status = match outcome {
         Ok(text) if old == "running" && !text.trim().is_empty() && text.len() <= MAX_ANSWER_BYTES
             && text.chars().all(|ch| !ch.is_control() || matches!(ch, '\r' | '\n' | '\t')) => {
+            let (answer, proposals) = parse_reply(&text);
             // Resolve links against this turn's saved disclosure before publishing the answer.
-            context::citations(&tx, id, &turn, &text)?;
-            insert_message(&tx, id, &turn, "assistant", &text)?;
+            context::citations(&tx, id, &turn, &answer)?;
+            insert_message(&tx, id, &turn, "assistant", &answer)?;
+            for proposal in proposals {
+                let response = proposal.to_string();
+                // Model output is untrusted. A rejected item cannot prevent the ordinary answer.
+                if let Err(cause) = proposal::propose_in_tx(&tx, &grant.project, &grant.project_id, id, &turn, &response) {
+                    if cause.code == "storage_error" { return Err(cause); }
+                }
+            }
             "completed"
         }
         Ok(_) if old == "cancel_requested" => "interrupted",
@@ -442,6 +473,102 @@ pub(crate) fn is_running() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    fn framed(answer: &str, proposals: Vec<Value>) -> String {
+        format!("```dataforge-response\n{}\n```", json!({"schema_version":1,"answer":answer,"proposals":proposals}))
+    }
+
+    fn generated_turn(selected: bool, proposals: Vec<Value>) -> (PathBuf, Grant, ConversationDetail) {
+        let (root, mut grant) = setup();
+        if selected {
+            let source = root.join("Synthetic.csv");
+            fs::write(&source, "Category,Amount\nA,7\nA,11\nB,2\n").unwrap();
+            let dataset = crate::register_csv_inner(&grant.project, source.to_str().unwrap()).unwrap();
+            select_context(&mut grant, vec![context::Selection::Dataset { id: dataset.id.clone() }]);
+            let proposals = proposals.into_iter().map(|mut value| {
+                if value["dataset_id"] == "selected" { value["dataset_id"] = json!(dataset.id); }
+                value
+            }).collect();
+            claim(&grant).unwrap();
+            let detail = finish(&grant, Ok(framed("The selected values total 18.", proposals))).unwrap();
+            return (root, grant, detail);
+        }
+        claim(&grant).unwrap();
+        let detail = finish(&grant, Ok(framed("Ordinary answer.", proposals))).unwrap();
+        (root, grant, detail)
+    }
+
+    #[test]
+    fn generated_proposals_are_pinned_to_the_answer_and_remain_inert() {
+        let rows = json!({"schema_version":1,"dataset_id":"selected","request":{"kind":"rows","limit":10,
+            "filters":{"op":"gt","column":"Amount","value":"5"},"sort":[{"column":"Amount","direction":"desc","nulls":"last"}]}});
+        let group = json!({"schema_version":1,"dataset_id":"selected","request":{"kind":"group","group_by":["Category"],
+            "aggregations":[{"op":"sum","column":"Amount","alias":"total"}],"limit":10}});
+        let (_, grant, detail) = generated_turn(true, vec![rows, group]);
+        assert_eq!(detail.messages.last().unwrap().text, "The selected values total 18.");
+        let saved = proposal::list(&grant.project, &grant.project_id, &grant.conversation_id).unwrap();
+        assert_eq!(saved.len(), 2);
+        assert!(saved.iter().all(|item| {
+            let value = serde_json::to_value(item).unwrap();
+            value["turn_id"] == grant.token.to_string() && value["status"] == "pending"
+        }));
+        let conn = connected(&grant.project, &grant.project_id).unwrap();
+        let counts: (i64, i64) = conn.query_row("SELECT (SELECT COUNT(*) FROM executions),(SELECT COUNT(*) FROM plan_steps)", [],
+            |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
+        assert_eq!(counts, (0, 0));
+        drop(conn);
+        let reopened = open(&grant.project, &grant.project_id, &grant.conversation_id).unwrap();
+        assert_eq!(reopened.messages.last().unwrap().text, "The selected values total 18.");
+        assert_eq!(proposal::list(&grant.project, &grant.project_id, &grant.conversation_id).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn generated_invalid_unsupported_and_unselected_proposals_are_rejected() {
+        let invalid = json!({"schema_version":1,"dataset_id":"selected","request":{"kind":"group","group_by":["Unknown"],
+            "aggregations":[{"op":"median","column":"Amount","alias":"middle"}]}});
+        let sql = json!({"schema_version":1,"dataset_id":"selected","request":{"kind":"sql","sql":"SELECT * FROM source"}});
+        let (_, grant, detail) = generated_turn(true, vec![invalid, sql]);
+        assert_eq!(detail.messages.last().unwrap().text, "The selected values total 18.");
+        assert!(proposal::list(&grant.project, &grant.project_id, &grant.conversation_id).unwrap().is_empty());
+        let unselected = json!({"schema_version":1,"dataset_id":Uuid::new_v4().to_string(),"request":{"kind":"rows","limit":10}});
+        let (_, grant, detail) = generated_turn(false, vec![unselected]);
+        assert_eq!(detail.messages.last().unwrap().text, "Ordinary answer.");
+        assert!(proposal::list(&grant.project, &grant.project_id, &grant.conversation_id).unwrap().is_empty());
+    }
+
+    #[test]
+    fn ordinary_and_malformed_model_replies_keep_conversation_text() {
+        let (root, grant) = setup();
+        claim(&grant).unwrap();
+        let text = "An ordinary answer [EV-chat-fake].\n";
+        let detail = finish(&grant, Ok(text.into())).unwrap();
+        assert_eq!(detail.messages.last().unwrap().text, text);
+        assert!(proposal::list(&grant.project, &grant.project_id, &grant.conversation_id).unwrap().is_empty());
+        let malformed = "```dataforge-response\n{bad}\n```";
+        assert_eq!(parse_reply(malformed), (malformed.into(), Vec::new()));
+        assert!(root.exists());
+    }
+
+    #[test]
+    fn structured_answer_keeps_verified_evidence_citations() {
+        let (root, mut grant) = setup();
+        let source = root.join("Evidence.csv");
+        fs::write(&source, "Amount\n18\n").unwrap();
+        let dataset = crate::register_csv_inner(&grant.project, source.to_str().unwrap()).unwrap();
+        select_context(&mut grant, vec![context::Selection::Dataset { id: dataset.id }]);
+        claim(&grant).unwrap();
+        let pins = context::get_evidence_views(&grant.project, &grant.project_id, &grant.conversation_id,
+            &grant.token.to_string()).unwrap();
+        let id = serde_json::to_value(&pins).unwrap()[0]["evidence_id"].as_str().unwrap().to_owned();
+        let answer = format!("The selected amount is 18 [{id}].");
+        let detail = finish(&grant, Ok(framed(&answer, Vec::new()))).unwrap();
+        let message = detail.messages.last().unwrap();
+        assert_eq!(message.text, answer);
+        let citations = serde_json::to_value(&message.citations).unwrap();
+        assert_eq!(citations[0]["verified"], true);
+        assert_eq!(citations[0]["evidence_id"], id);
+    }
 
     fn synthetic_reply_matches(reply: &str, expected_label: Option<&str>, expected_value: u32) -> bool {
         let value = if let Some(expected_label) = expected_label {

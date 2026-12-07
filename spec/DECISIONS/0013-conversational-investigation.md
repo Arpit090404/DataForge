@@ -1,6 +1,6 @@
 # ADR 0013: Persistent conversational investigation through trusted Codex exec
 
-- Status: Guarded Chat sends are enabled on Windows after the two-turn synthetic live acceptance passed. Chat uses the installed Codex CLI's single-shot exec transport. App Server conversation and notification compatibility work is paused. Phases 7.5.1–7.5.4 validate and store synthetic typed analytical proposals, persist analyst decisions, execute approved proposals on a separate analyst action, and expose bounded saved results for local review and separately disclosed follow-up. Model-facing tools and automatic provider result delivery remain planned. Phase 7.4.4 live evidence-backed acceptance remains open.
+- Status: Guarded Chat sends are enabled on Windows after the two-turn synthetic live acceptance passed. Chat uses the installed Codex CLI's single-shot exec transport. App Server conversation and notification compatibility work is paused. Phases 7.5.1–7.5.5 store typed analytical proposals, persist analyst decisions, execute approved proposals on a separate analyst action, expose bounded saved results, and accept synthetic model-generated proposal envelopes. Live model proposal acceptance, model-facing tools, and automatic provider result delivery remain open. Phase 7.4.4 live evidence-backed acceptance remains open.
 - Date: 2026-12-05
 
 ## Decision
@@ -21,7 +21,7 @@ Phase 7.4.1 reserves space for the new question and up to 24 KiB for explicitly 
 
 Publish one assistant message only after the successful CLI terminal event and exit. Cancellation stops the process tree and prevents a late answer from being published. A missing or unverified result leaves the saved question and an uncertain turn. Chat provides no tool catalog. The reader rejects tool items or unsupported structured moderation if they appear. The CLI projects assistant items to text, so Chat does not receive the separate App Server moderation notification or claim equivalent metadata visibility.
 
-Live acceptance for ordinary Chat answers checks the requested facts and use of saved context. Formatting that preserves the meaning is acceptable. For the synthetic follow-up, `QUILL-17: 36` establishes the expected label and numeric result. Persist the provider's reply verbatim. Analytical operations and audit replies retain their typed contracts, schema validation, and evidence checks.
+Live acceptance for ordinary Chat answers checks the requested facts and use of saved context. Formatting that preserves the meaning is acceptable. For the synthetic follow-up, `QUILL-17: 36` establishes the expected label and numeric result. Persist ordinary Markdown replies verbatim. A valid `dataforge-response` envelope stores its Markdown `answer` and separately validates each optional typed proposal against the pinned turn; malformed envelopes remain ordinary text. Analytical operations and audit replies retain their typed contracts, schema validation, and evidence checks.
 
 The accepted live turns took 21.66 s and 23.22 s through persistence. Profiling preparation and admission is a future optimization. Keep the fresh admission and exact disclosure checks. [Live acceptance measurements](../../progress.md#guarded-codex-exec-chat)
 
