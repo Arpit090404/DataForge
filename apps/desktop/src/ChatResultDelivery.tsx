@@ -1,0 +1,151 @@
+import { useEffect, useState } from 'react';
+import { invoke } from '@tauri-apps/api/core';
+import { ExternalLink, NotebookPen } from 'lucide-react';
+import type { AnalyticalProposal } from './ChatProposal';
+import { conversationError } from './conversations';
+import { Badge } from './components/ui/badge';
+import { Button } from './components/ui/button';
+import { Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader, DialogTitle } from './components/ui/dialog';
+import { HoverCard, HoverCardContent, HoverCardTrigger } from './components/ui/hover-card';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from './components/ui/table';
+
+export type ResultPreview = {
+  schema_version: 1;
+  columns: { name: string; data_type: string }[];
+  rows: (string | null)[][];
+  has_more: boolean;
+  preview_truncated: boolean;
+};
+type ResultPage = { columns: ResultPreview['columns']; rows: ResultPreview['rows']; has_more: boolean };
+type Evidence = { result_id: string | null; notebooks: { notebook_id: string; block_id: string }[] };
+
+function ResultTable({ columns, rows }: Pick<ResultPreview, 'columns' | 'rows'>) {
+  return <div className="chat-result-table-scroll" role="region" aria-label="Analytical result table" tabIndex={0}>
+    <Table><TableHeader><TableRow>{columns.map((column, index) => <TableHead key={`${column.name}-${index}`}>
+      <span>{column.name}</span><small>{column.data_type}</small>
+    </TableHead>)}</TableRow></TableHeader><TableBody>{rows.map((row, index) => <TableRow key={index}>
+      {row.map((value, column) => <TableCell key={column} title={value ?? 'Null'}>{value ?? <span className="text-muted-foreground">null</span>}</TableCell>)}
+    </TableRow>)}</TableBody></Table>
+    {!rows.length && <p className="chat-result-empty">No rows in this result.</p>}
+  </div>;
+}
+
+export function ChatResultDelivery({ proposal, projectId, onDiscuss, onPublished, onNotebook, onOpenSessionResult,
+  onPreviewLoaded }: {
+  proposal: AnalyticalProposal; projectId: string;
+  onDiscuss: (proposal: AnalyticalProposal) => void;
+  onPublished: (id: string) => void;
+  onNotebook: (notebookId: string, blockId: string) => void;
+  onOpenSessionResult: (id: string) => void;
+  onPreviewLoaded: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [evidenceOpen, setEvidenceOpen] = useState(false);
+  const [page, setPage] = useState(0);
+  const [full, setFull] = useState<ResultPage | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [resultId, setResultId] = useState(proposal.result_id);
+  const preview = proposal.preview;
+  const executionId = proposal.execution_id;
+  const evidenceId = proposal.evidence_id;
+  const limit = proposal.request.limit ?? 100;
+  const offset = proposal.request.offset ?? 0;
+  useEffect(() => setResultId(proposal.result_id), [proposal.result_id]);
+  useEffect(() => {
+    if (!open || !executionId) return;
+    let live = true;
+    setLoading(true); setError(''); setFull(null);
+    void invoke<ResultPage>('get_execution_result', { executionId,
+      page: { offset: offset + page * 50, limit: Math.min(50, limit - page * 50) } })
+      .then(value => { if (live) setFull(value); }, cause => { if (live) setError(conversationError(cause)); })
+      .finally(() => { if (live) setLoading(false); });
+    return () => { live = false; };
+  }, [open, executionId, offset, page, limit]);
+
+  async function publish() {
+    if (!evidenceId || !executionId || busy || resultId || preview?.has_more) return;
+    setBusy(true); setError('');
+    try {
+      const saved = await invoke<Evidence>('publish_investigation_evidence_result_v1', {
+        evidenceId, name: `Analysis_${executionId.replaceAll('-', '').slice(0, 12)}`,
+      });
+      if (!saved.result_id) throw Error('The session result was not recorded.');
+      setResultId(saved.result_id);
+      onPublished(saved.result_id);
+    } catch (cause) { setError(conversationError(cause)); }
+    finally { setBusy(false); }
+  }
+
+  async function addToNotebook() {
+    if (!evidenceId || busy) return;
+    setBusy(true); setError('');
+    try {
+      const saved = await invoke<Evidence>('attach_investigation_evidence_v1', {
+        evidenceId, notebookId: null, newNotebookTitle: `Analysis result ${executionId?.slice(0, 8) ?? ''}`,
+      });
+      const added = saved.notebooks.at(-1);
+      if (!added) throw Error('The Notebook result cell was not recorded.');
+      onNotebook(added.notebook_id, added.block_id);
+    } catch (cause) { setError(conversationError(cause)); }
+    finally { setBusy(false); }
+  }
+
+  async function loadHistoricalPreview() {
+    if (busy || !executionId || !evidenceId) return;
+    setBusy(true); setError('');
+    try {
+      await invoke('pin_conversation_result_preview_v1', { projectId, id: proposal.conversation_id,
+        turnId: proposal.turn_id, proposalId: proposal.id });
+      onPreviewLoaded();
+    } catch (cause) { setError(conversationError(cause)); }
+    finally { setBusy(false); }
+  }
+
+  if (!preview || !executionId || !evidenceId) return <div className="chat-result-delivery">
+    <p className="chat-result-notice">The execution and evidence remain recorded. Load a bounded preview from the saved representation to discuss this historical result.</p>
+    {!!executionId && !!evidenceId && <Button size="small" variant="secondary" disabled={busy} onClick={() => void loadHistoricalPreview()}>Load historical preview</Button>}
+    {error && <p className="inline-error" role="alert">{error}</p>}
+  </div>;
+  const partial = preview.has_more || preview.preview_truncated;
+  return <section className="chat-result-delivery" aria-label="Analytical result">
+    <div className="chat-result-heading"><span>Result preview</span><span className="text-muted-foreground">
+      {preview.rows.length} shown{proposal.result_row_count != null ? ` · ${proposal.result_row_count} recorded` : ''}
+    </span>{partial && <Badge variant="outline">Partial preview</Badge>}</div>
+    <ResultTable columns={preview.columns} rows={preview.rows}/>
+    {preview.has_more && <p className="chat-result-notice">The approved operation reached its row limit. More matching rows may exist.</p>}
+    {preview.preview_truncated && <p className="chat-result-notice">The saved preview omits rows, columns, or long cell values. Open the result to inspect the approved output.</p>}
+    <div className="chat-result-provenance">
+      <span>Source revision {proposal.source_fingerprint.slice(0, 12)} · Execution {executionId.slice(0, 8)}</span>
+      <HoverCard open={evidenceOpen} onOpenChange={setEvidenceOpen}><HoverCardTrigger delay={10} closeDelay={100}
+        onClick={() => setEvidenceOpen(true)} render={<Button variant="secondary" size="xs" aria-label="Analytical evidence details"/>}>Evidence</HoverCardTrigger>
+        <HoverCardContent className="chat-citation-card"><strong>Recorded analytical evidence</strong>
+          <p>Evidence ID: {evidenceId}</p><p>Execution ID: {executionId}</p><p>Source revision: {proposal.source_fingerprint}</p>
+        </HoverCardContent></HoverCard>
+    </div>
+    <div className="chat-result-actions">
+      <Button size="small" variant="secondary" onClick={() => { setPage(0); setOpen(true); }}>Open full result</Button>
+      <Button size="small" variant="secondary" disabled={busy} onClick={() => void addToNotebook()}><NotebookPen aria-hidden="true"/> Add to Notebook</Button>
+      {resultId ? <Button size="small" variant="secondary" onClick={() => onOpenSessionResult(resultId)}><ExternalLink aria-hidden="true"/> Open Session Result</Button>
+        : <Button size="small" variant="secondary" disabled={busy || preview.has_more} title={preview.has_more ? 'Only a complete result can enter Session Results.' : undefined}
+          onClick={() => void publish()}>Save to Session Results</Button>}
+      <Button size="small" variant="primary" onClick={() => onDiscuss(proposal)}>Discuss Result</Button>
+    </div>
+    {error && !open && <p className="inline-error" role="alert">{error}</p>}
+    <Dialog open={open} onOpenChange={setOpen}><DialogContent className="chat-result-dialog">
+      <DialogHeader><DialogTitle>Analytical result</DialogTitle></DialogHeader>
+      <DialogBody>
+        <p className="chat-result-notice">Recorded execution {executionId}. This view reads its saved representation; it does not run a new proposal.</p>
+        {loading ? <p role="status">Loading result page…</p> : full ? <ResultTable columns={full.columns} rows={full.rows}/> : null}
+        {error && <p className="inline-error" role="alert">{error}</p>}
+        {full && <p className="chat-result-notice">{full.rows.length
+          ? `Rows ${offset + page * 50 + 1}–${offset + page * 50 + full.rows.length} within the approved ${limit}-row bound.`
+          : 'No rows in this result.'}</p>}
+      </DialogBody>
+      <DialogFooter><Button variant="secondary" disabled={loading || page === 0} onClick={() => setPage(value => value - 1)}>Previous</Button>
+        <Button variant="secondary" disabled={loading || !full?.has_more || (page + 1) * 50 >= limit} onClick={() => setPage(value => value + 1)}>Next</Button>
+        <Button onClick={() => setOpen(false)}>Close</Button></DialogFooter>
+    </DialogContent></Dialog>
+  </section>;
+}

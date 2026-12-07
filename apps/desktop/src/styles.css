@@ -831,3 +831,12 @@ select:focus-visible{color:var(--color-accent)}
 @media(forced-colors:active){
   :is(button,input,textarea,select,summary,a,[tabindex]):focus-visible:not(.notebook-block){outline:2px solid Highlight;outline-offset:2px}
 }
+.chat-result-delivery{display:flex;flex-direction:column;gap:var(--space-2);min-width:0;margin-top:var(--space-3)}
+.chat-result-heading,.chat-result-provenance,.chat-result-actions{display:flex;align-items:center;flex-wrap:wrap;gap:var(--space-2)}
+.chat-result-heading{font-size:var(--font-size-secondary);font-weight:var(--font-weight-semibold);color:var(--color-text-secondary)}
+.chat-result-provenance,.chat-result-notice,.chat-result-empty{font-size:var(--font-size-meta);line-height:1.5;color:var(--color-text-muted)}
+.chat-result-notice,.chat-result-empty{margin:0}
+.chat-result-table-scroll{min-width:0;max-height:360px;overflow:auto;border:1px solid var(--color-border)}
+.chat-result-actions{margin-top:var(--space-1)}
+.chat-result-dialog{width:min(900px,calc(100vw - 40px))}
+.chat-result-dialog .chat-result-table-scroll{max-height:min(55vh,520px)}

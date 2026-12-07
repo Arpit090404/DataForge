@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowUp, ChevronDown, CircleCheck, Ellipsis, MessageSquare, Pencil, Plus, Square, Trash2 } from 'lucide-react';
 import { ChatContextAttachments, ChatContextPicker } from './ChatContextPicker';
 import { CitedMarkdown, type NavigateEvidence } from './ChatCitation';
-import { ChatProposal, useChatProposals } from './ChatProposal';
+import { ChatProposal, useChatProposals, type AnalyticalProposal } from './ChatProposal';
 import { ChatTurnContext } from './ChatTurnContext';
 import { contextKey, useChatContext, type ContextOption } from './chatContext';
 import { conversationError } from './conversations';
@@ -105,7 +105,12 @@ export function ChatSidebar({ chat, enabled, visible, onOpen, errorMessage }: {
   </SidebarMenuItem>;
 }
 
-export function ChatWorkspace({ chat, datasets, onAddSource, onNavigateEvidence }: { chat: ChatActions; datasets: { id: string; name: string }[]; onAddSource?: () => void; onNavigateEvidence: NavigateEvidence }) {
+export function ChatWorkspace({ chat, datasets, onAddSource, onNavigateEvidence, onNotebookResult,
+  onOpenSessionResult, onSessionResultPublished }: { chat: ChatActions; datasets: { id: string; name: string }[];
+  onAddSource?: () => void; onNavigateEvidence: NavigateEvidence;
+  onNotebookResult: (notebookId: string, blockId: string) => void;
+  onOpenSessionResult: (id: string) => void; onSessionResultPublished: (id: string) => void;
+}) {
   const active = chat.active;
   const proposals = useChatProposals(active?.project_id, active?.id, active?.updated_at);
   const context = useChatContext(active?.project_id, active?.id);
@@ -164,6 +169,20 @@ export function ChatWorkspace({ chat, datasets, onAddSource, onNavigateEvidence 
       context.refresh, cause => setContextError(conversationError(cause)));
   }
 
+  function discussResult(proposal: AnalyticalProposal) {
+    if (!active || proposal.conversation_id !== active.id || proposal.run_status !== 'succeeded' ||
+      !proposal.execution_id || !proposal.preview || !context.ready || !context.value || chat.pending || reply) return;
+    const selection = { kind: 'analytical_result' as const, id: proposal.execution_id };
+    const selected = context.value.selected.map(item => item.selection);
+    if (selected.some(item => contextKey(item) === contextKey(selection))) { composer.current?.focus(); return; }
+    if (selected.length >= context.value.limit) {
+      setContextError('Remove an attachment before discussing this result.'); return;
+    }
+    setDisclosure(null); setContextError(undefined);
+    void chat.setContext(active.id, [...selected, selection], () => { context.refresh(); composer.current?.focus(); },
+      cause => setContextError(conversationError(cause)));
+  }
+
   const empty = active.messages.length === 0 && !reply;
   const canSave = !chat.pending && !reply && !!chat.draft.trim();
   const canSend = canSave && context.ready;
@@ -198,10 +217,12 @@ export function ChatWorkspace({ chat, datasets, onAddSource, onNavigateEvidence 
                       {user && turn && ['failed', 'interrupted', 'outcome_unknown'].includes(turn.status) && !reply &&
                         <Button size="xs" variant="ghost" disabled={!!chat.draft} onClick={() => { chat.setDraft(message.text); composer.current?.focus(); }}>Copy to composer</Button>}
                       {!user && proposals.items.filter(item => item.turn_id === message.turn_id).map(item =>
-                        <ChatProposal key={item.id} proposal={item} datasetName={datasets.find(dataset => dataset.id === item.dataset_id)?.name ?? item.dataset_id}
+                        <ChatProposal key={item.id} proposal={item} projectId={active.project_id} datasetName={datasets.find(dataset => dataset.id === item.dataset_id)?.name ?? item.dataset_id}
                           busy={proposals.busy} starting={proposals.runningId === item.id} cancelling={proposals.cancellingId === item.id}
                           onDecide={(proposal, approve) => void proposals.decide(proposal, approve)}
-                          onRun={proposal => void proposals.run(proposal)} onCancel={proposal => void proposals.cancel(proposal)}/>)}
+                          onRun={proposal => void proposals.run(proposal)} onCancel={proposal => void proposals.cancel(proposal)}
+                          onDiscuss={discussResult} onPublished={id => { proposals.refresh(); onSessionResultPublished(id); }}
+                          onNotebook={onNotebookResult} onOpenSessionResult={onOpenSessionResult} onPreviewLoaded={proposals.refresh}/>)}
                     </MessageContent>
                   </Message>
                   {user && turn && turn.status !== 'local_only' && !active.messages.some(other => other.role === 'assistant' && other.turn_id === turn.id) &&

@@ -2,6 +2,7 @@ use std::path::Path;
 
 use rusqlite::{params, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
@@ -11,6 +12,7 @@ use super::{connected, context, summary};
 
 const MAX_RESPONSE_BYTES: usize = 16 * 1024;
 const MAX_PER_TURN: i64 = 8;
+const MAX_PREVIEW_BYTES: usize = 12 * 1024;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -37,8 +39,10 @@ pub(crate) struct Proposal {
     step_id: Option<String>,
     execution_id: Option<String>,
     evidence_id: Option<String>,
+    result_id: Option<String>,
     run_error: Option<String>,
     result_row_count: Option<i64>,
+    preview: Option<Value>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -132,6 +136,19 @@ pub(crate) fn create_execution_columns(conn: &rusqlite::Connection) -> Result<()
         .map_err(|_| storage_error())
 }
 
+pub(crate) fn create_delivery_columns(conn: &rusqlite::Connection) -> Result<()> {
+    let exists: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('conversation_proposals') WHERE name='result_preview_json')",
+        [], |row| row.get(0),
+    ).map_err(|_| storage_error())?;
+    if !exists {
+        conn.execute_batch("ALTER TABLE conversation_proposals ADD COLUMN result_preview_json TEXT
+            CHECK(result_preview_json IS NULL OR length(CAST(result_preview_json AS BLOB)) <= 12288)")
+            .map_err(|_| storage_error())?;
+    }
+    Ok(())
+}
+
 pub(super) fn propose(project: &Path, project_id: &str, conversation_id: &str, turn_id: &str, response: &str) -> Result<Proposal> {
     if response.is_empty() || response.len() > MAX_RESPONSE_BYTES {
         return Err(error("invalid_proposal", "The analytical proposal must be at most 16 KiB."));
@@ -179,8 +196,8 @@ pub(super) fn propose(project: &Path, project_id: &str, conversation_id: &str, t
         investigation_id: conversation.investigation_id, dataset_id: parsed.dataset_id,
         source_fingerprint: dataset.fingerprint, request: parsed.request, created_at: now(),
         status: ProposalStatus::Pending, binding: String::new(), decided_at: None,
-        run_status: None, step_id: None, execution_id: None, evidence_id: None,
-        run_error: None, result_row_count: None,
+        run_status: None, step_id: None, execution_id: None, evidence_id: None, result_id: None,
+        run_error: None, result_row_count: None, preview: None,
     };
     let item = Proposal { binding: binding(&item.id, &item.conversation_id, &item.turn_id,
         &item.investigation_id, &item.dataset_id, &item.source_fingerprint, &request_json), ..item };
@@ -200,8 +217,9 @@ pub(crate) fn list(project: &Path, project_id: &str, conversation_id: &str) -> R
     let mut stmt = conn.prepare(
         "SELECT p.id,p.conversation_id,p.turn_id,p.investigation_id,p.dataset_id,p.source_fingerprint,
             p.request_json,p.created_at,p.status,p.decision_binding,p.decided_at,p.run_status,
-            p.step_id,p.execution_id,p.evidence_id,p.run_error,e.result_row_count
+            p.step_id,p.execution_id,p.evidence_id,p.run_error,e.result_row_count,p.result_preview_json,v.result_id
          FROM conversation_proposals p LEFT JOIN executions e ON e.id=p.execution_id
+         LEFT JOIN investigation_evidence v ON v.id=p.evidence_id
          WHERE p.conversation_id=?1 ORDER BY p.created_at,p.id",
     ).map_err(|_| storage_error())?;
     let rows = stmt.query_map([conversation_id], |row| Ok((
@@ -211,11 +229,12 @@ pub(crate) fn list(project: &Path, project_id: &str, conversation_id: &str) -> R
         row.get::<_, Option<String>>(9)?, row.get::<_, Option<String>>(10)?,
         row.get::<_, Option<String>>(11)?, row.get::<_, Option<String>>(12)?,
         row.get::<_, Option<String>>(13)?, row.get::<_, Option<String>>(14)?,
-        row.get::<_, Option<String>>(15)?, row.get::<_, Option<i64>>(16)?,
+        row.get::<_, Option<String>>(15)?, row.get::<_, Option<i64>>(16)?, row.get::<_, Option<String>>(17)?,
+        row.get::<_, Option<String>>(18)?,
     ))).map_err(|_| storage_error())?;
     let mut items: Vec<Proposal> = rows.map(|row| {
         let (id,conversation_id,turn_id,investigation_id,dataset_id,source_fingerprint,request_json,created_at,
-            status,decision_binding,decided_at,run_status,step_id,execution_id,evidence_id,run_error,result_row_count) =
+            status,decision_binding,decided_at,run_status,step_id,execution_id,evidence_id,run_error,result_row_count,preview_json,result_id) =
             row.map_err(|_| storage_error())?;
         let binding = binding(&id,&conversation_id,&turn_id,&investigation_id,&dataset_id,&source_fingerprint,&request_json);
         let mut status = ProposalStatus::parse(&status)?;
@@ -226,7 +245,8 @@ pub(crate) fn list(project: &Path, project_id: &str, conversation_id: &str) -> R
             request: serde_json::from_str(&request_json).map_err(|_| storage_error())?, created_at,
             status, binding, decided_at,
             run_status: run_status.as_deref().map(ProposalRunStatus::parse).transpose()?,
-            step_id, execution_id, evidence_id, run_error, result_row_count })
+            step_id, execution_id, evidence_id, result_id, run_error, result_row_count,
+            preview: preview_json.map(|value| serde_json::from_str(&value).map_err(|_| storage_error())).transpose()? })
     }).collect::<Result<Vec<_>>>()?;
     drop(stmt);
     for item in &mut items {
@@ -291,6 +311,25 @@ fn selected(project: &Path, project_id: &str, conversation_id: &str, turn_id: &s
         .ok_or_else(|| error("proposal_missing", "This proposal is not in the selected conversation and turn."))
 }
 
+fn bounded_preview(result: &analytics::AnalyticsResult) -> Option<String> {
+    let mut columns = result.columns.iter().take(16).collect::<Vec<_>>();
+    let mut rows = result.rows.iter().take(12).map(|row| row.iter().take(columns.len())
+        .map(|value| value.as_ref().map(|text| text.chars().take(512).collect::<String>()))
+        .collect::<Vec<_>>()).collect::<Vec<_>>();
+    let mut truncated = result.columns.len() > columns.len() || result.rows.len() > rows.len()
+        || result.rows.iter().take(12).flatten().any(|value| value.as_ref().is_some_and(|text| text.chars().count() > 512));
+    loop {
+        let preview = json!({"schema_version":1,"columns":columns,"rows":rows,
+            "has_more":result.has_more,"preview_truncated":truncated});
+        let serialized = serde_json::to_string(&preview).ok()?;
+        if serialized.len() <= MAX_PREVIEW_BYTES { return Some(serialized); }
+        truncated = true;
+        if rows.pop().is_some() { continue; }
+        if columns.pop().is_some() { continue; }
+        return None;
+    }
+}
+
 pub(crate) fn run(project: &Path, project_id: &str, conversation_id: &str, turn_id: &str,
     proposal_id: &str, expected_binding: &str, control: &AnalyticsControl) -> Result<Proposal> {
     let item = selected(project,project_id,conversation_id,turn_id,proposal_id)?;
@@ -342,7 +381,7 @@ pub(crate) fn run(project: &Path, project_id: &str, conversation_id: &str, turn_
     drop(conn);
     let result = investigation::run_step(project,&link.step_id,&execution_id,control);
     match &result {
-        Ok(_) => {
+        Ok(output) => {
             let evidence_id = match evidence_for_execution(project,&investigation,&execution_id) {
                 Ok(id) => id,
                 Err(failure) => {
@@ -355,9 +394,10 @@ pub(crate) fn run(project: &Path, project_id: &str, conversation_id: &str, turn_
                 }
             };
             let conn = connected(project,project_id)?;
-            conn.execute("UPDATE conversation_proposals SET run_status='succeeded',evidence_id=?1,run_error=NULL
-                WHERE id=?2 AND execution_id=?3 AND run_status IN ('running','cancel_requested')",
-                params![evidence_id,proposal_id,execution_id]).map_err(|_| storage_error())?;
+            conn.execute("UPDATE conversation_proposals SET run_status='succeeded',evidence_id=?1,
+                result_preview_json=?2,run_error=NULL
+                WHERE id=?3 AND execution_id=?4 AND run_status IN ('running','cancel_requested')",
+                params![evidence_id,bounded_preview(output),proposal_id,execution_id]).map_err(|_| storage_error())?;
         }
         Err(ref failure) => {
             let conn = connected(project,project_id)?;
@@ -391,6 +431,25 @@ fn evidence_for_execution(project: &Path, investigation_id: &str, execution_id: 
     let conn = crate::db(project)?;
     conn.query_row("SELECT id FROM investigation_evidence WHERE investigation_id=?1 AND execution_id=?2 AND result_id IS NULL",
         params![investigation_id,execution_id], |r|r.get(0)).map_err(|_| storage_error())
+}
+
+pub(crate) fn pin_preview(project: &Path, project_id: &str, conversation_id: &str, turn_id: &str,
+    proposal_id: &str, control: &AnalyticsControl) -> Result<Proposal> {
+    let item = selected(project,project_id,conversation_id,turn_id,proposal_id)?;
+    if item.run_status != Some(ProposalRunStatus::Succeeded) || item.evidence_id.is_none() {
+        return Err(error("result_unavailable", "This proposal has no successful recorded result."));
+    }
+    if item.preview.is_some() { return Ok(item); }
+    let execution_id = item.execution_id.as_deref().ok_or_else(storage_error)?;
+    let replay = analytics::get_execution_result_inner(project,execution_id,None,control)?;
+    let preview = bounded_preview(&replay).ok_or_else(||
+        error("result_limit", "The historical result cannot fit a bounded preview."))?;
+    let conn = connected(project,project_id)?;
+    conn.execute("UPDATE conversation_proposals SET result_preview_json=?1 WHERE id=?2
+        AND conversation_id=?3 AND turn_id=?4 AND execution_id=?5 AND run_status='succeeded'
+        AND result_preview_json IS NULL",
+        params![preview,proposal_id,conversation_id,turn_id,execution_id]).map_err(|_| storage_error())?;
+    selected(project,project_id,conversation_id,turn_id,proposal_id)
 }
 
 pub(crate) fn cancel(project: &Path, project_id: &str, conversation_id: &str, turn_id: &str,
@@ -690,6 +749,101 @@ mod tests {
         crate::open_project_inner(project.to_str().unwrap()).unwrap();
         assert!(list(&project,&project_id,&conversation_id).unwrap().iter()
             .all(|p| p.run_status == Some(ProposalRunStatus::Succeeded) && p.evidence_id.is_some()));
+    }
+
+    #[test]
+    fn result_preview_survives_reopen_and_pins_only_to_selected_conversation() {
+        let (project,project_id,conversation_id,turn,dataset,source) = setup();
+        let control = AnalyticsControl::default();
+        let proposal = propose(&project,&project_id,&conversation_id,&turn,
+            &response(&dataset,json!({"kind":"group","group_by":["Category"],
+                "aggregations":[{"op":"sum","column":"Amount","alias":"total"}],"limit":10}))).unwrap();
+        decide(&project,&project_id,&conversation_id,&turn,&proposal.id,&proposal.binding,true).unwrap();
+        let result = run(&project,&project_id,&conversation_id,&turn,&proposal.id,&proposal.binding,&control).unwrap();
+        let preview = result.preview.as_ref().unwrap();
+        assert_eq!(preview["rows"].as_array().unwrap().len(),2);
+        assert!(preview["rows"].to_string().contains("18"));
+        let execution_id = result.execution_id.unwrap();
+        context::set(&project,&project_id,&conversation_id,vec![context::Selection::AnalyticalResult { id:execution_id.clone() }]).unwrap();
+        let other = conversation::create(&project,&project_id).unwrap();
+        let conn = db(&project).unwrap();
+        assert!(context::assemble(&conn,&project_id,&other.summary.id,24*1024).unwrap().pins.is_empty());
+        let disclosed = context::assemble(&conn,&project_id,&conversation_id,24*1024).unwrap();
+        assert!(disclosed.markdown.contains("18"));
+        assert_eq!(serde_json::to_value(&disclosed.pins[0]).unwrap()["snapshot"]["table"]["rows"].as_array().unwrap().len(),2);
+        drop(conn);
+        fs::write(&source,"Category,Amount\nA,70\nA,11\nB,2\n").unwrap();
+        crate::open_project_inner(project.to_str().unwrap()).unwrap();
+        let conn = db(&project).unwrap();
+        let historical = context::assemble(&conn,&project_id,&conversation_id,24*1024).unwrap();
+        assert_eq!(serde_json::to_value(&historical.pins[0]).unwrap()["snapshot"]["status"],"stale");
+        assert!(historical.markdown.contains("18"));
+        assert_eq!(list(&project,&project_id,&conversation_id).unwrap()[0].preview.as_ref().unwrap(),preview);
+    }
+
+    #[test]
+    fn schema_twenty_one_adds_bounded_result_preview_storage() {
+        let (project,_,_,_,_,_) = setup();
+        let conn = db(&project).unwrap();
+        conn.execute_batch("ALTER TABLE conversation_proposals DROP COLUMN result_preview_json;
+            PRAGMA user_version=21;").unwrap();
+        drop(conn);
+        crate::open_project_inner(project.to_str().unwrap()).unwrap();
+        let conn = db(&project).unwrap();
+        let present: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('conversation_proposals')
+            WHERE name='result_preview_json')",[],|r|r.get(0)).unwrap();
+        assert!(present);
+        assert_eq!(conn.pragma_query_value::<i64,_>(None,"user_version",|r|r.get(0)).unwrap(),22);
+    }
+
+    #[test]
+    fn historical_preview_is_recovered_explicitly_with_conversation_scope() {
+        let (project,project_id,conversation_id,turn,dataset,_) = setup();
+        let control = AnalyticsControl::default();
+        let proposal = propose(&project,&project_id,&conversation_id,&turn,
+            &response(&dataset,json!({"kind":"rows","limit":10}))).unwrap();
+        decide(&project,&project_id,&conversation_id,&turn,&proposal.id,&proposal.binding,true).unwrap();
+        run(&project,&project_id,&conversation_id,&turn,&proposal.id,&proposal.binding,&control).unwrap();
+        let conn = db(&project).unwrap();
+        conn.execute("UPDATE conversation_proposals SET result_preview_json=NULL WHERE id=?1",[&proposal.id]).unwrap();
+        drop(conn);
+        let foreign = conversation::create(&project,&project_id).unwrap();
+        assert_eq!(pin_preview(&project,&project_id,&foreign.summary.id,&turn,&proposal.id,&control)
+            .unwrap_err().code,"proposal_missing");
+        let restored = pin_preview(&project,&project_id,&conversation_id,&turn,&proposal.id,&control).unwrap();
+        assert_eq!(restored.preview.as_ref().unwrap()["rows"].as_array().unwrap().len(),3);
+        assert_eq!(pin_preview(&project,&project_id,&conversation_id,&turn,&proposal.id,&control)
+            .unwrap().preview,restored.preview);
+    }
+
+    #[test]
+    fn complete_result_enters_session_registry_and_notebook_but_partial_does_not() {
+        let (project,project_id,conversation_id,turn,dataset,_) = setup();
+        let control = AnalyticsControl::default();
+        let complete = propose(&project,&project_id,&conversation_id,&turn,
+            &response(&dataset,json!({"kind":"group","group_by":["Category"],
+                "aggregations":[{"op":"sum","column":"Amount","alias":"total"}],"limit":10}))).unwrap();
+        decide(&project,&project_id,&conversation_id,&turn,&complete.id,&complete.binding,true).unwrap();
+        let finished = run(&project,&project_id,&conversation_id,&turn,&complete.id,&complete.binding,&control).unwrap();
+        let evidence_id = finished.evidence_id.unwrap();
+        let published = evidence::publish_result(&project,&evidence_id,"Analysis_test",&control).unwrap();
+        let published = serde_json::to_value(published).unwrap();
+        let result_id = published["result_id"].as_str().unwrap();
+        assert_eq!(list(&project,&project_id,&conversation_id).unwrap()[0].result_id.as_deref(),Some(result_id));
+        let attached = evidence::attach(&project,&evidence_id,None,Some("Conversation analysis")).unwrap();
+        assert_eq!(serde_json::to_value(attached).unwrap()["notebooks"].as_array().unwrap().len(),1);
+        let conn = db(&project).unwrap();
+        let registered: i64 = conn.query_row("SELECT COUNT(*) FROM named_results WHERE id=?1",[result_id],|r|r.get(0)).unwrap();
+        assert_eq!(registered,1);
+        drop(conn);
+
+        let partial = propose(&project,&project_id,&conversation_id,&turn,
+            &response(&dataset,json!({"kind":"rows","sort":[{"column":"Amount","direction":"desc","nulls":"last"}],"limit":1}))).unwrap();
+        decide(&project,&project_id,&conversation_id,&turn,&partial.id,&partial.binding,true).unwrap();
+        let partial = run(&project,&project_id,&conversation_id,&turn,&partial.id,&partial.binding,&control).unwrap();
+        assert_eq!(partial.preview.as_ref().unwrap()["has_more"],true);
+        assert_eq!(evidence::publish_result(&project,partial.evidence_id.as_deref().unwrap(),"Analysis_partial",&control)
+            .unwrap_err().code,"result_incomplete");
     }
 
     #[test]
