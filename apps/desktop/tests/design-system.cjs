@@ -52,9 +52,17 @@ function color(name) {
   assert.ok(value, `Missing six-digit color ${name}`);
   return luminance(value.slice(1));
 }
-for (const name of ['text', 'text-secondary', 'text-muted', 'text-subtle']) {
+for (const name of ['text', 'text-secondary', 'text-muted']) {
   assert.ok((color(name) + 0.05) / (color('hover') + 0.05) >= 4.5, `${name} must remain readable on the lightest surface`);
 }
+assert.ok((color('text-secondary') + 0.05) / (color('selected') + 0.05) >= 4.5,
+  'Secondary controls must remain readable on the selected surface');
+assert.ok((color('text-subtle') + 0.05) / (color('hover') + 0.05) < 3,
+  'The subtle tier is reserved for nonessential decoration');
+const contentRules = rules.replaceAll('.notebook-path-divider{color:var(--color-text-subtle)}', '')
+  .replaceAll('.breadcrumb-separator{color:var(--color-text-subtle);', '.breadcrumb-separator{');
+assert.doesNotMatch(contentRules, /(?:^|[;{])color:var\(--color-text-subtle\)/,
+  'The decorative subtle tier must not color application text');
 const foregrounds = ['text', 'text-secondary', 'text-muted', 'text-subtle'].map(color);
 assert.ok(foregrounds.every((value, index) => index === 0 || foregrounds[index - 1] > value),
   'Foreground roles must have distinct descending brightness');

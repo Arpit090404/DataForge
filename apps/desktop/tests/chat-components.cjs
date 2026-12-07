@@ -181,6 +181,17 @@ async function inspect() {
   const tabScreenshot = path.join(os.tmpdir(), 'dataforge-mode-tabs.png');
   fs.writeFileSync(tabScreenshot, Buffer.from(tabImage.result.data, 'base64'));
   process.stdout.write(`Mode tabs screenshot: ${tabScreenshot}\n`);
+  await call('Page.navigate', { url: 'http://127.0.0.1:1420/tests/typography-surfaces-preview.html' });
+  for (let attempt = 0; attempt < 100; attempt++) {
+    await pause(100);
+    const ready = await call('Runtime.evaluate', { expression: 'Boolean(document.querySelector(".data-table"))', returnByValue: true });
+    if (ready.result?.result?.value) break;
+    if (attempt === 99) throw Error('Explorer typography surface did not render');
+  }
+  const explorerImage = await call('Page.captureScreenshot', { format: 'png' });
+  const explorerScreenshot = path.join(os.tmpdir(), 'dataforge-type-explorer.png');
+  fs.writeFileSync(explorerScreenshot, Buffer.from(explorerImage.result.data, 'base64'));
+  process.stdout.write(`Explorer screenshot: ${explorerScreenshot}\n`);
   await call('Page.navigate', { url: 'http://127.0.0.1:1420/tests/typography-surfaces-preview.html?settings' });
   let typography;
   for (let attempt = 0; attempt < 100; attempt++) {
@@ -213,21 +224,25 @@ async function inspect() {
     if (typography) break;
   }
   if (!typography) throw Error('Typography surfaces did not render');
-  const [primary, secondary, muted, subtle] = typography.roles.map(value => {
+  const [primary, secondary, muted] = typography.roles.map(value => {
     const parts = value.match(/[\da-f]{2}/gi);
     return `rgb(${parts.map(part => parseInt(part, 16)).join(', ')})`;
   });
   if (typography.nav.color !== secondary || typography.nav.weight !== '600' ||
       typography.selected.color !== primary || typography.selected.weight !== '600' ||
-      typography.metadata.color !== subtle || typography.subtitle.color !== muted ||
+      typography.metadata.color !== muted || typography.subtitle.color !== muted ||
       typography.head.color !== secondary || typography.head.weight !== '600' ||
       typography.cell.color !== primary || typography.cell.weight !== '400' ||
       typography.inspector.color !== muted || typography.settingsLabel.color !== secondary ||
-      typography.settingsLabel.weight !== '600' || typography.hint.color !== subtle ||
+      typography.settingsLabel.weight !== '600' || typography.hint.color !== muted ||
       typography.disabled.color !== muted || typography.disabled.opacity !== '1' || typography.overflow) {
     throw Error(`Typography roles or state contrast drifted: ${JSON.stringify(typography)}`);
   }
   process.stdout.write('shell, explorer, inspector, settings, table, and disabled type roles: passed\n');
+  const typeImage = await call('Page.captureScreenshot', { format: 'png' });
+  const typeScreenshot = path.join(os.tmpdir(), 'dataforge-type-surfaces.png');
+  fs.writeFileSync(typeScreenshot, Buffer.from(typeImage.result.data, 'base64'));
+  process.stdout.write(`Typography screenshot: ${typeScreenshot}\n`);
   socket.close();
 }
 
