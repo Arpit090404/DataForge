@@ -170,7 +170,7 @@ export function ChatResultDelivery({ proposal, projectId, arrival, onDiscuss, on
         <PopoverTrigger render={<Button variant="icon" aria-label="Chart settings" title="Chart settings" disabled={chartBusy} />}>
           <Settings2 aria-hidden="true"/>
         </PopoverTrigger>
-        <PopoverContent><div className="chat-chart-settings"><PopoverTitle>Chart settings</PopoverTitle>
+        <PopoverContent className="chat-chart-settings-popover"><div className="chat-chart-settings"><PopoverTitle>Chart settings</PopoverTitle>
           <div className="chat-chart-controls">
         <ChoiceSelect aria-label="Chart type" size="small" items={chartKinds.map(item => ({ ...item,
           disabled: !!validateChart(preview, { ...chartConfig, kind: item.value }) }))} value={chartConfig.kind}

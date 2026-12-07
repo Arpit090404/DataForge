@@ -430,9 +430,12 @@ if (fixtureMode.has('verify')) {
       (await waitFor('chart switch', () => button('Chart view'))).click();
       await waitFor('saved chart config', () => chartSaved?.kind === recommended.toLowerCase());
       await waitFor('rendered chart', () => document.querySelector('.analytical-chart svg.recharts-surface'));
+      check(getComputedStyle(button('Table view')!).backgroundColor === 'rgba(0, 0, 0, 0)',
+        'Inactive result tab retained a filled rectangle');
       const nextKind = fixtureMode.has('chart-time') ? 'Area' : 'Donut';
       button('Chart settings')?.click();
-      await waitFor('chart settings popover', () => document.body.textContent?.includes('Chart settings'));
+      const settings = await waitFor('chart settings popover', () => document.querySelector<HTMLElement>('.chat-chart-settings-popover'));
+      check(settings.getBoundingClientRect().width <= 230, 'Chart settings popover remained too wide');
       button('Chart type')?.click();
       await waitFor('chart type options', () => document.querySelector('.base-select-popup'));
       const incompatible = [...document.querySelectorAll<HTMLElement>('[data-slot="select-item-text"]')]
