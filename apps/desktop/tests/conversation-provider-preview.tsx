@@ -291,6 +291,9 @@ if (fixtureMode.has('verify')) {
   function button(label: string) {
     return [...document.querySelectorAll('button')].find(button => (button.getAttribute('aria-label') ?? button.textContent?.trim()) === label);
   }
+  function menuItem(label: string) {
+    return [...document.querySelectorAll<HTMLElement>('[data-slot="menu-item"]')].find(item => item.textContent?.trim() === label);
+  }
   async function waitFor<T>(description: string, find: () => T | undefined | null | false): Promise<T> {
     for (let attempt = 0; attempt < 150; attempt++) {
       const value = find();
@@ -356,10 +359,14 @@ if (fixtureMode.has('verify')) {
   void (async () => {
     if (fixtureMode.has('result-partial')) {
       await waitFor('partial result', () => document.body.textContent?.includes('Partial preview'));
-      check(!!button('Save to Session Results')?.disabled, 'Partial result could be published as a complete table');
+      button('More result actions')?.click();
+      const publishAction = await waitFor('partial publication action', () => menuItem('Save to Session Results'));
+      check(publishAction.hasAttribute('data-disabled') || publishAction.getAttribute('aria-disabled') === 'true',
+        'Partial result could be published as a complete table');
+      button('More result actions')?.click();
       check(document.body.textContent?.includes('More matching rows may exist'), 'Missing operation limit notice');
       check(document.body.textContent?.includes('omits rows, columns, or long cell values'), 'Missing preview truncation notice');
-      (await waitFor('partial chart option', () => !button('Chart view')?.disabled && button('Chart view'))).click();
+      (await waitFor('partial chart option', () => button('Chart view')?.getAttribute('aria-disabled') !== 'true' && button('Chart view'))).click();
       await waitFor('partial chart rendered', () => document.querySelector('.analytical-chart svg.recharts-surface'));
       check(document.body.textContent?.includes('Partial preview') && document.body.textContent?.includes('omits rows, columns, or long cell values'),
         'Chart hid the partial or truncated data notice');
@@ -374,18 +381,29 @@ if (fixtureMode.has('verify')) {
     if (fixtureMode.has('result-delivery')) {
       const table = await waitFor('persisted result preview', () => document.querySelector<HTMLElement>('.chat-result-delivery [data-slot="table"]'));
       check(table.textContent?.includes('18') && table.textContent?.includes('Category'), 'Persisted result cells were not rendered');
-      button('Analytical evidence details')?.click();
+      check(!!document.querySelector('.chat-result-delivery [role="tablist"]') &&
+        button('Table view')?.getAttribute('role') === 'tab' && button('Chart view')?.getAttribute('role') === 'tab',
+        'Result view tabs are missing keyboard semantics');
+      check(button('Operation details')?.getAttribute('aria-expanded') === 'false', 'Completed operation parameters did not collapse');
+      button('Operation details')?.click();
+      await waitFor('expanded operation parameters', () => button('Operation details')?.getAttribute('aria-expanded') === 'true');
+      button('Operation details')?.click();
+      button('Result details')?.click();
       await waitFor('stable evidence ID', () => document.body.textContent?.includes('evidence-1'));
-      button('Open full result')?.click();
+      button('Result details')?.click();
+      button('Open Result')?.click();
       await waitFor('full result dialog', () => document.querySelector('[role="dialog"] [data-slot="table"]'));
       button('Close')?.click();
-      (await waitFor('Add to Notebook', () => button('Add to Notebook'))).click();
+      button('More result actions')?.click();
+      (await waitFor('Add to Notebook', () => menuItem('Add to Notebook'))).click();
       await waitFor('Notebook navigation', () => document.documentElement.dataset.notebook === 'notebook-1/block-1');
-      button('Save to Session Results')?.click();
+      button('More result actions')?.click();
+      (await waitFor('Save to Session Results', () => menuItem('Save to Session Results'))).click();
       await waitFor('session registry publication', () => document.documentElement.dataset.published === 'result-1');
-      button('Open Session Result')?.click();
+      button('More result actions')?.click();
+      (await waitFor('Open Session Result', () => menuItem('Open Session Result'))).click();
       check(document.documentElement.dataset.sessionResult === 'result-1', 'Session Result did not navigate');
-      button('Discuss Result')?.click();
+      button('Discuss')?.click();
       await waitFor('pinned result attachment', () => button('Remove Grouped summary'));
       const composer = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]')!;
       type(composer, 'What does this grouped result show?');
@@ -401,16 +419,20 @@ if (fixtureMode.has('verify')) {
       button('Open first')?.click();
       await waitFor('restored historical result', () => document.querySelector('.chat-result-delivery [data-slot="table"]'));
       await waitFor('restored result attachment', () => button('Remove Grouped summary'));
+      button('Result details')?.click();
+      await waitFor('restored result provenance', () => document.body.textContent?.includes('Evidence ID') && document.body.textContent?.includes('evidence-1'));
       return;
     }
     if (fixtureMode.has('chart-result') || fixtureMode.has('chart-time')) {
       await waitFor('persisted chartable result', () => document.querySelector('.chat-result-delivery [data-slot="table"]'));
       const recommended = fixtureMode.has('chart-time') ? 'Line' : 'Bar';
-      await waitFor('schema-based chart recommendation', () => document.body.textContent?.includes(`Suggested: ${recommended} chart`));
+      await waitFor('chart recommendation ready', () => button('Chart view')?.getAttribute('aria-disabled') !== 'true' && button('Chart view'));
       (await waitFor('chart switch', () => button('Chart view'))).click();
       await waitFor('saved chart config', () => chartSaved?.kind === recommended.toLowerCase());
       await waitFor('rendered chart', () => document.querySelector('.analytical-chart svg.recharts-surface'));
       const nextKind = fixtureMode.has('chart-time') ? 'Area' : 'Donut';
+      button('Chart settings')?.click();
+      await waitFor('chart settings popover', () => document.body.textContent?.includes('Chart settings'));
       button('Chart type')?.click();
       await waitFor('chart type options', () => document.querySelector('.base-select-popup'));
       const incompatible = [...document.querySelectorAll<HTMLElement>('[data-slot="select-item-text"]')]
@@ -421,6 +443,7 @@ if (fixtureMode.has('verify')) {
       option.click();
       await waitFor('changed chart persisted', () => chartSaved?.kind === nextKind.toLowerCase());
       await waitFor('selected chart rendered', () => document.querySelector(`.analytical-chart[aria-label^="${nextKind.toLowerCase()} chart"] svg.recharts-surface`));
+      button('Chart settings')?.click();
       button('Table view')?.click();
       await waitFor('table restored', () => document.querySelector('.chat-result-delivery [data-slot="table"]'));
       button('Open second')?.click();
@@ -428,7 +451,9 @@ if (fixtureMode.has('verify')) {
       check(!document.querySelector('.analytical-chart'), 'Chart leaked into another conversation');
       button('Open first')?.click();
       await waitFor('saved result reopened', () => document.querySelector('.chat-result-delivery [data-slot="table"]'));
-      (await waitFor('reopened chart switch', () => !button('Chart view')?.disabled && button('Chart view'))).click();
+      (await waitFor('reopened chart switch', () => button('Chart view')?.getAttribute('aria-disabled') !== 'true' && button('Chart view'))).click();
+      await waitFor('reopened chart rendered', () => document.querySelector('.analytical-chart svg.recharts-surface'));
+      button('Chart settings')?.click();
       await waitFor('reopened saved chart type', () => button('Chart type')?.textContent?.includes(nextKind));
       return;
     }
@@ -452,7 +477,7 @@ if (fixtureMode.has('verify')) {
       } else {
         await waitFor('completed tool', () => document.body.textContent?.includes('Analyzed selected dataset'));
         check(!button('Run analysis'), 'Successful proposal became runnable again');
-        (await waitFor('result details', () => button('Analyzed selected dataset'))).click();
+        (await waitFor('result details', () => button('Result details'))).click();
         await waitFor('stable evidence reference', () => document.body.textContent?.includes('evidence-1'));
         check(document.body.textContent?.includes('execution-1'), 'Execution provenance is missing');
       }
