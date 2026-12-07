@@ -7,6 +7,7 @@ import { Button } from './components/ui/button';
 import { Item, ItemActions, ItemContent, ItemDescription, ItemMedia, ItemTitle } from './components/ui/item';
 import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceIcon, TraceLine, TraceTitle } from './components/ui/trace';
 import { conversationError } from './conversations';
+import { ChatResultDelivery, type ResultPreview } from './ChatResultDelivery';
 
 type Filter = { op: string; column?: string; value?: string; conditions?: Filter[] };
 type Request = {
@@ -22,6 +23,7 @@ export type AnalyticalProposal = {
   status: 'pending' | 'approved' | 'rejected' | 'invalidated'; binding: string; decided_at: string | null;
   run_status: 'claimed' | 'running' | 'cancel_requested' | 'succeeded' | 'failed' | 'cancelled' | 'interrupted' | null;
   step_id: string | null; execution_id: string | null; evidence_id: string | null;
+  result_id: string | null; preview: ResultPreview | null;
   run_error: string | null; result_row_count: number | null;
 };
 
@@ -44,10 +46,14 @@ function detail(label: string, value: string, muted = false) {
   </div>;
 }
 
-export function ChatProposal({ proposal, datasetName, busy, starting, cancelling, onDecide, onRun, onCancel }: {
-  proposal: AnalyticalProposal; datasetName: string; busy: boolean; starting: boolean; cancelling: boolean;
+export function ChatProposal({ proposal, projectId, datasetName, busy, starting, cancelling, onDecide, onRun, onCancel,
+  onDiscuss, onPublished, onNotebook, onOpenSessionResult, onPreviewLoaded }: {
+  proposal: AnalyticalProposal; projectId: string; datasetName: string; busy: boolean; starting: boolean; cancelling: boolean;
   onDecide: (proposal: AnalyticalProposal, approve: boolean) => void;
   onRun: (proposal: AnalyticalProposal) => void; onCancel: (proposal: AnalyticalProposal) => void;
+  onDiscuss: (proposal: AnalyticalProposal) => void; onPublished: (id: string) => void;
+  onNotebook: (notebookId: string, blockId: string) => void; onOpenSessionResult: (id: string) => void;
+  onPreviewLoaded: () => void;
 }) {
   const request = proposal.request;
   const label = request.kind === 'rows' ? 'View rows' : 'Summarize groups';
@@ -84,6 +90,9 @@ export function ChatProposal({ proposal, datasetName, busy, starting, cancelling
         {(['claimed', 'running'] as const).includes(proposal.run_status as 'claimed' | 'running') &&
           <Button size="small" variant="secondary" disabled={cancelling} onClick={() => onCancel(proposal)}>Stop analysis</Button>}
       </Trace>}
+      {proposal.run_status === 'succeeded' && <ChatResultDelivery proposal={proposal} projectId={projectId} onDiscuss={onDiscuss}
+        onPublished={onPublished} onNotebook={onNotebook} onOpenSessionResult={onOpenSessionResult}
+        onPreviewLoaded={onPreviewLoaded}/>}
     </ItemContent>
   </Item>;
 }
@@ -178,11 +187,15 @@ export function useChatProposals(projectId: string | undefined, conversationId: 
       });
       if (currentKey.current === key) setItems(previous => previous.map(item => item.id === finished.id ? finished : item));
     } catch (cause) {
-      if (currentKey.current === key) setError(conversationError(cause));
+      let message = conversationError(cause);
       try {
         const refreshed = await invoke<AnalyticalProposal[]>('list_conversation_proposals_v1', { projectId, id: conversationId });
-        if (currentKey.current === key) setItems(refreshed);
-      } catch { /* Keep the execution error visible. */ }
+        if (currentKey.current === key) {
+          setItems(refreshed);
+          if (refreshed.some(item => item.id === proposal.id && ['failed', 'cancelled', 'interrupted'].includes(item.run_status ?? ''))) message = '';
+        }
+      } catch { /* Show the command error when saved state is unavailable. */ }
+      if (currentKey.current === key) setError(message);
     } finally { if (currentKey.current === key) setRunningId(null); }
   }
   async function cancel(proposal: AnalyticalProposal) {
@@ -198,5 +211,12 @@ export function useChatProposals(projectId: string | undefined, conversationId: 
       if (currentKey.current === key) setError(conversationError(cause));
     } finally { if (currentKey.current === key) setCancellingId(null); }
   }
-  return { items, error, busy, runningId, cancellingId, decide, run, cancel };
+  function refresh() {
+    if (!projectId || !conversationId) return;
+    const key = `${projectId}/${conversationId}`;
+    void invoke<AnalyticalProposal[]>('list_conversation_proposals_v1', { projectId, id: conversationId })
+      .then(value => { if (currentKey.current === key) setItems(value); },
+        cause => { if (currentKey.current === key) setError(conversationError(cause)); });
+  }
+  return { items, error, busy, runningId, cancellingId, decide, run, cancel, refresh };
 }

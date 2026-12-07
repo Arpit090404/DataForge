@@ -230,7 +230,8 @@ fn table(value: &Value, limitations: &mut Vec<&'static str>) -> Option<Value> {
         cells.len() == columns.len() && cells.iter().all(|cell| cell.is_string() || cell.is_null())
     }));
     if columns.is_empty() || !valid_rows { limitations.push("stored_table_unverifiable"); return None }
-    let truncated = rows.len() > PREVIEW_ROWS || value["has_more"] == true || value["truncated"] == true;
+    let truncated = rows.len() > PREVIEW_ROWS || value["has_more"] == true ||
+        value["truncated"] == true || value["preview_truncated"] == true;
     if truncated { limitations.push("stored_table_preview_partial"); }
     Some(json!({"columns":columns,"rows":rows.iter().take(PREVIEW_ROWS).collect::<Vec<_>>(),"truncated":truncated}))
 }
@@ -314,7 +315,21 @@ fn result(conn: &Connection, project: &str, id: &str) -> Result<Value> {
             record["table"] = json!(table(table_value, &mut limitations));
         }
     } else {
-        limitations.push("execution_rows_not_retained");
+        let saved: Option<String> = conn.query_row(
+            "SELECT p.result_preview_json FROM conversation_proposals p
+             WHERE p.execution_id=?1 AND p.conversation_id IN
+               (SELECT id FROM conversations WHERE project_id=?2)
+               AND p.run_status='succeeded'",
+            params![id,project], |r| r.get(0),
+        ).optional().map_err(|_| storage_error())?.flatten();
+        if let Some(raw) = saved {
+            match serde_json::from_str::<Value>(&raw) {
+                Ok(preview) if preview["schema_version"] == 1 => {
+                    record["table"] = json!(table(&preview,&mut limitations));
+                }
+                _ => limitations.push("stored_table_unverifiable"),
+            }
+        } else { limitations.push("execution_rows_not_retained"); }
     }
     Ok(finish(record, limitations))
 }

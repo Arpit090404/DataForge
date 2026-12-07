@@ -37,7 +37,7 @@ if (fixtureMode.has('citations')) {
       { evidence_id: unsupportedId, verified: false, selection: null, label: null, status: null },
     ] }];
 }
-const proposalMode = fixtureMode.has('proposals') || fixtureMode.has('proposal-run') || fixtureMode.has('proposal-cancel');
+const proposalMode = ['proposals', 'proposal-run', 'proposal-cancel', 'proposal-fail', 'proposal-reopen', 'result-delivery', 'result-historical', 'result-partial'].some(mode => fixtureMode.has(mode));
 if (proposalMode) {
   turns = [{ id: 'proposal-turn', conversation_id: id, status: 'completed', sequence: 1, schema_version: 1, created_at: now, updated_at: now }];
   messages = [{ id: 'proposal-answer', conversation_id: id, turn_id: 'proposal-turn', role: 'assistant', status: 'saved', sequence: 1,
@@ -61,8 +61,23 @@ const proposals: AnalyticalProposal[] = proposalMode ? [{
   status: 'pending', request: { kind: 'group', filters: { op: 'gt', column: 'Amount', value: '5' },
     sort: [{ column: 'total', direction: 'desc', nulls: 'last' }], group_by: ['Category'],
     aggregations: [{ op: 'sum', column: 'Amount', alias: 'total' }], limit: 10, offset: null },
-  run_status: null, step_id: null, execution_id: null, evidence_id: null, run_error: null, result_row_count: null,
+  run_status: null, step_id: null, execution_id: null, evidence_id: null, result_id: null, preview: null,
+  run_error: null, result_row_count: null,
 }] : [];
+const resultPreview = { schema_version: 1 as const,
+  columns: [{ name: 'Category', data_type: 'text' }, { name: 'total', data_type: 'integer' }],
+  rows: [['A', '18'], ['B', '2']], has_more: false, preview_truncated: false };
+if (fixtureMode.has('result-delivery') || fixtureMode.has('result-historical') || fixtureMode.has('result-partial')) {
+  proposals[0] = { ...proposals[0], status: 'approved', decided_at: now, run_status: 'succeeded',
+    step_id: 'step-1', execution_id: 'execution-1', evidence_id: 'evidence-1', result_row_count: 2,
+    preview: fixtureMode.has('result-historical') ? null : fixtureMode.has('result-partial')
+      ? { ...resultPreview, rows: [resultPreview.rows[0]], has_more: true, preview_truncated: true } : resultPreview };
+  attachments.push({ selection: { kind: 'analytical_result', id: 'execution-1' }, label: 'Grouped summary' });
+}
+if (fixtureMode.has('proposal-reopen')) proposals[0] = {
+  ...proposals[0], status: 'approved', decided_at: now, run_status: 'interrupted',
+  step_id: 'step-1', execution_id: 'execution-1', run_error: 'Execution was interrupted before completion.',
+};
 const detail = () => ({ ...summary, messages, turns });
 const callbacks = new Map<number, (event: unknown) => void>();
 let callbackId = 0;
@@ -86,14 +101,15 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
   },
   unregisterCallback: (handle: number) => callbacks.delete(handle),
   invoke: async (command: string, args?: Record<string, unknown>) => {
-    if (command !== 'probe_audit_codex_v1' && args?.projectId !== projectId) throw Error('Wrong fixture project');
-    if (command !== 'probe_audit_codex_v1' && command !== 'list_conversations_v1' && args?.id !== id && args?.id !== other.id) throw Error('Wrong fixture conversation');
+    const localResultCommand = ['get_execution_result', 'publish_investigation_evidence_result_v1', 'attach_investigation_evidence_v1'].includes(command);
+    if (command !== 'probe_audit_codex_v1' && !localResultCommand && args?.projectId !== projectId) throw Error('Wrong fixture project');
+    if (command !== 'probe_audit_codex_v1' && command !== 'list_conversations_v1' && !localResultCommand && args?.id !== id && args?.id !== other.id) throw Error('Wrong fixture conversation');
     switch (command) {
       case 'probe_audit_codex_v1': return {
         installed: true,
         models: [{ model: 'synthetic-model', display_name: 'Synthetic model', is_default: true }],
       };
-      case 'list_conversations_v1': return fixtureMode.has('attachments') ? [summary, other] : [summary];
+      case 'list_conversations_v1': return fixtureMode.has('attachments') || fixtureMode.has('result-delivery') ? [summary, other] : [summary];
       case 'open_conversation_v1': return args?.id === other.id ? { ...other, messages: [], turns: [] } : detail();
       case 'list_conversation_proposals_v1': return args?.id === id ? [...proposals] : [];
       case 'decide_conversation_proposal_v1': {
@@ -109,14 +125,34 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
         await new Promise(resolve => setTimeout(resolve, 900));
         proposals[0] = proposals[0].run_status === 'cancel_requested'
           ? { ...proposals[0], run_status: 'cancelled', run_error: 'The operation was cancelled.' }
-          : { ...proposals[0], run_status: 'succeeded', evidence_id: 'evidence-1', result_row_count: 2 };
-        if (proposals[0].run_status === 'cancelled') throw Error('The operation was cancelled.');
+          : fixtureMode.has('proposal-fail')
+          ? { ...proposals[0], run_status: 'failed', run_error: 'The local analytical engine could not complete.' }
+          : { ...proposals[0], run_status: 'succeeded', evidence_id: 'evidence-1', result_row_count: 2, preview: resultPreview };
+        if (proposals[0].run_status === 'cancelled' || proposals[0].run_status === 'failed') throw Error(proposals[0].run_error ?? 'Execution failed.');
         return proposals[0];
       }
       case 'cancel_conversation_proposal_v1': {
         if (args?.id !== id || args?.turnId !== 'proposal-turn' || args?.proposalId !== proposals[0]?.id || proposals[0].run_status !== 'running') throw Error('No running proposal');
         proposals[0] = { ...proposals[0], run_status: 'cancel_requested' };
         return proposals[0];
+      }
+      case 'get_execution_result': {
+        if (args?.executionId !== 'execution-1') throw Error('Wrong execution');
+        return { ...resultPreview, execution: { id: 'execution-1' } };
+      }
+      case 'pin_conversation_result_preview_v1': {
+        if (args?.projectId !== projectId || args?.id !== id || args?.turnId !== 'proposal-turn' || args?.proposalId !== 'proposal-1') throw Error('Wrong historical result scope');
+        proposals[0] = { ...proposals[0], preview: resultPreview };
+        return proposals[0];
+      }
+      case 'publish_investigation_evidence_result_v1': {
+        if (args?.evidenceId !== 'evidence-1') throw Error('Wrong evidence');
+        proposals[0] = { ...proposals[0], result_id: 'result-1' };
+        return { result_id: 'result-1', notebooks: [] };
+      }
+      case 'attach_investigation_evidence_v1': {
+        if (args?.evidenceId !== 'evidence-1' || args?.notebookId !== null) throw Error('Wrong Notebook attachment');
+        return { result_id: proposals[0].result_id, notebooks: [{ notebook_id: 'notebook-1', block_id: 'block-1' }] };
       }
       case 'get_conversation_context_state_v1': return { selected: selectedContext(String(args?.id)), limit: 8 };
       case 'get_conversation_turn_evidence_v1': return fixtureMode.has('sent-attachment') ? [{ evidence_id: evidenceId,
@@ -136,7 +172,7 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
           throw { code: 'conversation_provider_unverified', message: 'Codex Chat is unavailable until this installation has been verified.' };
         }
         const evidence = selectedContext(String(args?.id)).map(item => ({ ...item, limitations: ['record_truncated_by_context_budget'] }));
-        const markdown = evidence.length ? `## Selected analytical evidence\n${evidence.map(item => item.label).join('\n')}\n\n${args?.text}` : String(args?.text);
+        const markdown = evidence.length ? `## Selected analytical evidence\n${evidence.map(item => item.label + (item.selection.id === 'execution-1' ? `\n${JSON.stringify(resultPreview)}` : '')).join('\n')}\n\n${args?.text}` : String(args?.text);
         grant = { text: markdown, question: String(args?.text), token: 'fixture-grant-' + callbackId, revision: contextRevision };
         return { ...grant, evidence, model: args?.model, recipient: 'Synthetic recipient', includes_history: !args?.replaceThread };
       }
@@ -190,12 +226,15 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
 function Preview() {
   const conversations = useConversations(projectId, 1, error => { throw error; });
   return <div className="flex h-screen flex-col">
-    {fixtureMode.has('attachments') && <div>
+    {(fixtureMode.has('attachments') || fixtureMode.has('result-delivery')) && <div>
       <button type="button" onClick={() => conversations.open(id)}>Open first</button>
       <button type="button" onClick={() => conversations.open(other.id)}>Open second</button>
     </div>}
     <ChatWorkspace chat={{ ...conversations, start: () => {} }} datasets={[{ id: 'dataset', name: 'Sales.csv' }]}
-      onNavigateEvidence={() => { document.documentElement.dataset.navigated = 'true'; }}/>
+      onNavigateEvidence={() => { document.documentElement.dataset.navigated = 'true'; }}
+      onNotebookResult={(notebookId, blockId) => { document.documentElement.dataset.notebook = `${notebookId}/${blockId}`; }}
+      onOpenSessionResult={resultId => { document.documentElement.dataset.sessionResult = resultId; }}
+      onSessionResultPublished={resultId => { document.documentElement.dataset.published = resultId; }}/>
   </div>;
 }
 
@@ -271,7 +310,52 @@ if (fixtureMode.has('verify')) {
   }
 
   void (async () => {
-    if (fixtureMode.has('proposal-run') || fixtureMode.has('proposal-cancel')) {
+    if (fixtureMode.has('result-partial')) {
+      await waitFor('partial result', () => document.body.textContent?.includes('Partial preview'));
+      check(!!button('Save to Session Results')?.disabled, 'Partial result could be published as a complete table');
+      check(document.body.textContent?.includes('More matching rows may exist'), 'Missing operation limit notice');
+      check(document.body.textContent?.includes('omits rows, columns, or long cell values'), 'Missing preview truncation notice');
+      return;
+    }
+    if (fixtureMode.has('result-historical')) {
+      (await waitFor('historical preview action', () => button('Load historical preview'))).click();
+      const table = await waitFor('recovered result table', () => document.querySelector<HTMLElement>('.chat-result-delivery [data-slot="table"]'));
+      check(table.textContent?.includes('18'), 'Explicit historical preview did not show saved data');
+      return;
+    }
+    if (fixtureMode.has('result-delivery')) {
+      const table = await waitFor('persisted result preview', () => document.querySelector<HTMLElement>('.chat-result-delivery [data-slot="table"]'));
+      check(table.textContent?.includes('18') && table.textContent?.includes('Category'), 'Persisted result cells were not rendered');
+      button('Analytical evidence details')?.click();
+      await waitFor('stable evidence ID', () => document.body.textContent?.includes('evidence-1'));
+      button('Open full result')?.click();
+      await waitFor('full result dialog', () => document.querySelector('[role="dialog"] [data-slot="table"]'));
+      button('Close')?.click();
+      (await waitFor('Add to Notebook', () => button('Add to Notebook'))).click();
+      await waitFor('Notebook navigation', () => document.documentElement.dataset.notebook === 'notebook-1/block-1');
+      button('Save to Session Results')?.click();
+      await waitFor('session registry publication', () => document.documentElement.dataset.published === 'result-1');
+      button('Open Session Result')?.click();
+      check(document.documentElement.dataset.sessionResult === 'result-1', 'Session Result did not navigate');
+      button('Discuss Result')?.click();
+      await waitFor('pinned result attachment', () => button('Remove Grouped summary'));
+      const composer = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]')!;
+      type(composer, 'What does this grouped result show?');
+      (await waitFor('send action', () => !button('Send to Codex')?.disabled && button('Send to Codex'))).click();
+      const disclosed = await waitFor('fresh result disclosure', () => document.querySelector<HTMLElement>('pre[aria-label="Message to send"]'));
+      check(disclosed.textContent?.includes('18') && disclosed.textContent?.includes('Grouped summary'), 'Exact result data was not disclosed');
+      check(dispatches === 0 && !!button('Authorize and send')?.disabled, 'Discuss Result sent without fresh consent');
+      button('Cancel')?.click();
+      await waitFor('closed disclosure', () => !document.querySelector('pre[aria-label="Message to send"]'));
+      button('Open second')?.click();
+      await waitFor('separate conversation', () => document.querySelector('#chat-title')?.textContent === 'Second conversation');
+      check(!button('Remove Grouped summary') && !document.querySelector('.chat-result-delivery'), 'Result leaked to another conversation');
+      button('Open first')?.click();
+      await waitFor('restored historical result', () => document.querySelector('.chat-result-delivery [data-slot="table"]'));
+      await waitFor('restored result attachment', () => button('Remove Grouped summary'));
+      return;
+    }
+    if (['proposal-run', 'proposal-cancel', 'proposal-fail'].some(mode => fixtureMode.has(mode))) {
       await waitFor('proposal approval', () => button('Approve'));
       button('Approve')?.click();
       await waitFor('run action', () => button('Run analysis'));
@@ -281,6 +365,13 @@ if (fixtureMode.has('verify')) {
         (await waitFor('stop action', () => button('Stop analysis'))).click();
         await waitFor('cancelled tool', () => document.body.textContent?.includes('Analytical operation stopped'));
         check(!button('Run analysis'), 'Cancelled proposal became runnable again');
+      } else if (fixtureMode.has('proposal-fail')) {
+        await waitFor('failed tool', () => document.body.textContent?.includes('Analytical operation failed'));
+        check(!button('Run analysis'), 'Failed proposal became runnable again');
+        (await waitFor('failed details', () => button('Analytical operation failed'))).click();
+        await waitFor('failure reason', () => document.body.textContent?.includes('The local analytical engine could not complete.'));
+        await new Promise(resolve => setTimeout(resolve, 100));
+        check(!document.querySelector('[role="alert"]'), 'Saved failure was duplicated outside the execution Trace');
       } else {
         await waitFor('completed tool', () => document.body.textContent?.includes('Analyzed selected dataset'));
         check(!button('Run analysis'), 'Successful proposal became runnable again');
@@ -288,6 +379,13 @@ if (fixtureMode.has('verify')) {
         await waitFor('stable evidence reference', () => document.body.textContent?.includes('evidence-1'));
         check(document.body.textContent?.includes('execution-1'), 'Execution provenance is missing');
       }
+      return;
+    }
+    if (fixtureMode.has('proposal-reopen')) {
+      await waitFor('recovered interruption', () => document.body.textContent?.includes('Analytical operation interrupted'));
+      check(!button('Run analysis') && !button('Stop analysis'), 'Recovered proposal exposed an execution action');
+      (await waitFor('recovery details', () => button('Analytical operation interrupted'))).click();
+      await waitFor('interruption reason', () => document.body.textContent?.includes('Execution was interrupted before completion.'));
       return;
     }
     if (fixtureMode.has('proposals')) {
