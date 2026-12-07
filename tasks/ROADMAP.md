@@ -1,6 +1,6 @@
 # DataForge roadmap
 
-**Status:** Local Analytical Audit and guarded Codex advisory review are implemented and manually accepted. Guarded text Chat is enabled on Windows after live acceptance. Evidence linking and approved typed analysis are planned. ACP feasibility is paused.
+**Status:** Local Analytical Audit and guarded Codex advisory review are implemented and manually accepted. Guarded text Chat is enabled on Windows after two-turn live acceptance. Analytical context attachments and turn-scoped citation links are implemented; evidence-backed conversation acceptance and approved typed analysis remain open. App Server conversation work and ACP feasibility are paused.
 
 ## Existing foundation
 
@@ -22,8 +22,8 @@ Milestone 1 retains its historical foundation criteria. Trusted Notebook executi
 
 1. **Phase 7.2 — Durable offline conversations (implemented):** project SQLite schema 16 stores conversations, ordered messages, and typed turns. The Chats rail supports create, open, rename, and confirmed deletion. The composer saves questions and notes locally and the timeline restores saved messages on project reopen. Evidence links and provider sends belong to the following phases. See [progress.md](../progress.md) for verification.
 2. **Phase 7.3 — Guarded Codex exec turns (enabled on Windows):** exact disclosure and fresh subscription admission, bounded saved context in each subprocess, cancellation, atomic publication, and local recovery. Two separately authorized synthetic live turns passed semantic acceptance for the requested facts and continuity. See [progress.md](../progress.md) for measured usage and persistence checks.
-3. **Read-only evidence:** Phase 7.4.1 assembles and pins bounded, explicitly selected project records in the host disclosure. Phase 7.4.2 adds the searchable attachment picker and removable context chips. Phase 7.4.3 validates turn-scoped assistant citations and shows pinned historical previews with source navigation in Chat. Inspector evidence and analytical tools remain subsequent work. Preserve Notebook navigation and state.
-4. **Approved typed analysis:** add one narrow model proposal for the existing rows/group request, explicit analyst approval, host claim/execution, bounded result delivery, cancellation, and evidence linkage. Keep free-form SQL/Python and Notebook mutation unavailable to the model.
+3. **Read-only evidence (Phases 7.4.1–7.4.3 implemented):** The host assembles and pins bounded, explicitly selected project records; Chat has a searchable attachment picker and removable selections; turn-scoped assistant citations show pinned historical previews and source navigation. **Phase 7.4.4 — evidence-backed conversation acceptance (open):** verify the complete analyst flow, including accurate answers grounded in selected evidence, citation validity and unsupported claims, disclosure changes, stale or unavailable sources, multi-turn continuity, reopen behavior, and native Windows interaction. Inspector evidence remains subsequent work. Preserve Notebook navigation and state.
+4. **Analyst-approved typed analysis:** Phase 7.5.1 stores validated, inert rows/group proposals linked to a conversation turn from synthetic responses. The next phases add explicit analyst approval, host claim/execution, bounded result delivery, cancellation, and evidence linkage. No model-facing tool is enabled yet. Keep free-form SQL/Python and Notebook mutation unavailable to the model; Phase 7.4.4 live acceptance remains open.
 
 **Future optimization:** Profile disclosure preparation and provider admission. The two live fixtures took 21.66 s and 23.22 s through persistence, with 3.93 s and 4.99 s in Codex exec. Preserve fresh admission and consent checks when reducing latency.
 

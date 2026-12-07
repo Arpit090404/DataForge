@@ -16,7 +16,7 @@ Analysts, students, and researchers who author analyses and need to inspect thei
 
 DataForge is an analyst-controlled analytical workspace. Analysts author and run Notebook analyses, inspect sources and results, and manually request an Analytical Audit of selected cells. Analytical Audit combines local deterministic validation with optional, explicitly authorized AI advisory review to surface evidence-linked findings, uncertainties, and suggested corrections. An audit never certifies correctness.
 
-Chat saves questions and notes locally. Provider replies and evidence discussion are planned as part of conversational data investigation. A conversation does not initiate an audit, authorize execution, change cells, or expand an audit's scope.
+Chat saves project conversations and sends separately authorized questions through guarded Codex exec. Analysts can attach bounded analytical context and inspect validated, turn-scoped citations in replies. A conversation does not initiate an audit, authorize execution, change cells, or expand an audit's scope.
 
 ## Positioning
 
@@ -33,7 +33,7 @@ An analyst marks one or several Notebook cells as audit targets. The host sugges
 - Audit completion means the requested review finished; it is never a correctness certificate or proof of reproducibility.
 - Audit selection and provider disclosure are separate confirmations. Code, schemas, names, outputs, errors, and provenance may contain sensitive information.
 - Existing features include local projects, CSV inspection, typed DuckDB analytics, trusted-user Notebook SQL/Python, named results, and local investigation/evidence records. Trusted Python retains ordinary user privileges; no sandbox or complete Python lineage is claimed.
-- Analytical Audit, guarded Codex advisory review, and offline conversations are implemented. Codex App Server remains the initial conversation provider candidate. ACP feasibility is paused. See [progress.md](progress.md) for verification and remaining acceptance.
+- Analytical Audit, guarded Codex advisory review, durable conversations, guarded Windows Chat sends, analytical context attachments, and turn-scoped citations are implemented. Evidence-backed conversation acceptance and analyst-approved typed execution remain open. Codex App Server and ACP work are paused. See [progress.md](progress.md) for verification limits.
 
 ## Product Principles
 

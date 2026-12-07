@@ -202,6 +202,8 @@ The plus button opens the shared Combobox for Attach context and Save locally. I
 
 Send opens the Codex disclosure dialog with the exact outbound Markdown. The expandable Context sources list identifies the new message, any included conversation history, and selected evidence with available missing, stale, or truncated status. Authorization applies to the previewed turn. Saving locally adds the message to the transcript directly.
 
+Assistant citations to disclosed context appear as compact inline controls. Their hover cards show the historical pinned projection and current source status separately, with a navigation action when the source is available. Unsupported references remain visibly labeled. Native WebView2 interaction for these controls is still awaiting acceptance.
+
 ### AI Providers settings
 
 The title bar opens a compact AI Providers dialog. A narrow selected Codex row echoes the reference provider navigation, while divided detail rows show live diagnostic state, model catalog choices, usage windows, admission reasons, and the subscription confirmation. It uses existing shared controls and design tokens. The disclosure states that cloud inference uses the trusted local Codex harness, whose filesystem reads may extend beyond the audit package. Provider settings explains the safeguards and directs review authorization to the selected audit's disclosure.

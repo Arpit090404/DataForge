@@ -1,8 +1,8 @@
 # ADR 0003: Trusted Bring Your Own Harness
 
-- Status: Adopt the trusted, analyst-owned Codex harness and native ChatGPT subscription routing for standalone Analytical Audit, with guarded, user-managed spending controls. App Server remains a separate conversation candidate. Custom OAuth, ACP, and strict OS isolation are deferred.
+- Status: Adopt the trusted, analyst-owned Codex harness and native ChatGPT subscription routing for standalone Analytical Audit and separately authorized Chat turns, with guarded, user-managed spending controls. Chat uses Codex exec; App Server conversation work is paused. Custom OAuth, ACP, and strict OS isolation are deferred.
 - Date: 2026-11-12
-- Revised: 2026-12-05
+- Revised: 2026-12-07
 
 ## Current decision
 
@@ -24,11 +24,13 @@ The previous no-go applied to a package-only execution boundary. The trusted-har
 
 Before each audit request, the Rust host checks a single-use consent grant for the exact Markdown, recipient, model, verified account, and trusted harness. The analyst separately confirms that automatic credit reload is disabled. The host starts a fresh read-only Codex App Server diagnostic for the selected binary. It checks ChatGPT authentication, native subscription routing, restrictive effective configuration, and `account/rateLimits/read`. Admission requires `ordinaryUsageAllowed`, current usage windows with at least 15% remaining in every reported applicable bucket, and explicit metadata showing no purchased-credit balance or availability. Missing, malformed, expired, or unavailable account or usage information blocks admission. One active advisory review is permitted. Submissions use the existing 48 KiB context limit, low reasoning effort, standard service tier, and no automatic retry. Provider settings and the disclosure show typed block reasons.
 
+The pinned Codex 0.172 account protocol permits a credit balance string or `null`. A `null` balance is admissible only when `hasCredits` and `unlimited` are both explicitly false. Either true flag or a positive decimal balance blocks as purchased credits; a missing balance field, malformed decimal, or unsupported JSON type blocks as unavailable usage metadata. Apply this rule to the primary snapshot and every supplied limit bucket for both Audit and Chat.
+
 These safeguards reduce spending risk and cannot guarantee zero additional charges. Account status and credit settings can change after the check, and Codex provides no request-level refusal of purchased credits. The disclosure explains the residual risk before the analyst authorizes the review. Production reviews are enabled only through the consent and fresh admission gates. Development and acceptance tests require separate authorization for any live inference. [Codex 0.172 account protocol](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/app-server-protocol/src/protocol/v2/account.rs)
 
 ## Conversational milestone relationship (2026-12-05)
 
-[ADR 0013](0013-conversational-investigation.md) proposes installed Codex App Server for persistent conversation turns. This does not replace the implemented one-shot `codex exec` audit transport or weaken subscription-only routing and guarded spending admission. Each conversation send and provider-bound tool result needs its own disclosure and fresh route/usage check. App Server thread support and effective restrictions must be proven on a pinned installed version before release; T3 Code's broader orchestration and managed OAuth are not DataForge requirements.
+[ADR 0013](0013-conversational-investigation.md) adopts guarded one-shot `codex exec` for durable conversation turns; App Server integration is paused. This shares the audit transport without sharing audit grants. Each conversation send requires its own disclosure and fresh route/usage check; future provider-bound tool results require separate checks. Any resumed App Server work must prove thread support and effective restrictions on a pinned installed version before release. T3 Code's broader orchestration and managed OAuth are not DataForge requirements.
 
 ## Historical ACP decision
 
