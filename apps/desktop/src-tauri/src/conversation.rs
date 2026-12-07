@@ -10,6 +10,8 @@ use crate::{db, error, investigation, now, storage_error, Result};
 pub(super) mod context;
 #[path = "conversation_provider.rs"]
 pub(super) mod provider;
+#[path = "conversation_proposal.rs"]
+pub(super) mod proposal;
 
 const DEFAULT_TITLE: &str = "New conversation";
 const MAX_CONVERSATIONS: i64 = 200;

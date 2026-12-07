@@ -217,6 +217,13 @@ fn read_pins(conn: &Connection, id: &str, turn_id: &str) -> Result<Vec<Pin>> {
     }
 }
 
+pub(super) fn pinned_dataset_fingerprint(conn: &Connection, id: &str, turn_id: &str, dataset_id: &str) -> Result<Option<String>> {
+    Ok(read_pins(conn, id, turn_id)?.into_iter().find_map(|pin| match pin.selection {
+        Selection::Dataset { id } if id == dataset_id => pin.snapshot["source_fingerprint"].as_str().map(str::to_owned),
+        _ => None,
+    }))
+}
+
 pub(crate) fn citations(conn: &Connection, id: &str, turn_id: &str, text: &str) -> Result<Vec<Citation>> {
     let pins = read_pins(conn, id, turn_id)?;
     let mut found = Vec::new();

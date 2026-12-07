@@ -756,6 +756,18 @@ pub(super) fn preflight_typed_request(project: &Path, dataset_id: &str, request:
     if dataset.size_bytes > MAX_SOURCE_BYTES { return Err(error("dataset_limit", "This CSV exceeds the 64 MB analytical limit. Its preview remains available.")); }
     Ok(dataset)
 }
+pub(super) fn validate_proposed_request(project: &Path, dataset_id: &str, request: &AnalyticsRequest) -> Result<crate::Dataset> {
+    let dataset = preflight_typed_request(project, dataset_id, request)?;
+    let cancelled = AtomicBool::new(false);
+    let timed_out = AtomicBool::new(false);
+    let columns = infer_schema(Path::new(&dataset.path), &cancelled, &timed_out, Instant::now() + QUERY_DEADLINE)?;
+    compile_query(request, &columns, "proposal_source")?;
+    let (size, _, fingerprint) = source_info(Path::new(&dataset.path))?;
+    if size != dataset.size_bytes || fingerprint != dataset.fingerprint {
+        return Err(error("file_changed", "The CSV changed while validating this proposal."));
+    }
+    Ok(dataset)
+}
 fn run_analytics_recorded(project: &Path, dataset_id: &str, request: AnalyticsRequest,
     control: &AnalyticsControl, execution_id: String, link: Option<crate::investigation::AuthorizedLink>) -> Result<AnalyticsResult> {
     let dataset = preflight_typed_request(project, dataset_id, &request)?;

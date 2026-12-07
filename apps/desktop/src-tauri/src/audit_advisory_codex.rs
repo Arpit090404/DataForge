@@ -414,6 +414,34 @@ fn model_choices(response: &Value) -> Vec<ModelChoice> {
         }).collect()
 }
 
+fn credit_block(credits: &Value) -> Option<BlockReason> {
+    if !credits["hasCredits"].is_boolean() || !credits["unlimited"].is_boolean() {
+        return Some(BlockReason::UsageMissing);
+    }
+    if credits["hasCredits"] == true || credits["unlimited"] == true {
+        return Some(BlockReason::PurchasedCreditsAvailable);
+    }
+    match credits.get("balance") {
+        Some(Value::Null) => None,
+        Some(Value::String(balance)) => {
+            let mut digits = 0;
+            let mut dots = 0;
+            let mut positive = false;
+            for byte in balance.bytes() {
+                match byte {
+                    b'0'..=b'9' => { digits += 1; positive |= byte != b'0'; }
+                    b'.' => dots += 1,
+                    _ => return Some(BlockReason::UsageMissing),
+                }
+            }
+            if digits == 0 || dots > 1 { Some(BlockReason::UsageMissing) }
+            else if positive { Some(BlockReason::PurchasedCreditsAvailable) }
+            else { None }
+        }
+        _ => Some(BlockReason::UsageMissing),
+    }
+}
+
 fn usage_block(usage: &Value, account: &Value, now: i64) -> Option<BlockReason> {
     if !usage.is_object() || !usage["ordinaryUsageAllowed"].is_boolean() {
         return Some(BlockReason::UsageMissing);
@@ -425,18 +453,7 @@ fn usage_block(usage: &Value, account: &Value, now: i64) -> Option<BlockReason> 
     }
     let root = &usage["rateLimits"];
     if !root.is_object() { return Some(BlockReason::UsageMissing); }
-    let credits = &root["credits"];
-    if !credits["hasCredits"].is_boolean() || !credits["unlimited"].is_boolean()
-        || !credits["balance"].is_string() {
-        return Some(BlockReason::UsageMissing);
-    }
-    let Some(balance) = credits["balance"].as_str().and_then(|value| value.parse::<f64>().ok()) else {
-        return Some(BlockReason::UsageMissing);
-    };
-    if !balance.is_finite() || balance < 0.0 { return Some(BlockReason::UsageMissing); }
-    if credits["hasCredits"] == true || credits["unlimited"] == true || balance > 0.0 {
-        return Some(BlockReason::PurchasedCreditsAvailable);
-    }
+    if let Some(reason) = credit_block(&root["credits"]) { return Some(reason); }
     let mut snapshots = vec![root];
     if !usage["rateLimitsByLimitId"].is_null() {
         let Some(buckets) = usage["rateLimitsByLimitId"].as_object() else {
@@ -448,17 +465,7 @@ fn usage_block(usage: &Value, account: &Value, now: i64) -> Option<BlockReason> 
     for snapshot in snapshots {
         if !snapshot.is_object() { return Some(BlockReason::UsageMissing); }
         if !snapshot["credits"].is_null() {
-            let credits = &snapshot["credits"];
-            let Some(balance) = credits["balance"].as_str().and_then(|value| value.parse::<f64>().ok()) else {
-                return Some(BlockReason::UsageMissing);
-            };
-            if !credits["hasCredits"].is_boolean() || !credits["unlimited"].is_boolean()
-                || !balance.is_finite() || balance < 0.0 {
-                return Some(BlockReason::UsageMissing);
-            }
-            if credits["hasCredits"] == true || credits["unlimited"] == true || balance > 0.0 {
-                return Some(BlockReason::PurchasedCreditsAvailable);
-            }
+            if let Some(reason) = credit_block(&snapshot["credits"]) { return Some(reason); }
         }
         if snapshot["rateLimitReachedType"].is_string() || snapshot["spendControlReached"] == true {
             return Some(BlockReason::AllowanceLow);
@@ -958,6 +965,11 @@ mod tests {
         assert!(admit(&config, &other, &usage).is_err());
         usage["accountId"] = json!("account-2");
         assert_ne!(admit(&config, &other, &usage).unwrap(), initial);
+        usage["rateLimits"]["credits"]["balance"] = Value::Null;
+        assert!(admit(&config, &other, &usage).is_ok());
+        usage["rateLimits"]["credits"]["hasCredits"] = json!(true);
+        assert_eq!(admit(&config, &other, &usage).unwrap_err().code, "audit_provider_purchased_credits_available");
+        usage["rateLimits"]["credits"]["hasCredits"] = json!(false);
         usage["rateLimits"]["credits"]["balance"] = json!("5");
         assert_eq!(admit(&config, &other, &usage).unwrap_err().code, "audit_provider_purchased_credits_available");
     }
@@ -981,6 +993,46 @@ mod tests {
         assert_eq!(usage_block(&usage, &account, 1000), Some(BlockReason::PurchasedCreditsAvailable));
         usage["rateLimits"]["credits"]["balance"] = json!("0");
         usage["rateLimits"]["credits"]["hasCredits"] = json!(true);
+        assert_eq!(usage_block(&usage, &account, 1000), Some(BlockReason::PurchasedCreditsAvailable));
+    }
+
+    #[test]
+    fn usage_handles_documented_nullable_credit_balance_without_weakening_admission() {
+        let account = json!({"account":{"id":"account-1","type":"chatgpt"}});
+        for (balance, expected) in [
+            (json!("0"), None),
+            (json!("0.00"), None),
+            (Value::Null, None),
+            (json!("1.5"), Some(BlockReason::PurchasedCreditsAvailable)),
+            (json!(""), Some(BlockReason::UsageMissing)),
+            (json!("invalid"), Some(BlockReason::UsageMissing)),
+            (json!("-1"), Some(BlockReason::UsageMissing)),
+            (json!(0), Some(BlockReason::UsageMissing)),
+            (json!(false), Some(BlockReason::UsageMissing)),
+            (json!([]), Some(BlockReason::UsageMissing)),
+            (json!({}), Some(BlockReason::UsageMissing)),
+        ] {
+            let mut usage = healthy_usage();
+            usage["rateLimits"]["credits"]["balance"] = balance;
+            assert_eq!(usage_block(&usage, &account, 1000), expected, "balance: {}", usage["rateLimits"]["credits"]["balance"]);
+        }
+        let mut usage = healthy_usage();
+        usage["rateLimits"]["credits"].as_object_mut().unwrap().remove("balance");
+        assert_eq!(usage_block(&usage, &account, 1000), Some(BlockReason::UsageMissing));
+        for (flag, expected) in [
+            ("hasCredits", BlockReason::PurchasedCreditsAvailable),
+            ("unlimited", BlockReason::PurchasedCreditsAvailable),
+        ] {
+            let mut usage = healthy_usage();
+            usage["rateLimits"]["credits"]["balance"] = Value::Null;
+            usage["rateLimits"]["credits"][flag] = json!(true);
+            assert_eq!(usage_block(&usage, &account, 1000), Some(expected));
+        }
+        let mut usage = healthy_usage();
+        usage["rateLimitsByLimitId"] = json!({"other":{"credits":{
+            "hasCredits":false,"unlimited":false,"balance":null}}});
+        assert_eq!(usage_block(&usage, &account, 1000), None);
+        usage["rateLimitsByLimitId"]["other"]["credits"]["hasCredits"] = json!(true);
         assert_eq!(usage_block(&usage, &account, 1000), Some(BlockReason::PurchasedCreditsAvailable));
     }
 

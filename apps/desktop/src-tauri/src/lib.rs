@@ -18,7 +18,7 @@ mod conversation;
 #[cfg(test)]
 mod conversation_rpc;
 
-const SCHEMA_VERSION: i64 = 18;
+const SCHEMA_VERSION: i64 = 19;
 const MAX_SCAN_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_SCAN_ROWS: usize = 20_000;
 const MAX_COLUMNS: usize = 128;
@@ -110,6 +110,7 @@ fn db(project: &Path) -> Result<Connection> {
         if current < 16 { conversation::create_tables(&conn)?; }
         if current < 17 { conversation::provider::create_tables(&conn)?; }
         if current < 18 { conversation::context::create_tables(&conn)?; }
+        if current < 19 { conversation::proposal::create_tables(&conn)?; }
         conn.pragma_update(None, "user_version", SCHEMA_VERSION).map_err(|_| storage_error())?;
         conn.execute_batch("COMMIT").map_err(|_| storage_error())?;
     } else if version != SCHEMA_VERSION {
@@ -167,6 +168,7 @@ fn create_project_inner(name: &str, location: &str) -> Result<ProjectState> {
     conversation::create_tables(&conn)?;
     conversation::provider::create_tables(&conn)?;
     conversation::context::create_tables(&conn)?;
+    conversation::proposal::create_tables(&conn)?;
     conn.pragma_update(None, "user_version", SCHEMA_VERSION).map_err(|_| storage_error())?;
     conn.execute_batch("COMMIT").map_err(|_| storage_error())?;
     conn.execute("INSERT INTO project (id,name,created_at) VALUES (?1,?2,?3)",

@@ -112,7 +112,7 @@ The earlier evaluation ruled out the authenticated CLI under the then-required p
 
 ## Conversational successor (2026-12-05)
 
-Analytical Audit remains a separate manually scoped review. [ADR 0013](0013-conversational-investigation.md) and [the conversation specification](../CONVERSATIONAL_INVESTIGATION.md) propose project-owned dialogue, App Server continuity, independent per-turn disclosure, and explicitly approved typed analysis. Conversation may link to an audit or its stable evidence, but cannot reuse audit grants, create audit findings, or trigger a review. The audit lifecycle and `codex exec` transport remain in force.
+Analytical Audit remains a separate manually scoped review. [ADR 0013](0013-conversational-investigation.md) and [the conversation specification](../CONVERSATIONAL_INVESTIGATION.md) now govern project-owned dialogue through Codex exec, independent per-turn disclosure, and implemented turn-scoped evidence citations. Explicitly approved typed analysis remains planned; App Server continuity is paused. Conversation may link to an audit or its stable evidence, but cannot reuse audit grants, create audit findings, or trigger a review. The audit lifecycle and `codex exec` transport remain in force.
 
 ## Historical lifecycle context
 

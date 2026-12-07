@@ -527,6 +527,98 @@ mod tests {
         println!("completed and persisted expected synthetic answer: {answer}");
     }
 
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "each evidence-backed live turn needs separate authorization"]
+    fn installed_exec_evidence_acceptance() {
+        let stage = std::env::var("DATAFORGE_CHAT_EVIDENCE_STAGE").unwrap();
+        if stage == "probe" {
+            let diagnostic = serde_json::to_value(advisory::probe().unwrap()).unwrap();
+            println!("installed: {}; version: {}; authentication: {}; route: {}; blocking reasons: {}; usage windows: {}",
+                diagnostic["installed"], diagnostic["version"], diagnostic["authentication"],
+                diagnostic["route"], diagnostic["blocking_reasons"],
+                diagnostic["usage_windows"].as_array().map_or(0, Vec::len));
+            return;
+        }
+        let run = Uuid::parse_str(&std::env::var("DATAFORGE_CHAT_EVIDENCE_FIXTURE").unwrap()).unwrap();
+        let root = std::env::temp_dir().join(format!("dataforge-chat-evidence-{run}"));
+        let project = root.join("Evidence acceptance");
+        let model = "gpt-6.2-sol";
+        if stage == "prepare1" {
+            fs::create_dir(&root).unwrap();
+            let state = crate::create_project_inner("Evidence acceptance", root.to_str().unwrap()).unwrap();
+            let chat = create(&project, &state.project.id).unwrap();
+            let conn = connected(&project, &state.project.id).unwrap();
+            let notebook = crate::notebook::create_in_connection(&conn, "Synthetic figures").unwrap();
+            let block = crate::notebook::add_block_inner(&project, &notebook, "markdown",
+                "Synthetic QUILL-17 figures: first value 7; second value 11. These are test numbers, not real project data.",
+                None, None, None, None).unwrap();
+            let cell = serde_json::to_value(block).unwrap()["id"].as_str().unwrap().to_owned();
+            context::set(&project, &state.project.id, &chat.summary.id,
+                vec![context::Selection::NotebookCell { id: cell }]).unwrap();
+        }
+        let state = crate::open_project_inner(project.to_str().unwrap()).unwrap();
+        let chats = list(&project, &state.project.id).unwrap();
+        assert_eq!(chats.len(), 1);
+        let id = &chats[0].id;
+        let turn = if stage.ends_with('1') { 1 } else { 2 };
+        let question = if turn == 1 {
+            "Using the selected synthetic QUILL-17 figures, what is the sum of the two values? Cite the selected evidence with its exact bracketed ID."
+        } else {
+            "Using your previous answer, give the QUILL-17 label and twice that sum. Cite the same selected evidence with its exact bracketed ID."
+        };
+        let before = open(&project, &state.project.id, id).unwrap();
+        assert_eq!(before.turns.len(), turn - 1);
+        if turn == 2 {
+            assert!(matches!(before.turns[0].status, TurnStatus::Completed));
+            assert_eq!(before.messages.len(), 2);
+            let prior_refs = serde_json::to_value(&before.messages[1].citations).unwrap();
+            assert_eq!(prior_refs.as_array().unwrap().len(), 1);
+            assert_eq!(prior_refs[0]["verified"], true);
+        }
+        let conn = connected(&project, &state.project.id).unwrap();
+        let (markdown, includes_history, evidence) =
+            conversation_markdown(&conn, &state.project.id, id, question, false).unwrap();
+        assert_eq!(includes_history, turn == 2);
+        assert_eq!(evidence.pins.len(), 1);
+        let pins = serde_json::to_value(&evidence.pins).unwrap();
+        let evidence_id = pins[0]["evidence_id"].as_str().unwrap();
+        assert!(markdown.contains("first value 7; second value 11"));
+        assert!(markdown.contains(evidence_id));
+        if turn == 2 { assert!(markdown.contains(&before.messages[1].text)); }
+        let preview_file = root.join(format!("turn-{turn}-disclosure.md"));
+        if stage.starts_with("prepare") {
+            fs::write(&preview_file, &markdown).unwrap();
+            println!("recipient: {RECIPIENT}\nmodel: {model}\nexact disclosure:\n{markdown}");
+            return;
+        }
+        assert_eq!(stage, format!("send{turn}"));
+        assert_eq!(std::env::var("DATAFORGE_CHAT_RELOAD_DISABLED").as_deref(), Ok("confirmed"));
+        assert_eq!(fs::read_to_string(preview_file).unwrap(), markdown);
+        fs::OpenOptions::new().write(true).create_new(true)
+            .open(root.join(format!("turn-{turn}-attempted"))).unwrap();
+        let preview = prepare_guarded(|| Ok(project.clone()), &state.project.id, id,
+            question.into(), model.into(), false).unwrap_or_else(|cause| panic!("disclosure preflight blocked: {}", cause.code));
+        assert_eq!(preview.text, markdown);
+        assert_eq!(preview.recipient, RECIPIENT);
+        let result = start_guarded(|| Ok(project.clone()), &state.project.id, id,
+            &preview.token.to_string(), true, true, |_| {}, true)
+            .unwrap_or_else(|cause| panic!("send preflight blocked: {}", cause.code));
+        assert!(matches!(result.turns[turn - 1].status, TurnStatus::Completed));
+        crate::open_project_inner(project.to_str().unwrap()).unwrap();
+        let reopened = open(&project, &state.project.id, id).unwrap();
+        let answer = &reopened.messages[turn * 2 - 1];
+        let refs = serde_json::to_value(&answer.citations).unwrap();
+        assert_eq!(refs.as_array().unwrap().len(), 1);
+        assert_eq!(refs[0]["verified"], true);
+        assert_eq!(refs[0]["evidence_id"], evidence_id);
+        let pinned = serde_json::to_value(context::get_evidence_views(
+            &project, &state.project.id, id, &preview.token.to_string()).unwrap()).unwrap();
+        assert_eq!(pinned.as_array().unwrap().len(), 1);
+        assert_eq!(pinned[0]["evidence_id"], evidence_id);
+        println!("persisted turn {turn} answer: {}", answer.text);
+    }
+
     fn setup() -> (PathBuf, Grant) {
         let root = std::env::temp_dir().join(format!("dataforge-chat-test-{}", Uuid::new_v4()));
         fs::create_dir(&root).unwrap();
