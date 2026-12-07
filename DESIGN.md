@@ -12,8 +12,8 @@ colors:
   code-surface: "#181825"
   text: "#cdd6f4"
   text-secondary: "#bac2de"
-  text-muted: "#bac2de"
-  text-subtle: "#a6adc8"
+  text-muted: "#a6adc8"
+  text-subtle: "#949ab3"
   border: "#45475a"
   input-border: "#585b70"
   focus-ring: "#b4befe"
@@ -44,7 +44,7 @@ typography:
   component:
     fontFamily: '"Inter Variable", Inter, "Segoe UI", Arial, sans-serif'
     fontSize: "13px"
-    fontWeight: 550
+    fontWeight: 600
   body:
     fontFamily: '"Inter Variable", Inter, "Segoe UI", Arial, sans-serif'
     fontSize: "12px"
@@ -146,7 +146,7 @@ The palette uses Catppuccin Mocha surfaces, light Mocha text, and blue accents. 
 
 - **Workbench surfaces:** `app-bg` and `sidebar` share Mocha Base. `surface` uses Surface 0, and `surface-secondary` uses Mantle.
 - **Interactive surfaces:** `surface-elevated` and `hover` share Surface 0. `selected` uses Surface 1.
-- **Light text:** `text` leads. `text-secondary` and `text-muted` share Subtext 1, and `text-subtle` uses Subtext 0.
+- **Light text:** `text` leads working content, `text-secondary` uses Subtext 1 for navigation and labels, `text-muted` uses Subtext 0 for metadata, and `text-subtle` is a slightly lightened Overlay 2 for quiet hints that still meet 4.5:1 contrast on Surface 0. Selected Surface 1 options promote text to `text`.
 - **Working edges:** `border` and `input-border` define regions and editable fields. `code-surface` holds code content.
 
 ### Status
@@ -157,7 +157,7 @@ The palette uses Catppuccin Mocha surfaces, light Mocha text, and blue accents. 
 
 ## Typography
 
-The interface bundles Inter Variable and uses it for controls, metadata, technical paths, inline code, and reports, with Segoe UI and Arial as fallbacks. Notebook Code cell source, editors, and code output use Cascadia Code or Consolas. The frontmatter records the seven implemented size roles.
+The interface bundles Inter Variable and uses it for controls, metadata, technical paths, inline code, and reports, with Segoe UI and Arial as fallbacks. Notebook Code cell source, editors, and code output use Cascadia Code or Consolas. The frontmatter records the seven implemented size roles. Foreground tone carries most of the hierarchy: primary for active content and values, secondary for interface labels and navigation, muted for timestamps, types, sizes, provenance, and completed activity, and subtle for low-priority hints. Interface labels and controls use semibold 600; long-form reading, code, and analytical table values stay at 400.
 
 - **Title** (30 px): page-level empty states and prominent workspace headings.
 - **Section** (20 px): dialog and section headings.

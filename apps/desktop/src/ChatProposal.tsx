@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { ClipboardCheck, DatabaseZap } from 'lucide-react';
+import { cn } from 'cn';
 import { Badge } from './components/ui/badge';
 import { Button } from './components/ui/button';
 import { Item, ItemActions, ItemContent, ItemDescription, ItemMedia, ItemTitle } from './components/ui/item';
@@ -37,9 +38,9 @@ function filterText(filter: Filter): string {
   return `${column} ${operators[filter.op] ?? filter.op} ${filter.value ?? ''}`;
 }
 
-function detail(label: string, value: string) {
+function detail(label: string, value: string, muted = false) {
   return <div className="flex flex-wrap gap-x-2" key={label}>
-    <dt className="text-muted-foreground">{label}</dt><dd className="min-w-0 break-words">{value}</dd>
+    <dt className="text-muted-foreground">{label}</dt><dd className={cn('min-w-0 break-words', muted && 'text-muted-foreground')}>{value}</dd>
   </div>;
 }
 
@@ -61,7 +62,7 @@ export function ChatProposal({ proposal, datasetName, busy, starting, cancelling
       <ItemDescription className="line-clamp-none">Analytical proposal · analysis runs only when you select Run.</ItemDescription>
       <dl className="mt-2 flex flex-col gap-1 text-sm">
         {detail('Dataset', datasetName)}
-        {detail('Source revision', proposal.source_fingerprint.slice(0, 12))}
+        {detail('Source revision', proposal.source_fingerprint.slice(0, 12), true)}
         {request.filters && detail('Filters', filterText(request.filters))}
         {request.group_by.length > 0 && detail('Group by', request.group_by.join(', '))}
         {request.aggregations.length > 0 && detail('Summaries', request.aggregations.map(item =>
@@ -104,9 +105,9 @@ function ProposalTool({ proposal, starting }: { proposal: AnalyticalProposal; st
     </TraceCollapsibleTrigger><TraceCollapsibleContent>
       {status === 'succeeded' ? <dl className="flex flex-col gap-1 text-sm">
         {detail('Rows', String(proposal.result_row_count ?? 0))}
-        {proposal.execution_id && detail('Execution', proposal.execution_id)}
-        {proposal.evidence_id && detail('Evidence', proposal.evidence_id)}
-        {detail('Source revision', proposal.source_fingerprint)}
+        {proposal.execution_id && detail('Execution', proposal.execution_id, true)}
+        {proposal.evidence_id && detail('Evidence', proposal.evidence_id, true)}
+        {detail('Source revision', proposal.source_fingerprint, true)}
       </dl> : <p>{proposal.run_error ?? 'No result was published.'}</p>}
     </TraceCollapsibleContent></TraceCollapsible>;
   }

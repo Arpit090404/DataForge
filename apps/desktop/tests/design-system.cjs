@@ -55,4 +55,8 @@ function color(name) {
 for (const name of ['text', 'text-secondary', 'text-muted', 'text-subtle']) {
   assert.ok((color(name) + 0.05) / (color('hover') + 0.05) >= 4.5, `${name} must remain readable on the lightest surface`);
 }
+const foregrounds = ['text', 'text-secondary', 'text-muted', 'text-subtle'].map(color);
+assert.ok(foregrounds.every((value, index) => index === 0 || foregrounds[index - 1] > value),
+  'Foreground roles must have distinct descending brightness');
+assert.match(tokens, /--font-weight-semibold:600;/, 'Interface labels must use semibold 600');
 console.log('Design token checks passed.');
