@@ -18,7 +18,7 @@ mod conversation;
 #[cfg(test)]
 mod conversation_rpc;
 
-const SCHEMA_VERSION: i64 = 20;
+const SCHEMA_VERSION: i64 = 21;
 const MAX_SCAN_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_SCAN_ROWS: usize = 20_000;
 const MAX_COLUMNS: usize = 128;
@@ -112,6 +112,7 @@ fn db(project: &Path) -> Result<Connection> {
         if current < 18 { conversation::context::create_tables(&conn)?; }
         if current < 19 { conversation::proposal::create_tables(&conn)?; }
         if current < 20 { conversation::proposal::create_decision_columns(&conn)?; }
+        if current < 21 { conversation::proposal::create_execution_columns(&conn)?; }
         conn.pragma_update(None, "user_version", SCHEMA_VERSION).map_err(|_| storage_error())?;
         conn.execute_batch("COMMIT").map_err(|_| storage_error())?;
     } else if version != SCHEMA_VERSION {
@@ -171,6 +172,7 @@ fn create_project_inner(name: &str, location: &str) -> Result<ProjectState> {
     conversation::context::create_tables(&conn)?;
     conversation::proposal::create_tables(&conn)?;
     conversation::proposal::create_decision_columns(&conn)?;
+    conversation::proposal::create_execution_columns(&conn)?;
     conn.pragma_update(None, "user_version", SCHEMA_VERSION).map_err(|_| storage_error())?;
     conn.execute_batch("COMMIT").map_err(|_| storage_error())?;
     conn.execute("INSERT INTO project (id,name,created_at) VALUES (?1,?2,?3)",
@@ -184,6 +186,7 @@ fn open_project_inner(path: &str) -> Result<ProjectState> {
     conn.execute("UPDATE executions SET status='interrupted', completed_at=?1 WHERE status='running'", [now()])
         .map_err(|_| storage_error())?;
     investigation::recover(&conn)?;
+    conversation::proposal::recover(&conn, &project_path)?;
     audit::recover(&conn)?;
     audit::advisory::recover(&conn)?;
     conversation::provider::recover(&conn)?;
@@ -609,6 +612,24 @@ async fn decide_conversation_proposal_v1(project_id: String, id: String, turn_id
         &id, &turn_id, &proposal_id, &binding, approve)).await.map_err(|_| storage_error())?
 }
 #[tauri::command]
+async fn run_conversation_proposal_v1(project_id: String, id: String, turn_id: String,
+    proposal_id: String, binding: String, state: State<'_, ActiveProject>,
+    control: State<'_, analytics::AnalyticsControl>) -> Result<conversation::proposal::Proposal> {
+    let project = active(&state)?;
+    let control = control.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || conversation::proposal::run(&project,&project_id,
+        &id,&turn_id,&proposal_id,&binding,&control)).await.map_err(|_| storage_error())?
+}
+#[tauri::command]
+async fn cancel_conversation_proposal_v1(project_id: String, id: String, turn_id: String,
+    proposal_id: String, state: State<'_, ActiveProject>,
+    control: State<'_, analytics::AnalyticsControl>) -> Result<conversation::proposal::Proposal> {
+    let project = active(&state)?;
+    let control = control.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || conversation::proposal::cancel(&project,&project_id,
+        &id,&turn_id,&proposal_id,&control)).await.map_err(|_| storage_error())?
+}
+#[tauri::command]
 async fn rename_conversation_v1(project_id: String, id: String, title: String, state: State<'_, ActiveProject>) -> Result<conversation::ConversationSummary> {
     let project = active(&state)?;
     tauri::async_runtime::spawn_blocking(move || conversation::rename(&project, &project_id, &id, &title))
@@ -925,6 +946,7 @@ pub fn run() {
             add_block, update_block, update_result_block, delete_block, move_block, get_execution_result,
             list_conversations_v1, create_conversation_v1, open_conversation_v1,
             list_conversation_proposals_v1, decide_conversation_proposal_v1,
+            run_conversation_proposal_v1, cancel_conversation_proposal_v1,
             rename_conversation_v1, delete_conversation_v1, save_conversation_message_v1,
             prepare_conversation_turn_v1, start_conversation_turn_v1, stop_conversation_turn_v1,
             get_conversation_context_v1, set_conversation_context_v1, get_conversation_turn_evidence_v1,

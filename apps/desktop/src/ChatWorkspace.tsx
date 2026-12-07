@@ -197,7 +197,9 @@ export function ChatWorkspace({ chat, datasets, onAddSource, onNavigateEvidence 
                       {!user && turn?.status === 'completed' && <CompletedTurnTrace/>}
                       {!user && proposals.items.filter(item => item.turn_id === message.turn_id).map(item =>
                         <ChatProposal key={item.id} proposal={item} datasetName={datasets.find(dataset => dataset.id === item.dataset_id)?.name ?? item.dataset_id}
-                          busy={proposals.busy} onDecide={(proposal, approve) => void proposals.decide(proposal, approve)}/>)}
+                          busy={proposals.busy} starting={proposals.runningId === item.id} cancelling={proposals.cancellingId === item.id}
+                          onDecide={(proposal, approve) => void proposals.decide(proposal, approve)}
+                          onRun={proposal => void proposals.run(proposal)} onCancel={proposal => void proposals.cancel(proposal)}/>)}
                     </MessageContent>
                   </Message>
                 </MessageScrollerItem>;
