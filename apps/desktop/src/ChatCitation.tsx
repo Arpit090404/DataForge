@@ -66,7 +66,7 @@ function InlineCitation({ citation, pin, loadFailed, onNavigate }: {
     limitations: Array.isArray(pin.snapshot.limitations) ? pin.snapshot.limitations.filter((item): item is string => typeof item === 'string') : [] }) : [];
   if (pin && pin.current_status !== 'current') notices.unshift(pin.current_status === 'missing' ? 'Source unavailable' : pin.current_status === 'stale' ? 'Source changed' : 'Source unverified');
   return <HoverCard open={open} onOpenChange={setOpen}>
-    <HoverCardTrigger delay={10} closeDelay={100} onClick={() => setOpen(true)} render={<Button variant="secondary" size="xs" aria-label={`${label}, ${contextKinds[citation.selection!.kind]} citation`} />}>
+    <HoverCardTrigger delay={10} closeDelay={100} onClick={() => setOpen(true)} render={<Button type="button" variant="ghost" size="xs" className="chat-citation-link" aria-label={`${label}, ${contextKinds[citation.selection!.kind]} citation`} />}>
       {label}
     </HoverCardTrigger>
     <HoverCardContent className="flex w-64 flex-col gap-1 chat-citation-card">

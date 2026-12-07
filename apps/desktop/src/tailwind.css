@@ -30,6 +30,7 @@
   --color-muted-foreground: var(--color-text-muted);
   --color-destructive-foreground: var(--color-error-surface);
   --color-ring: var(--color-focus-ring);
+  --color-link: var(--color-link-foreground);
   --color-input: var(--color-input-border);
   --font-sans: var(--font-family-ui);
   --font-mono: var(--font-family-code);

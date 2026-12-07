@@ -18,7 +18,7 @@ mod conversation;
 #[cfg(test)]
 mod conversation_rpc;
 
-const SCHEMA_VERSION: i64 = 22;
+const SCHEMA_VERSION: i64 = 23;
 const MAX_SCAN_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_SCAN_ROWS: usize = 20_000;
 const MAX_COLUMNS: usize = 128;
@@ -114,6 +114,7 @@ fn db(project: &Path) -> Result<Connection> {
         if current < 20 { conversation::proposal::create_decision_columns(&conn)?; }
         if current < 21 { conversation::proposal::create_execution_columns(&conn)?; }
         if current < 22 { conversation::proposal::create_delivery_columns(&conn)?; }
+        if current < 23 { conversation::chart::create_tables(&conn)?; }
         conn.pragma_update(None, "user_version", SCHEMA_VERSION).map_err(|_| storage_error())?;
         conn.execute_batch("COMMIT").map_err(|_| storage_error())?;
     } else if version != SCHEMA_VERSION {
@@ -175,6 +176,7 @@ fn create_project_inner(name: &str, location: &str) -> Result<ProjectState> {
     conversation::proposal::create_decision_columns(&conn)?;
     conversation::proposal::create_execution_columns(&conn)?;
     conversation::proposal::create_delivery_columns(&conn)?;
+    conversation::chart::create_tables(&conn)?;
     conn.pragma_update(None, "user_version", SCHEMA_VERSION).map_err(|_| storage_error())?;
     conn.execute_batch("COMMIT").map_err(|_| storage_error())?;
     conn.execute("INSERT INTO project (id,name,created_at) VALUES (?1,?2,?3)",
@@ -607,6 +609,21 @@ async fn list_conversation_proposals_v1(project_id: String, id: String, state: S
         .await.map_err(|_| storage_error())?
 }
 #[tauri::command]
+async fn get_analytical_chart_v1(project_id: String, id: String, proposal_id: String,
+    execution_id: String, evidence_id: String, state: State<'_, ActiveProject>) -> Result<Option<conversation::chart::ChartSpec>> {
+    let project = active(&state)?;
+    tauri::async_runtime::spawn_blocking(move || conversation::chart::get(&project, &project_id, &id,
+        &proposal_id, &execution_id, &evidence_id)).await.map_err(|_| storage_error())?
+}
+#[tauri::command]
+async fn save_analytical_chart_v1(project_id: String, id: String, proposal_id: String,
+    execution_id: String, evidence_id: String, config: conversation::chart::ChartSpec,
+    state: State<'_, ActiveProject>) -> Result<conversation::chart::ChartSpec> {
+    let project = active(&state)?;
+    tauri::async_runtime::spawn_blocking(move || conversation::chart::save(&project, &project_id, &id,
+        &proposal_id, &execution_id, &evidence_id, config)).await.map_err(|_| storage_error())?
+}
+#[tauri::command]
 async fn pin_conversation_result_preview_v1(project_id: String, id: String, turn_id: String,
     proposal_id: String, state: State<'_, ActiveProject>,
     control: State<'_, analytics::AnalyticsControl>) -> Result<conversation::proposal::Proposal> {
@@ -957,7 +974,8 @@ pub fn run() {
             list_notebooks, get_notebook, get_notebook_code_outputs, clear_notebook_code_outputs, notebook_output_usage, cleanup_notebook_outputs, create_notebook, rename_notebook, delete_notebook,
             add_block, update_block, update_result_block, delete_block, move_block, get_execution_result,
             list_conversations_v1, create_conversation_v1, open_conversation_v1,
-            list_conversation_proposals_v1, decide_conversation_proposal_v1,
+            list_conversation_proposals_v1, get_analytical_chart_v1, save_analytical_chart_v1,
+            decide_conversation_proposal_v1,
             run_conversation_proposal_v1, cancel_conversation_proposal_v1,
             rename_conversation_v1, delete_conversation_v1, save_conversation_message_v1,
             prepare_conversation_turn_v1, start_conversation_turn_v1, stop_conversation_turn_v1,

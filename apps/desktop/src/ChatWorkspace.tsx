@@ -126,13 +126,61 @@ export function ChatWorkspace({ chat, datasets, onAddSource, onNavigateEvidence,
   const viewport = useRef<HTMLDivElement>(null);
   const thread = useRef<HTMLDivElement>(null);
   const followBottom = useRef(true);
-  const scrollHeight = useRef(0);
+  const scrollAnimation = useRef<number | null>(null);
+  const seen = useRef<{ conversation: string; messages: Set<string>; proposals: Map<string, string> }>({ conversation: '', messages: new Set(), proposals: new Map() });
+  const arriving = useRef<{ responses: Set<string>; proposals: Set<string>; results: Set<string> }>({ responses: new Set(), proposals: new Set(), results: new Set() });
+  const recentTurn = useRef<string | null>(null);
+  const [hiddenDraftToken, setHiddenDraftToken] = useState<string | null>(null);
   const stopButton = useRef<HTMLButtonElement>(null);
   const promptActions = useRef<HTMLButtonElement>(null);
   const priorReply = useRef(false);
   const reply = chat.reply;
   const replyToken = reply?.token;
   const empty = active?.messages.length === 0 && !reply;
+  if (active && seen.current.conversation !== active.id) {
+    seen.current = { conversation: active.id, messages: new Set(active.messages.map(message => message.id)),
+      proposals: new Map(proposals.items.map(item => [item.id, item.run_status ?? item.status])) };
+    arriving.current = { responses: new Set(), proposals: new Set(), results: new Set() };
+    recentTurn.current = null;
+  }
+  if (replyToken) recentTurn.current = replyToken;
+  active?.messages.filter(message => message.role === 'assistant' && message.turn_id === recentTurn.current &&
+    !seen.current.messages.has(message.id)).forEach(message => arriving.current.responses.add(message.id));
+  proposals.items.filter(item => item.turn_id === recentTurn.current && !seen.current.proposals.has(item.id))
+    .forEach(item => arriving.current.proposals.add(item.id));
+  proposals.items.filter(item => item.run_status === 'succeeded' && seen.current.proposals.has(item.id) &&
+    seen.current.proposals.get(item.id) !== 'succeeded').forEach(item => arriving.current.results.add(item.id));
+  useLayoutEffect(() => {
+    active?.messages.forEach(message => seen.current.messages.add(message.id));
+    proposals.items.forEach(item => seen.current.proposals.set(item.id, item.run_status ?? item.status));
+  }, [active?.messages, proposals.items]);
+  useEffect(() => {
+    if (!hiddenDraftToken || !active) return;
+    if (context.ready && !context.value?.selected.length) { setHiddenDraftToken(null); return; }
+    if (!reply && !active.turns.some(turn => turn.id === hiddenDraftToken)) setHiddenDraftToken(null);
+  }, [hiddenDraftToken, reply, active, context.ready, context.value]);
+  const draftAttachments = hiddenDraftToken ? [] : context.value?.selected ?? [];
+  function scrollToLatest(instant = false) {
+    const node = viewport.current;
+    if (!node) return;
+    if (scrollAnimation.current !== null) cancelAnimationFrame(scrollAnimation.current);
+    scrollAnimation.current = null;
+    if (instant || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      node.scrollTop = node.scrollHeight;
+      return;
+    }
+    const start = performance.now();
+    const from = node.scrollTop;
+    if (node.scrollHeight - node.clientHeight - from < 1) return;
+    const step = (time: number) => {
+      const progress = Math.min(1, (time - start) / 280);
+      const ease = 1 - (1 - progress) ** 3;
+      node.scrollTop = from + (node.scrollHeight - node.clientHeight - from) * ease;
+      if (progress < 1 && followBottom.current) scrollAnimation.current = requestAnimationFrame(step);
+      else { scrollAnimation.current = null; node.scrollTop = node.scrollHeight; }
+    };
+    scrollAnimation.current = requestAnimationFrame(step);
+  }
   useEffect(() => {
     let live = true;
     void invoke<CodexDiagnostic>('probe_audit_codex_v1').then(diagnostic => {
@@ -145,36 +193,36 @@ export function ChatWorkspace({ chat, datasets, onAddSource, onNavigateEvidence,
   useLayoutEffect(() => {
     followBottom.current = true;
     setAtBottom(true);
-    const node = viewport.current;
-    if (node) node.scrollTop = node.scrollHeight;
+    scrollToLatest(true);
   }, [active?.id]);
   useEffect(() => {
     const node = viewport.current;
     const content = thread.current;
     if (!node || !content) return;
     const onScroll = () => {
-      if (followBottom.current && scrollHeight.current !== node.scrollHeight) {
-        scrollHeight.current = node.scrollHeight;
-        node.scrollTop = node.scrollHeight;
-        return;
-      }
+      if (scrollAnimation.current !== null) return;
       const close = node.scrollHeight - node.scrollTop - node.clientHeight < 80;
       followBottom.current = close;
       setAtBottom(close);
     };
-    const resize = new ResizeObserver(() => {
-      if (followBottom.current) node.scrollTop = node.scrollHeight;
-      scrollHeight.current = node.scrollHeight;
-    });
+    const cancelFollow = () => {
+      if (scrollAnimation.current !== null) cancelAnimationFrame(scrollAnimation.current);
+      scrollAnimation.current = null;
+      followBottom.current = false;
+    };
+    const resize = new ResizeObserver(() => { if (followBottom.current) scrollToLatest(); });
     node.addEventListener('scroll', onScroll, { passive: true });
+    node.addEventListener('wheel', cancelFollow, { passive: true });
+    node.addEventListener('touchstart', cancelFollow, { passive: true });
     resize.observe(content);
-    node.scrollTop = node.scrollHeight;
-    scrollHeight.current = node.scrollHeight;
-    return () => { node.removeEventListener('scroll', onScroll); resize.disconnect(); };
+    scrollToLatest(true);
+    return () => { node.removeEventListener('scroll', onScroll); node.removeEventListener('wheel', cancelFollow);
+      node.removeEventListener('touchstart', cancelFollow);
+      resize.disconnect(); if (scrollAnimation.current !== null) cancelAnimationFrame(scrollAnimation.current);
+      scrollAnimation.current = null; };
   }, [active?.id, empty]);
   useLayoutEffect(() => {
-    const node = viewport.current;
-    if (node && followBottom.current) node.scrollTop = node.scrollHeight;
+    if (followBottom.current) scrollToLatest();
   }, [active?.messages.length, replyToken, reply?.stage, proposals.items]);
   useLayoutEffect(() => {
     setDisclosure(null);
@@ -254,7 +302,7 @@ export function ChatWorkspace({ chat, datasets, onAddSource, onNavigateEvidence,
                 const turn = active.turns.find(turn => turn.id === message.turn_id);
                 const user = message.role === 'user';
                 return <MessageScrollerItem key={message.id} messageId={message.id}>
-                  <Message align={user ? 'end' : 'start'} className="chat-message" data-role={message.role}>
+                  <Message align={user ? 'end' : 'start'} className="chat-message" data-role={message.role} data-arrival={arriving.current.responses.has(message.id) ? 'response' : undefined}>
                     <MessageContent>
                       <MessageHeader className="chat-message-meta">
                         <time dateTime={message.created_at} title={new Date(message.created_at).toLocaleString()}>
@@ -271,6 +319,7 @@ export function ChatWorkspace({ chat, datasets, onAddSource, onNavigateEvidence,
                         <Button size="xs" variant="ghost" disabled={!!chat.draft} onClick={() => { chat.setDraft(message.text); composer.current?.focus(); }}>Copy to composer</Button>}
                       {!user && proposals.items.filter(item => item.turn_id === message.turn_id).map(item =>
                         <ChatProposal key={item.id} proposal={item} projectId={active.project_id} datasetName={datasets.find(dataset => dataset.id === item.dataset_id)?.name ?? item.dataset_id}
+                          arrival={arriving.current.proposals.has(item.id)} resultArrival={arriving.current.results.has(item.id)}
                           busy={proposals.busy} starting={proposals.runningId === item.id} cancelling={proposals.cancellingId === item.id}
                           onDecide={(proposal, approve) => void proposals.decide(proposal, approve)}
                           onRun={proposal => void proposals.run(proposal)} onCancel={proposal => void proposals.cancel(proposal)}
@@ -300,7 +349,7 @@ export function ChatWorkspace({ chat, datasets, onAddSource, onNavigateEvidence,
           {!atBottom && <Button type="button" variant="secondary" size="small" className="chat-jump-bottom" data-slot="message-scroller-button"
             aria-label="Jump to latest message" onClick={() => {
               followBottom.current = true;
-              if (viewport.current) viewport.current.scrollTop = viewport.current.scrollHeight;
+              scrollToLatest();
               setAtBottom(true);
             }}><ArrowDown aria-hidden="true"/> Latest</Button>}
         </MessageScroller>
@@ -324,9 +373,8 @@ export function ChatWorkspace({ chat, datasets, onAddSource, onNavigateEvidence,
           ? 'Analyze requests a typed rows or grouped summary proposal. You approve and run it separately.'
           : 'Attach a dataset as selected context to request a typed analytical proposal.'}</p>}
         <InputGroup>
-          {!!context.value?.selected.length && <InputGroupAddon align="block-start" className="chat-persistent-context">
-            <span className="chat-context-caption">Draft attachments · pinned when sent or saved</span>
-            <ChatContextAttachments items={context.value.selected} disabled={!context.ready || chat.pending || !!reply} onRemove={item => {
+          {!!draftAttachments.length && <InputGroupAddon align="block-start" className="chat-persistent-context">
+            <ChatContextAttachments items={draftAttachments} disabled={!context.ready || chat.pending || !!reply} onRemove={item => {
               promptActions.current?.focus();
               toggleContext(item);
             }}/>
@@ -390,6 +438,7 @@ export function ChatWorkspace({ chat, datasets, onAddSource, onNavigateEvidence,
           (grant.evidence ?? []).map(evidence => context.value?.selected.find(item => contextKey(item.selection) === contextKey(evidence.selection))?.label ?? evidence.selection.kind),
           disclosure.question, context.refresh)) {
           followBottom.current = true;
+          setHiddenDraftToken(grant.token);
           setDisclosure(null);
         }
       }}/>}

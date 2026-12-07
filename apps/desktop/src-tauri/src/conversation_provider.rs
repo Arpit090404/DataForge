@@ -689,6 +689,26 @@ mod tests {
         assert_eq!(rows[0][1].as_str().unwrap().parse::<f64>().unwrap(), 30.0);
         assert_eq!(rows[1][0], "Snack Foods");
         assert_eq!(rows[1][1].as_str().unwrap().parse::<f64>().unwrap(), 20.0);
+        let chart: crate::conversation::chart::ChartSpec = serde_json::from_value(json!({
+            "schema_version":1,"kind":"bar","category":"Item_Type","value":"total_revenue",
+            "x_label":"Item type","y_label":"Revenue","show_legend":true
+        })).unwrap();
+        let execution_id = result["execution_id"].as_str().unwrap();
+        let evidence_id = result["evidence_id"].as_str().unwrap();
+        let proposal_id = item["id"].as_str().unwrap();
+        let saved_chart = crate::conversation::chart::save(&grant.project, &grant.project_id,
+            &grant.conversation_id, proposal_id, execution_id, evidence_id, chart.clone()).unwrap();
+        assert_eq!(saved_chart, chart);
+        assert_eq!(crate::conversation::chart::get(&grant.project, &grant.project_id,
+            &grant.conversation_id, proposal_id, execution_id, evidence_id).unwrap(), Some(chart.clone()));
+        assert!(crate::conversation::chart::save(&grant.project, &grant.project_id,
+            "another-conversation", proposal_id, execution_id, evidence_id, chart.clone()).is_err());
+        let invalid: crate::conversation::chart::ChartSpec = serde_json::from_value(json!({
+            "schema_version":1,"kind":"line","category":"Item_Type","value":"total_revenue",
+            "x_label":"Item type","y_label":"Revenue","show_legend":true
+        })).unwrap();
+        assert_eq!(crate::conversation::chart::save(&grant.project, &grant.project_id,
+            &grant.conversation_id, proposal_id, execution_id, evidence_id, invalid).unwrap_err().code, "invalid_chart_config");
     }
 
     #[test]

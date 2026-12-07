@@ -50,7 +50,7 @@ async function inspect() {
   });
   await call('Page.enable');
 
-  for (const mode of ['empty', 'analyze', 'bigmart', 'analyze-invalid', 'citations', 'attachments&actions-menu', 'attachments&tile', 'attachments', 'sent-attachment', 'blocked', 'disclosure', 'replace', 'cancel', 'failed', 'preflight', 'long', 'proposals', 'proposal-run', 'proposal-cancel', 'proposal-fail', 'proposal-reopen', 'result-delivery', 'result-historical', 'result-partial']) {
+  for (const mode of ['empty', 'analyze', 'bigmart', 'analyze-invalid', 'citations', 'attachment-wrap', 'attachments&actions-menu', 'attachments&tile', 'attachments', 'sent-attachment', 'blocked', 'disclosure', 'replace', 'cancel', 'failed', 'preflight', 'long', 'proposals', 'proposal-run', 'proposal-cancel', 'proposal-fail', 'proposal-reopen', 'result-delivery', 'result-historical', 'result-partial', 'chart-result', 'chart-time']) {
     const url = `http://127.0.0.1:1420/tests/conversation-provider-preview.html?${mode}&verify`;
     await call('Page.navigate', { url });
     let result;
@@ -68,7 +68,7 @@ async function inspect() {
       throw Error(`${mode}: ${result?.failure ?? 'timed out'}\n${detail.result?.result?.value ?? ''}`);
     }
     process.stdout.write(`${mode}: passed\n`);
-    if (mode === 'bigmart' || mode === 'proposal-run' || mode === 'proposal-fail' || mode === 'proposal-reopen' || mode === 'result-delivery') {
+    if (mode === 'bigmart' || mode === 'proposal-run' || mode === 'proposal-fail' || mode === 'proposal-reopen' || mode === 'result-delivery' || mode === 'chart-result' || mode === 'chart-time') {
       const capture = await call('Page.captureScreenshot', { format: 'png' });
       const imagePath = path.join(os.tmpdir(), `dataforge-${mode}.png`);
       fs.writeFileSync(imagePath, Buffer.from(capture.result.data, 'base64'));

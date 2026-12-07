@@ -799,7 +799,7 @@ mod tests {
         let present: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('conversation_proposals')
             WHERE name='result_preview_json')",[],|r|r.get(0)).unwrap();
         assert!(present);
-        assert_eq!(conn.pragma_query_value::<i64,_>(None,"user_version",|r|r.get(0)).unwrap(),22);
+        assert_eq!(conn.pragma_query_value::<i64,_>(None,"user_version",|r|r.get(0)).unwrap(),crate::SCHEMA_VERSION as i64);
     }
 
     #[test]
