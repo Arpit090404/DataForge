@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState } from 'react';
 import { ArrowUp, ChevronDown, CircleCheck, Ellipsis, MessageSquare, Pencil, Plus, Square, Trash2 } from 'lucide-react';
 import { ChatContextAttachments, ChatContextPicker } from './ChatContextPicker';
 import { CitedMarkdown, type NavigateEvidence } from './ChatCitation';
+import { ChatProposal, useChatProposals } from './ChatProposal';
 import { contextKey, useChatContext, type ContextOption } from './chatContext';
 import { conversationError } from './conversations';
 import type { Conversations, ConversationSummary, ConversationTurn } from './conversations';
@@ -111,8 +112,9 @@ export function ChatSidebar({ chat, enabled, visible, onOpen, errorMessage }: {
   </SidebarMenuItem>;
 }
 
-export function ChatWorkspace({ chat, onAddSource, onNavigateEvidence }: { chat: ChatActions; onAddSource?: () => void; onNavigateEvidence: NavigateEvidence }) {
+export function ChatWorkspace({ chat, datasets, onAddSource, onNavigateEvidence }: { chat: ChatActions; datasets: { id: string; name: string }[]; onAddSource?: () => void; onNavigateEvidence: NavigateEvidence }) {
   const active = chat.active;
+  const proposals = useChatProposals(active?.project_id, active?.id, active?.updated_at);
   const context = useChatContext(active?.project_id, active?.id);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [contextError, setContextError] = useState<string>();
@@ -193,10 +195,14 @@ export function ChatWorkspace({ chat, onAddSource, onNavigateEvidence }: { chat:
                       </Bubble> : <div className="chat-response"><CitedMarkdown message={message} projectId={active.project_id} conversationId={active.id} onNavigate={onNavigateEvidence}/></div>}
                       {notice && <div data-slot="chat-turn-notice"><Badge variant={notice.variant}>{notice.label}</Badge></div>}
                       {!user && turn?.status === 'completed' && <CompletedTurnTrace/>}
+                      {!user && proposals.items.filter(item => item.turn_id === message.turn_id).map(item =>
+                        <ChatProposal key={item.id} proposal={item} datasetName={datasets.find(dataset => dataset.id === item.dataset_id)?.name ?? item.dataset_id}
+                          busy={proposals.busy} onDecide={(proposal, approve) => void proposals.decide(proposal, approve)}/>)}
                     </MessageContent>
                   </Message>
                 </MessageScrollerItem>;
               })}
+              {proposals.error && <p className="inline-error" role="alert">{proposals.error}</p>}
               {reply && <MessageScrollerItem messageId={`pending-${reply.token}`}>
                 <Message className="chat-message" data-role="assistant"><MessageContent>
                   <Trace><TraceLine status="running" role="status"><TraceTitle>{replyStatus}</TraceTitle></TraceLine></Trace>

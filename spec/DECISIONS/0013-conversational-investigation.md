@@ -1,6 +1,6 @@
 # ADR 0013: Persistent conversational investigation through trusted Codex exec
 
-- Status: Guarded Chat sends are enabled on Windows after the two-turn synthetic live acceptance passed. Chat uses the installed Codex CLI's single-shot exec transport. App Server conversation and notification compatibility work is paused. Phase 7.5.1 stores validated, inert typed analytical proposals from synthetic responses; model-facing tools and analyst approval remain planned. Phase 7.4.4 live evidence-backed acceptance remains open.
+- Status: Guarded Chat sends are enabled on Windows after the two-turn synthetic live acceptance passed. Chat uses the installed Codex CLI's single-shot exec transport. App Server conversation and notification compatibility work is paused. Phases 7.5.1–7.5.2 store and display validated, inert typed analytical proposals with persisted analyst decisions from synthetic responses; model-facing tools and execution remain planned. Phase 7.4.4 live evidence-backed acceptance remains open.
 - Date: 2026-12-05
 
 ## Decision
