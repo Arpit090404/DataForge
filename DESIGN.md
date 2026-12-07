@@ -241,7 +241,7 @@ The Notebook code cell language control uses a compact shared Combobox for Pytho
 
 ### Analytical visualization
 
-The shared shadcn Chart wrapper and Recharts render typed bar, line, area, and donut views from actual persisted analytical previews. Chat places a compact Table/Chart switch and configuration beside its result delivery. Muted axes, subtle gridlines, semantic series colors, tooltips, and legends keep the data readable within the existing Chat width. Partial-data notices and provenance remain visible in both views. The renderer is reusable for future Notebook and Dashboard integration; neither surface has chart placement yet.
+The shared shadcn Chart wrapper and Recharts render typed bar, line, area, and donut views from actual persisted analytical previews. Chat uses underline-style Table/Chart tabs with chart settings in a right-aligned Popover. Muted axes, subtle gridlines, semantic series colors, tooltips, and legends keep the data readable within the existing Chat width. Completed operation parameters collapse while pending approval details stay visible. The compact result footer has a subdued Discuss action, borderless Open Result action, three-dot menu for Notebook and Session Results, and a Result Details Popover for provenance IDs. Partial-data notices remain visible in both views. The renderer is reusable for future Notebook and Dashboard integration; neither surface has chart placement yet.
 
 ## Do's and Don'ts
 

@@ -1,5 +1,13 @@
 # DataForge progress
 
+## Analytical result card refinement (2026-12-08)
+
+Simplified completed Chat analytical results with shared Base UI components. Table/Chart now uses underline-style Tabs; chart settings sit in a right-aligned Popover. Successful operation parameters collapse by default while pending approval parameters remain visible. The result footer leads with a subdued Discuss action, uses a borderless Open Result action, places Notebook and Session Results actions in a three-dot Dropdown Menu, and consolidates source revision, execution ID, and evidence ID in a Result Details Popover. Removed the completed status badge, repeated provenance, and redundant completion copy. Partial-result notices, typed chart validation and persistence, full-result paging, Notebook navigation, Session Results publication, Discuss disclosure, and conversation separation remain functional.
+
+Verification: `npm.cmd run build -- --configLoader runner` passed frontend checks, TypeScript, and Vite. `node tests/chat-components.cjs` passed 27 Chat fixture modes plus audit, Explorer, mode tabs, and typography checks. Rendered fixtures exercised tab switching, chart settings, operation collapse, footer menu actions, details, partial-result safeguards, historical result reopening, and fresh Discuss disclosure. Inspected rendered table, donut, and area layouts. Impeccable layout detection returned no findings. `git diff --check` passed. Native WebView2 interaction was not exercised.
+
+The local release executable was rebuilt with `npm.cmd run tauri:build -- --config .tauri-build-runner.tmp.json`; the temporary override was removed afterward. Frontend checks, TypeScript, Vite, and optimized Rust compilation passed with five existing unused-item warnings. `apps/desktop/src-tauri/target/release/dataforge.exe` is 44,233,216 bytes, SHA-256 `BFF90CC0AE1DBB779DF1C465C4C3714CE007C1237D401ABCFC3CF49AFBB0B826`.
+
 ## Shared analytical visualization foundation (2026-12-08)
 
 Chat result delivery now offers Table/Chart switching over the actual persisted bounded analytical preview. A reusable typed renderer uses the official shadcn Chart component and Recharts for bar, line, area, and donut. It recommends bar for categorical grouped results and line for ordered dates or numbers, and exposes compact chart type, category, numeric value, axis label, and legend controls. Provenance, stable evidence navigation, and partial or truncated notices remain visible in either view. The existing Chat layout, approval and execution path, provider integration, and disclosure safeguards remain unchanged.

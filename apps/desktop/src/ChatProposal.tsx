@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { ClipboardCheck, DatabaseZap } from 'lucide-react';
+import { ChevronDown, ClipboardCheck, DatabaseZap } from 'lucide-react';
 import { cn } from 'cn';
-import { Badge } from './components/ui/badge';
 import { Button } from './components/ui/button';
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from './components/ui/collapsible';
 import { Item, ItemActions, ItemContent, ItemDescription, ItemMedia, ItemTitle } from './components/ui/item';
 import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceIcon, TraceLine, TraceTitle } from './components/ui/trace';
 import { conversationError } from './conversations';
@@ -64,16 +64,19 @@ export function ChatProposal({ proposal, projectId, datasetName, busy, starting,
       : proposal.run_status ? 'Running' : 'Approved to run',
     rejected: 'Rejected', invalidated: 'Invalidated — source or proposal changed',
   }[proposal.status];
-  return <Item variant="outline" size="sm" className="items-start" data-slot="chat-analytical-proposal" data-arrival={arrival ? 'proposal' : undefined}>
+  const completed = proposal.run_status === 'succeeded';
+  return <Item variant={completed ? 'default' : 'outline'} size="sm" className="items-start" data-slot="chat-analytical-proposal" data-arrival={arrival ? 'proposal' : undefined}>
     <ItemMedia variant="icon"><ClipboardCheck aria-hidden="true"/></ItemMedia>
     <ItemContent className="min-w-0 basis-64">
-      <ItemTitle className="flex-wrap">{label} <Badge variant="outline" role="status" aria-live="polite">{status}</Badge></ItemTitle>
-      <ItemDescription className="line-clamp-none">{proposal.run_status === 'succeeded'
-        ? 'Saved analytical result from the approved operation.'
-        : 'Analytical proposal · analysis runs only when you select Run.'}</ItemDescription>
-      <dl className="mt-2 flex flex-col gap-1 text-sm">
+      <ItemTitle className="flex-wrap">{label} <span className="chat-proposal-status" role="status" aria-live="polite">{status}</span></ItemTitle>
+      {!completed && <ItemDescription className="line-clamp-none">Analytical proposal · analysis runs only when you select Run.</ItemDescription>}
+      <Collapsible key={completed ? 'completed' : 'open'} defaultOpen={!completed} className="chat-operation-details">
+        {completed && <CollapsibleTrigger render={<Button variant="ghost" size="xs" className="chat-operation-trigger" />}>
+          Operation details <ChevronDown aria-hidden="true"/>
+        </CollapsibleTrigger>}
+        <CollapsibleContent><dl className="mt-2 flex flex-col gap-1 text-sm">
         {detail('Dataset', datasetName)}
-        {detail('Source revision', proposal.source_fingerprint.slice(0, 12), true)}
+        {!completed && detail('Source revision', proposal.source_fingerprint.slice(0, 12), true)}
         {request.filters && detail('Filters', filterText(request.filters))}
         {request.group_by.length > 0 && detail('Group by', request.group_by.join(', '))}
         {request.aggregations.length > 0 && detail('Summaries', request.aggregations.map(item =>
@@ -82,7 +85,8 @@ export function ChatProposal({ proposal, projectId, datasetName, busy, starting,
           `${item.column} ${item.direction}, nulls ${item.nulls}`).join('; '))}
         {detail('Limit', String(request.limit ?? 100))}
         {request.kind === 'rows' && detail('Offset', String(request.offset ?? 0))}
-      </dl>
+        </dl></CollapsibleContent>
+      </Collapsible>
       {proposal.status === 'pending' && <ItemActions className="mt-3 flex-wrap">
         <Button size="small" variant="secondary" disabled={busy} onClick={() => onDecide(proposal, false)}>Reject</Button>
         <Button size="small" variant="primary" disabled={busy} onClick={() => onDecide(proposal, true)}>Approve</Button>
@@ -119,9 +123,6 @@ function ProposalTool({ proposal, starting }: { proposal: AnalyticalProposal; st
     </TraceCollapsibleTrigger><TraceCollapsibleContent>
       {status === 'succeeded' ? <dl className="flex flex-col gap-1 text-sm">
         {detail('Rows', String(proposal.result_row_count ?? 0))}
-        {proposal.execution_id && detail('Execution', proposal.execution_id, true)}
-        {proposal.evidence_id && detail('Evidence', proposal.evidence_id, true)}
-        {detail('Source revision', proposal.source_fingerprint, true)}
       </dl> : <p>{proposal.run_error ?? 'No result was published.'}</p>}
     </TraceCollapsibleContent></TraceCollapsible>;
   }
