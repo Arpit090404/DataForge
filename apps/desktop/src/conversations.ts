@@ -176,10 +176,15 @@ export function useConversations(projectId: string | undefined, projectSession: 
     });
   }
 
-  function startReply(id: string, question: string, disclosure: TurnDisclosure, automaticReloadDisabled: boolean, attachments: string[] = [], originalDraft = question) {
+  function startReply(id: string, question: string, disclosure: TurnDisclosure, automaticReloadDisabled: boolean,
+    attachments: string[] = [], originalDraft = question, onContextPinned?: () => void) {
     if (!projectId || active?.id !== id || locked.current || draft !== originalDraft || !automaticReloadDisabled) return false;
     const current = generation.current;
     const request: ReplyRequest = { token: disclosure.token, id, projectId, ready: false, stopping: false };
+    let contextPinned = false;
+    const reconcileContext = () => {
+      if (!contextPinned) { contextPinned = true; onContextPinned?.(); }
+    };
     replyRequest.current = request;
     setReply({ ...request, question, attachments, stage: 'subscription_check', startedAt: Date.now() });
     setReplyError(null);
@@ -192,6 +197,7 @@ export function useConversations(projectId: string | undefined, projectSession: 
           : event.kind === 'stage' ? event.stage : previous.stage,
       } : previous);
       if (event.kind === 'stage' && event.stage === 'context_saved') {
+        reconcileContext();
         void invoke<Conversation>('open_conversation_v1', { projectId, id }).then(detail => {
           if (current === generation.current && replyRequest.current === request && !request.terminal) {
             updateSummary(detail);
@@ -211,6 +217,7 @@ export function useConversations(projectId: string | undefined, projectSession: 
         if (current !== generation.current) return;
         updateSummary(detail);
         select(detail);
+        if (detail.turns.some(turn => turn.id === request.token)) reconcileContext();
         if (!detail.turns.some(turn => turn.id === request.token)) {
           setDrafts(previous => ({ ...previous, [id]: previous[id] || originalDraft }));
         }
@@ -223,6 +230,7 @@ export function useConversations(projectId: string | undefined, projectSession: 
           if (current !== generation.current) return;
           updateSummary(detail);
           select(detail);
+          if (detail.turns.some(turn => turn.id === request.token)) reconcileContext();
           if (!detail.turns.some(turn => turn.id === request.token)) {
             setDrafts(previous => ({ ...previous, [id]: previous[id] || originalDraft }));
           }

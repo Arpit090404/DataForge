@@ -768,6 +768,22 @@ pub(super) fn validate_proposed_request(project: &Path, dataset_id: &str, reques
     }
     Ok(dataset)
 }
+pub(super) fn inspect_proposal_source(project: &Path, dataset_id: &str) -> Result<Vec<ResultColumn>> {
+    let metadata = db(project)?;
+    let dataset = list_datasets_inner(&metadata)?.into_iter().find(|item| item.id == dataset_id)
+        .ok_or_else(|| error("dataset_missing", "This dataset is not registered in the active project."))?;
+    if dataset.status != "ready" || dataset.size_bytes > MAX_SOURCE_BYTES {
+        return Err(error("dataset_unavailable", "The selected CSV is changed, missing, or exceeds the analytical limit."));
+    }
+    let cancelled = AtomicBool::new(false);
+    let timed_out = AtomicBool::new(false);
+    let columns = infer_schema(Path::new(&dataset.path), &cancelled, &timed_out, Instant::now() + QUERY_DEADLINE)?;
+    let (size, _, fingerprint) = source_info(Path::new(&dataset.path))?;
+    if size != dataset.size_bytes || fingerprint != dataset.fingerprint {
+        return Err(error("file_changed", "The CSV changed while preparing analytical context."));
+    }
+    Ok(columns.into_iter().map(|column| ResultColumn { name: column.name, data_type: column.data_type }).collect())
+}
 fn run_analytics_recorded(project: &Path, dataset_id: &str, request: AnalyticsRequest,
     control: &AnalyticsControl, execution_id: String, link: Option<crate::investigation::AuthorizedLink>) -> Result<AnalyticsResult> {
     let dataset = preflight_typed_request(project, dataset_id, &request)?;

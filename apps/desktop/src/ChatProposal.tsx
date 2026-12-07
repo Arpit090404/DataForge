@@ -58,14 +58,18 @@ export function ChatProposal({ proposal, projectId, datasetName, busy, starting,
   const request = proposal.request;
   const label = request.kind === 'rows' ? 'View rows' : 'Summarize groups';
   const status = {
-    pending: 'Awaiting decision', approved: 'Approved for planning',
+    pending: 'Awaiting decision', approved: proposal.run_status === 'succeeded' ? 'Completed'
+      : proposal.run_status === 'failed' ? 'Failed' : proposal.run_status === 'cancelled' ? 'Cancelled'
+      : proposal.run_status ? 'Running' : 'Approved to run',
     rejected: 'Rejected', invalidated: 'Invalidated — source or proposal changed',
   }[proposal.status];
   return <Item variant="outline" size="sm" className="items-start" data-slot="chat-analytical-proposal">
     <ItemMedia variant="icon"><ClipboardCheck aria-hidden="true"/></ItemMedia>
     <ItemContent className="min-w-0 basis-64">
       <ItemTitle className="flex-wrap">{label} <Badge variant="outline" role="status" aria-live="polite">{status}</Badge></ItemTitle>
-      <ItemDescription className="line-clamp-none">Analytical proposal · analysis runs only when you select Run.</ItemDescription>
+      <ItemDescription className="line-clamp-none">{proposal.run_status === 'succeeded'
+        ? 'Saved analytical result from the approved operation.'
+        : 'Analytical proposal · analysis runs only when you select Run.'}</ItemDescription>
       <dl className="mt-2 flex flex-col gap-1 text-sm">
         {detail('Dataset', datasetName)}
         {detail('Source revision', proposal.source_fingerprint.slice(0, 12), true)}

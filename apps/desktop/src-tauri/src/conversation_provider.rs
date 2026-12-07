@@ -19,6 +19,11 @@ const RECIPIENT: &str = "OpenAI ChatGPT through the installed Codex CLI";
 const CONTEXT_BYTES: usize = 48 * 1024;
 const MAX_ANSWER_BYTES: usize = 64 * 1024;
 const PROPOSAL_INSTRUCTIONS: &str = "## Optional analytical proposals\n\nOnly propose an operation for a selected dataset record whose status is current and whose cached_schema lists the columns. Use that record's dataset_id and exact column names. The host will validate the source and every parameter; a proposal never runs automatically. Supported request kinds: rows (filtered/sorted row view) and group (group_by columns with count, sum, average, min, max, or distinct_count aggregations). Filters use {\"op\":\"eq|ne|gt|lt|ge|le|contains\",\"column\":\"name\",\"value\":\"text\"}, {\"op\":\"is_null|is_not_null\",\"column\":\"name\"}, or and/or conditions. Sort entries have column, direction asc/desc, and nulls first/last. Use a bounded limit and offset. Never emit SQL or Python.\n\nIf proposing, return only a fenced dataforge-response JSON object with schema_version 1, answer (ordinary Markdown), and proposals (up to eight objects, each with schema_version 1, dataset_id, and request). A request has kind, filters (or null), sort, group_by, aggregations, limit, and offset (or null). Example JSON body: {\"schema_version\":1,\"answer\":\"I can inspect the rows.\",\"proposals\":[{\"schema_version\":1,\"dataset_id\":\"<selected dataset_id>\",\"request\":{\"kind\":\"rows\",\"filters\":null,\"sort\":[],\"group_by\":[],\"aggregations\":[],\"limit\":50,\"offset\":0}}]}. Replace the placeholder dataset ID. If no supported proposal is warranted, reply in ordinary Markdown. Cite selected evidence IDs in the answer as usual.\n\n";
+const ANALYZE_INSTRUCTIONS: &str = "## Analyst-requested typed analysis\n\nThe analyst selected Analyze. For a supported calculation, return one or more valid typed proposals instead of directions for how the analyst could perform it. Use only a selected current dataset and its exact cached_schema column names and dataset_id. For revenue by a category, group by the category column and sum the numeric revenue column. Do not invent columns, SQL, Python, or numeric results. A proposal does not execute; the analyst separately approves and runs it. Return only a fenced dataforge-response JSON object with schema_version 1, a concise Markdown answer, and a nonempty proposals array. Each proposal has schema_version 1, dataset_id, and request. The request uses kind group or rows, filters (or null), sort, group_by, aggregations, limit, and offset (or null). Group aggregations support count, sum, average, min, max, and distinct_count. Example: {\"schema_version\":1,\"answer\":\"I prepared a grouped revenue summary for your approval.\",\"proposals\":[{\"schema_version\":1,\"dataset_id\":\"<selected dataset_id>\",\"request\":{\"kind\":\"group\",\"filters\":null,\"sort\":[],\"group_by\":[\"<exact category column>\"],\"aggregations\":[{\"op\":\"sum\",\"column\":\"<exact numeric revenue column>\",\"alias\":\"total_revenue\"}],\"limit\":50,\"offset\":0}}]}. Cite selected evidence IDs for claims about the source.\n\n";
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ReplyMode { Ask, Analyze }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -28,16 +33,25 @@ struct StructuredReply {
     proposals: Vec<Value>,
 }
 
-fn parse_reply(raw: &str) -> (String, Vec<Value>) {
-    let framed = raw.trim();
+fn parse_reply(raw: &str, mode: ReplyMode) -> Result<(String, Vec<Value>)> {
+    let normalized = raw.replace("\r\n", "\n");
+    let framed = normalized.trim();
     let Some(body) = framed.strip_prefix("```dataforge-response\n").and_then(|body| body.strip_suffix("\n```")) else {
-        return (raw.to_owned(), Vec::new());
+        return if mode == ReplyMode::Ask { Ok((raw.to_owned(), Vec::new())) }
+            else { Err(error("conversation_analyze_response", "Analyze returned advice without a structured analytical proposal. No operation was saved.")) };
     };
-    let Ok(reply) = serde_json::from_str::<StructuredReply>(body) else { return (raw.to_owned(), Vec::new()) };
+    let Ok(reply) = serde_json::from_str::<StructuredReply>(body) else {
+        return if mode == ReplyMode::Ask { Ok((raw.to_owned(), Vec::new())) }
+            else { Err(error("conversation_analyze_response", "Analyze returned a malformed proposal response. No operation was saved.")) };
+    };
     if reply.schema_version != 1 || reply.proposals.len() > 8 || reply.answer.trim().is_empty() {
-        return (raw.to_owned(), Vec::new());
+        return if mode == ReplyMode::Ask { Ok((raw.to_owned(), Vec::new())) }
+            else { Err(error("conversation_analyze_response", "Analyze returned an unsupported proposal response. No operation was saved.")) };
     }
-    (reply.answer, reply.proposals)
+    if mode == ReplyMode::Analyze && reply.proposals.is_empty() {
+        return Err(error("conversation_analyze_response", "Analyze returned no analytical proposal. No operation was saved."));
+    }
+    Ok((reply.answer, reply.proposals))
 }
 
 struct Grant {
@@ -52,6 +66,7 @@ struct Grant {
     markdown: String,
     evidence: context::EvidenceContext,
     replace: bool,
+    mode: ReplyMode,
 }
 
 #[derive(Serialize)]
@@ -173,6 +188,13 @@ impl Drop for Scratch {
 fn conversation_markdown(conn: &Connection, project_id: &str, id: &str, question: &str, omit_history: bool)
     -> Result<(String, bool, context::EvidenceContext)>
 {
+    conversation_markdown_mode(None, conn, project_id, id, question, omit_history, ReplyMode::Ask)
+}
+
+fn conversation_markdown_mode(project: Option<&Path>, conn: &Connection, project_id: &str, id: &str,
+    question: &str, omit_history: bool, mode: ReplyMode)
+    -> Result<(String, bool, context::EvidenceContext)>
+{
     const INTRO: &str = "# DataForge conversation\nReply to the latest user message. Earlier messages are conversation context. Do not use tools.\n\n";
     const HISTORY_LIMITATION: &str = "Older conversation messages were omitted to fit the context limit.\n\n";
     fn section(role: &str, text: &str) -> String {
@@ -187,12 +209,16 @@ fn conversation_markdown(conn: &Connection, project_id: &str, id: &str, question
     }
 
     let latest = section("Latest user message", question);
-    let mut size = INTRO.len() + PROPOSAL_INSTRUCTIONS.len() + latest.len();
+    let instructions = if mode == ReplyMode::Analyze { ANALYZE_INSTRUCTIONS } else { PROPOSAL_INSTRUCTIONS };
+    let mut size = INTRO.len() + instructions.len() + latest.len();
     if size > CONTEXT_BYTES {
         return Err(error("conversation_context_limit", "The message exceeds the Codex disclosure limit."));
     }
     let history_notice_bytes = if omit_history { 0 } else { HISTORY_LIMITATION.len() };
-    let evidence = context::assemble(conn, project_id, id, (CONTEXT_BYTES - size).saturating_sub(history_notice_bytes))?;
+    let available = (CONTEXT_BYTES - size).saturating_sub(history_notice_bytes);
+    let evidence = if mode == ReplyMode::Analyze {
+        context::assemble_for_analysis(conn, project.ok_or_else(storage_error)?, project_id, id, available)?
+    } else { context::assemble(conn, project_id, id, available)? };
     size += evidence.markdown.len();
     let mut retained = Vec::new();
     let mut truncated = false;
@@ -211,7 +237,7 @@ fn conversation_markdown(conn: &Connection, project_id: &str, id: &str, question
     }
     let mut markdown = String::with_capacity(size);
     markdown.push_str(INTRO);
-    markdown.push_str(PROPOSAL_INSTRUCTIONS);
+    markdown.push_str(instructions);
     if truncated {
         if size + HISTORY_LIMITATION.len() > CONTEXT_BYTES {
             return Err(error("conversation_context_limit", "Shorten the message or omit conversation history."));
@@ -231,15 +257,22 @@ pub(crate) fn clear_grant() -> Result<()> {
 
 pub(crate) fn prepare(
     active_project: impl FnOnce() -> Result<PathBuf>, project_id: &str, id: &str,
-    text: String, model: String, replace: bool,
+    text: String, model: String, replace: bool, mode: ReplyMode,
 ) -> Result<Preview> {
     production_gate()?;
-    prepare_guarded(active_project, project_id, id, text, model, replace)
+    prepare_guarded_mode(active_project, project_id, id, text, model, replace, mode)
 }
 
 fn prepare_guarded(
     active_project: impl FnOnce() -> Result<PathBuf>, project_id: &str, id: &str,
     text: String, model: String, replace: bool,
+) -> Result<Preview> {
+    prepare_guarded_mode(active_project, project_id, id, text, model, replace, ReplyMode::Ask)
+}
+
+fn prepare_guarded_mode(
+    active_project: impl FnOnce() -> Result<PathBuf>, project_id: &str, id: &str,
+    text: String, model: String, replace: bool, mode: ReplyMode,
 ) -> Result<Preview> {
     let _slot = advisory::acquire_provider()?;
     let project = active_project()?;
@@ -251,7 +284,7 @@ fn prepare_guarded(
     let tx = conn.transaction().map_err(|_| storage_error())?;
     summary(&tx, project_id, id)?;
     ensure_capacity(&tx, id)?;
-    let (markdown, includes_history, evidence) = conversation_markdown(&tx, project_id, id, &text, replace)?;
+    let (markdown, includes_history, evidence) = conversation_markdown_mode(Some(&project), &tx, project_id, id, &text, replace, mode)?;
     tx.commit().map_err(|_| storage_error())?;
     let identity = codex::chat_admission(&advisory::probe()?, &model)?;
     let token = Uuid::new_v4();
@@ -260,7 +293,7 @@ fn prepare_guarded(
     let mut state = CONTROL.lock().map_err(|_| storage_error())?;
     if state.closing { return Err(provider_error()); }
     state.grant = Some(Grant { token, project, project_id: project_id.into(), conversation_id: id.into(),
-        expires: Instant::now() + GRANT_TTL, text, model, identity, markdown, evidence, replace });
+        expires: Instant::now() + GRANT_TTL, text, model, identity, markdown, evidence, replace, mode });
     Ok(preview)
 }
 
@@ -298,7 +331,8 @@ fn claim(grant: &Grant) -> Result<()> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|_| storage_error())?;
     let id = &grant.conversation_id;
     summary(&tx, &grant.project_id, id)?;
-    let (markdown, _, evidence) = conversation_markdown(&tx, &grant.project_id, id, &grant.text, grant.replace)?;
+    let (markdown, _, evidence) = conversation_markdown_mode(Some(&grant.project), &tx, &grant.project_id, id,
+        &grant.text, grant.replace, grant.mode)?;
     if markdown != grant.markdown || evidence != grant.evidence {
         return Err(consent_required());
     }
@@ -313,6 +347,7 @@ fn claim(grant: &Grant) -> Result<()> {
     ).map_err(|_| storage_error())?;
     context::pin(&tx, &turn, &evidence)?;
     insert_message(&tx, id, &turn, "user", &grant.text)?;
+    context::clear_after_pin(&tx, id)?;
     tx.execute("UPDATE conversations SET updated_at=?1 WHERE id=?2", params![now(),id])
         .map_err(|_| storage_error())?;
     tx.commit().map_err(|_| storage_error())
@@ -330,27 +365,45 @@ fn finish(grant: &Grant, outcome: Result<String>) -> Result<ConversationDetail> 
     if !matches!(old.as_str(), "running" | "cancel_requested") {
         return Err(error("conversation_turn_ended", "This conversation turn has already ended."));
     }
+    let mut rejected = None;
     let status = match outcome {
         Ok(text) if old == "running" && !text.trim().is_empty() && text.len() <= MAX_ANSWER_BYTES
             && text.chars().all(|ch| !ch.is_control() || matches!(ch, '\r' | '\n' | '\t')) => {
-            let (answer, proposals) = parse_reply(&text);
-            // Resolve links against this turn's saved disclosure before publishing the answer.
-            context::citations(&tx, id, &turn, &answer)?;
-            insert_message(&tx, id, &turn, "assistant", &answer)?;
-            for proposal in proposals {
-                let response = proposal.to_string();
-                // Model output is untrusted. A rejected item cannot prevent the ordinary answer.
-                if let Err(cause) = proposal::propose_in_tx(&tx, &grant.project, &grant.project_id, id, &turn, &response) {
-                    if cause.code == "storage_error" { return Err(cause); }
+            let publish = (|| -> Result<()> {
+                let (answer, proposals) = parse_reply(&text, grant.mode)?;
+                // Resolve links against this turn's saved disclosure before publishing the answer.
+                context::citations(&tx, id, &turn, &answer)?;
+                for proposal in proposals {
+                    let response = proposal.to_string();
+                    if let Err(cause) = proposal::propose_in_tx(&tx, &grant.project, &grant.project_id, id, &turn, &response) {
+                        if grant.mode == ReplyMode::Analyze || cause.code == "storage_error" { return Err(cause); }
+                    }
                 }
+                insert_message(&tx, id, &turn, "assistant", &answer)?;
+                Ok(())
+            })();
+            if let Err(cause) = publish {
+                if grant.mode == ReplyMode::Analyze && cause.code != "storage_error" {
+                    rejected = Some(cause);
+                    "failed"
+                } else { return Err(cause); }
+            } else {
+                "completed"
             }
-            "completed"
         }
         Ok(_) if old == "cancel_requested" => "interrupted",
         Err(cause) if cause.code == "audit_advisory_cancelled" && old == "cancel_requested" => "cancelled",
         Err(cause) if cause.code == "audit_advisory_provider_failed" => "failed",
         _ => "outcome_unknown",
     };
+    if let Some(cause) = rejected {
+        tx.rollback().map_err(|_| storage_error())?;
+        conn.execute("UPDATE conversation_turns SET status='failed',updated_at=?1 WHERE id=?2 AND conversation_id=?3",
+            params![now(),turn,id]).map_err(|_| storage_error())?;
+        conn.execute("UPDATE conversations SET updated_at=?1 WHERE id=?2", params![now(),id])
+            .map_err(|_| storage_error())?;
+        return Err(cause);
+    }
     let timestamp = now();
     tx.execute("UPDATE conversation_turns SET status=?1,updated_at=?2 WHERE id=?3", params![status,timestamp,turn])
         .map_err(|_| storage_error())?;
@@ -563,7 +616,7 @@ mod tests {
         let follow_up = Grant { token:Uuid::new_v4(), text:"Interpret the two grouped totals and their combined amount.".into(),
             markdown, evidence:context, replace:false, expires:Instant::now()+GRANT_TTL,
             project:grant.project.clone(), project_id:grant.project_id.clone(), conversation_id:grant.conversation_id.clone(),
-            model:grant.model.clone(), identity:grant.identity.clone() };
+            model:grant.model.clone(), identity:grant.identity.clone(), mode:ReplyMode::Ask };
         claim(&follow_up).unwrap();
         let interpretation = format!("Category A totals 18 and B totals 2; combined amount 20 [{citation}].");
         let saved = finish(&follow_up,Ok(interpretation.clone())).unwrap();
@@ -590,6 +643,121 @@ mod tests {
     }
 
     #[test]
+    fn bigmart_analyze_proposal_pins_draft_context_and_runs_typed_group() {
+        let (root, mut grant) = setup();
+        let source = root.join("BigMart_Sales.csv");
+        fs::write(&source, "Item_Type,Item_Outlet_Sales\nDairy,10\nDairy,20\nSnack Foods,20\n").unwrap();
+        let dataset = crate::register_csv_inner(&grant.project, source.to_str().unwrap()).unwrap();
+        grant.text = "analyse revenue per item type".into();
+        grant.mode = ReplyMode::Analyze;
+        context::set(&grant.project, &grant.project_id, &grant.conversation_id,
+            vec![context::Selection::Dataset { id: dataset.id.clone() }]).unwrap();
+        let conn = connected(&grant.project, &grant.project_id).unwrap();
+        (grant.markdown, _, grant.evidence) = conversation_markdown_mode(Some(&grant.project), &conn,
+            &grant.project_id, &grant.conversation_id, &grant.text, false, grant.mode).unwrap();
+        assert!(grant.markdown.contains("Item_Type") && grant.markdown.contains("Item_Outlet_Sales"));
+        assert!(grant.markdown.contains("## Latest user message\n\n    analyse revenue per item type\n"));
+        assert!(!grant.markdown.contains("analyse revenue per item type\n\nUsing"));
+        drop(conn);
+        claim(&grant).unwrap();
+        assert!(context::get(&grant.project, &grant.project_id, &grant.conversation_id).unwrap().is_empty());
+        let pinned = context::get_evidence_views(&grant.project, &grant.project_id, &grant.conversation_id,
+            &grant.token.to_string()).unwrap();
+        assert_eq!(pinned.len(), 1);
+        let proposal = json!({"schema_version":1,"dataset_id":dataset.id,"request":{"kind":"group",
+            "filters":null,"sort":[],"group_by":["Item_Type"],"aggregations":[
+                {"op":"sum","column":"Item_Outlet_Sales","alias":"total_revenue"}],"limit":10,"offset":0}});
+        let answer = finish(&grant, Ok(framed("I prepared a revenue summary for approval.", vec![proposal]))).unwrap();
+        assert_eq!(answer.messages[0].text, "analyse revenue per item type");
+        assert_eq!(answer.messages[1].text, "I prepared a revenue summary for approval.");
+        let saved = serde_json::to_value(proposal::list(&grant.project, &grant.project_id, &grant.conversation_id).unwrap()).unwrap();
+        assert_eq!(saved[0]["status"], "pending");
+        let item = &saved[0];
+        let result = proposal::decide(&grant.project, &grant.project_id, &grant.conversation_id,
+            &grant.token.to_string(), item["id"].as_str().unwrap(), item["binding"].as_str().unwrap(), true).unwrap();
+        assert_eq!(serde_json::to_value(result).unwrap()["status"], "approved");
+        let result = proposal::run(&grant.project, &grant.project_id, &grant.conversation_id,
+            &grant.token.to_string(), item["id"].as_str().unwrap(), item["binding"].as_str().unwrap(),
+            &crate::analytics::AnalyticsControl::default()).unwrap();
+        let result = serde_json::to_value(result).unwrap();
+        assert_eq!(result["run_status"], "succeeded");
+        assert_eq!(result["preview"]["columns"][0]["name"], "Item_Type");
+        assert_eq!(result["preview"]["columns"][1]["name"], "total_revenue");
+        let rows = result["preview"]["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0][0], "Dairy");
+        assert_eq!(rows[0][1].as_str().unwrap().parse::<f64>().unwrap(), 30.0);
+        assert_eq!(rows[1][0], "Snack Foods");
+        assert_eq!(rows[1][1].as_str().unwrap().parse::<f64>().unwrap(), 20.0);
+    }
+
+    #[test]
+    fn local_note_pins_and_clears_its_draft_attachment() {
+        let (root, grant) = setup();
+        let source = root.join("BigMart_Sales.csv");
+        fs::write(&source, "Item_Type,Item_Outlet_Sales\nDairy,10\n").unwrap();
+        let dataset = crate::register_csv_inner(&grant.project, source.to_str().unwrap()).unwrap();
+        context::set(&grant.project, &grant.project_id, &grant.conversation_id,
+            vec![context::Selection::Dataset { id: dataset.id }]).unwrap();
+        let saved = save_message(&grant.project, &grant.project_id, &grant.conversation_id,
+            &Uuid::new_v4().to_string(), "Remember this source").unwrap();
+        assert_eq!(saved.messages[0].text, "Remember this source");
+        assert!(context::get(&grant.project, &grant.project_id, &grant.conversation_id).unwrap().is_empty());
+        assert_eq!(context::get_evidence_views(&grant.project, &grant.project_id, &grant.conversation_id,
+            &saved.turns[0].id).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn analyze_preparation_requires_a_current_dataset() {
+        let (root, grant) = setup();
+        let conn = connected(&grant.project, &grant.project_id).unwrap();
+        assert_eq!(conversation_markdown_mode(Some(&grant.project), &conn, &grant.project_id,
+            &grant.conversation_id, "analyse revenue per item type", false, ReplyMode::Analyze)
+            .unwrap_err().code, "conversation_analyze_context");
+        drop(conn);
+        let source = root.join("BigMart_Sales.csv");
+        fs::write(&source, "Item_Type,Item_Outlet_Sales\nDairy,10\n").unwrap();
+        let dataset = crate::register_csv_inner(&grant.project, source.to_str().unwrap()).unwrap();
+        context::set(&grant.project, &grant.project_id, &grant.conversation_id,
+            vec![context::Selection::Dataset { id: dataset.id }]).unwrap();
+        fs::write(&source, "Item_Type,Item_Outlet_Sales\nDairy,1000\n").unwrap();
+        let conn = connected(&grant.project, &grant.project_id).unwrap();
+        assert_eq!(conversation_markdown_mode(Some(&grant.project), &conn, &grant.project_id,
+            &grant.conversation_id, "analyse revenue per item type", false, ReplyMode::Analyze)
+            .unwrap_err().code, "conversation_analyze_context");
+    }
+
+    #[test]
+    fn analyze_advice_and_invalid_proposals_fail_without_a_saved_answer() {
+        for response in ["You could group by Item_Type and sum sales.".to_owned(),
+            framed("Here is an operation.", vec![json!({"schema_version":1,"dataset_id":"selected",
+                "request":{"kind":"group","group_by":["Missing"],"aggregations":[
+                    {"op":"sum","column":"Item_Outlet_Sales","alias":"total"}],"limit":10}})])] {
+            let (root, mut grant) = setup();
+            let source = root.join("BigMart_Sales.csv");
+            fs::write(&source, "Item_Type,Item_Outlet_Sales\nDairy,10\n").unwrap();
+            let dataset = crate::register_csv_inner(&grant.project, source.to_str().unwrap()).unwrap();
+            grant.mode = ReplyMode::Analyze;
+            grant.text = "analyse revenue per item type".into();
+            context::set(&grant.project, &grant.project_id, &grant.conversation_id,
+                vec![context::Selection::Dataset { id: dataset.id.clone() }]).unwrap();
+            let conn = connected(&grant.project, &grant.project_id).unwrap();
+            (grant.markdown, _, grant.evidence) = conversation_markdown_mode(Some(&grant.project), &conn,
+                &grant.project_id, &grant.conversation_id, &grant.text, false, grant.mode).unwrap();
+            drop(conn);
+            claim(&grant).unwrap();
+            let response = response.replace("selected", &dataset.id);
+            let cause = finish(&grant, Ok(response)).unwrap_err();
+            assert!(matches!(cause.code, "conversation_analyze_response" | "invalid_request" | "invalid_aggregation" | "invalid_column" | "unknown_column"), "{cause:?}");
+            let saved = open(&grant.project, &grant.project_id, &grant.conversation_id).unwrap();
+            assert_eq!(saved.messages.len(), 1);
+            assert_eq!(saved.messages[0].text, grant.text);
+            assert!(matches!(saved.turns[0].status, TurnStatus::Failed));
+            assert!(proposal::list(&grant.project, &grant.project_id, &grant.conversation_id).unwrap().is_empty());
+        }
+    }
+
+    #[test]
     fn ordinary_and_malformed_model_replies_keep_conversation_text() {
         let (root, grant) = setup();
         claim(&grant).unwrap();
@@ -598,7 +766,7 @@ mod tests {
         assert_eq!(detail.messages.last().unwrap().text, text);
         assert!(proposal::list(&grant.project, &grant.project_id, &grant.conversation_id).unwrap().is_empty());
         let malformed = "```dataforge-response\n{bad}\n```";
-        assert_eq!(parse_reply(malformed), (malformed.into(), Vec::new()));
+        assert_eq!(parse_reply(malformed, ReplyMode::Ask).unwrap(), (malformed.into(), Vec::new()));
         assert!(root.exists());
     }
 
@@ -985,7 +1153,7 @@ mod tests {
             conversation_id: chat.summary.id, expires: Instant::now() + GRANT_TTL,
             text, model: "synthetic".into(),
             identity: ConversationIdentity { harness: "fixture".into(), account: [1; 32] },
-            markdown, evidence: context::EvidenceContext::default(), replace: false,
+            markdown, evidence: context::EvidenceContext::default(), replace: false, mode: ReplyMode::Ask,
         })
     }
 
@@ -1168,11 +1336,15 @@ mod tests {
         let cell = serde_json::to_value(block).unwrap()["id"].as_str().unwrap().to_owned();
         drop(conn);
         context::set(&grant.project, &grant.project_id, &grant.conversation_id,
-            vec![context::Selection::NotebookCell { id: cell }]).unwrap();
+            vec![context::Selection::NotebookCell { id: cell.clone() }]).unwrap();
         for (index, question, answer) in [
             (0, "The label is QUILL-17. What is 7 + 11?", "18"),
             (1, "Repeat the label and double the answer.", "QUILL-17:36"),
         ] {
+            if index > 0 {
+                context::set(&grant.project, &grant.project_id, &grant.conversation_id,
+                    vec![context::Selection::NotebookCell { id: cell.clone() }]).unwrap();
+            }
             grant.token = Uuid::new_v4();
             grant.text = question.into();
             let conn = connected(&grant.project, &grant.project_id).unwrap();

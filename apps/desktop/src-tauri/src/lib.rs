@@ -694,11 +694,12 @@ async fn get_conversation_turn_evidence_v1(project_id: String, id: String, turn_
 #[tauri::command]
 async fn prepare_conversation_turn_v1(
     project_id: String, id: String, text: String, model: String, replace_thread: bool,
+    mode: conversation::provider::ReplyMode,
     state: State<'_, ActiveProject>,
 ) -> Result<conversation::provider::Preview> {
     let active_project = state.0.clone();
     tauri::async_runtime::spawn_blocking(move || conversation::provider::prepare(
-        || active_path(&active_project), &project_id, &id, text, model, replace_thread,
+        || active_path(&active_project), &project_id, &id, text, model, replace_thread, mode,
     )).await.map_err(|_| storage_error())?
 }
 
