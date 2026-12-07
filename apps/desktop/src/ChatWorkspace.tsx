@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ArrowUp, ChevronDown, CircleCheck, Ellipsis, MessageSquare, Pencil, Plus, Square, Trash2 } from 'lucide-react';
+import { invoke } from '@tauri-apps/api/core';
+import { ArrowDown, ArrowUp, ChevronDown, CircleCheck, Ellipsis, MessageSquare, Pencil, Plus, Square, Trash2 } from 'lucide-react';
 import { ChatContextAttachments, ChatContextPicker } from './ChatContextPicker';
 import { CitedMarkdown, type NavigateEvidence } from './ChatCitation';
 import { ChatProposal, useChatProposals, type AnalyticalProposal } from './ChatProposal';
@@ -8,6 +9,7 @@ import { contextKey, useChatContext, type ContextOption } from './chatContext';
 import { conversationError } from './conversations';
 import type { Conversations, ConversationSummary, ConversationTurn } from './conversations';
 import { ConversationDisclosureDialog } from './ConversationDisclosureDialog';
+import { selectedModel, storedAuditModel, type CodexDiagnostic } from './aiProvidersStatus';
 import { Button, IconButton } from './components/ui/button';
 import { ConfirmationDialog, Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader, DialogTitle } from './components/ui/dialog';
 import { Combobox, ComboboxContent, ComboboxItem, ComboboxList, ComboboxTrigger } from './components/ui/combobox';
@@ -18,7 +20,7 @@ import { Input } from './components/ui/input';
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from './components/ui/prompt-input/input-group';
 import { Bubble, BubbleContent } from './components/ui/bubble';
 import { Message, MessageContent, MessageHeader } from './components/ui/message';
-import { MessageScroller, MessageScrollerButton, MessageScrollerContent, MessageScrollerItem, MessageScrollerProvider, MessageScrollerViewport } from './components/ui/message-scroller';
+import { MessageScroller, MessageScrollerContent, MessageScrollerItem, MessageScrollerProvider, MessageScrollerViewport } from './components/ui/message-scroller';
 import { SidebarMenuButton, SidebarMenuItem, SidebarMenuSub, SidebarMenuSubItem } from './components/ui/sidebar';
 import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceDescription, TraceIcon, TraceLine, TraceTitle } from './components/ui/trace';
 
@@ -116,13 +118,64 @@ export function ChatWorkspace({ chat, datasets, onAddSource, onNavigateEvidence,
   const context = useChatContext(active?.project_id, active?.id);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [contextError, setContextError] = useState<string>();
-  const [disclosure, setDisclosure] = useState<{ id: string; question: string } | null>(null);
+  const [disclosure, setDisclosure] = useState<{ id: string; question: string; draft: string } | null>(null);
+  const [mode, setMode] = useState<'ask' | 'analyze'>('ask');
+  const [atBottom, setAtBottom] = useState(true);
+  const [model, setModel] = useState<{ id: string; label: string }>();
   const composer = useRef<HTMLTextAreaElement>(null);
+  const viewport = useRef<HTMLDivElement>(null);
+  const thread = useRef<HTMLDivElement>(null);
+  const followBottom = useRef(true);
+  const scrollHeight = useRef(0);
   const stopButton = useRef<HTMLButtonElement>(null);
   const promptActions = useRef<HTMLButtonElement>(null);
   const priorReply = useRef(false);
   const reply = chat.reply;
   const replyToken = reply?.token;
+  const empty = active?.messages.length === 0 && !reply;
+  useEffect(() => {
+    let live = true;
+    void invoke<CodexDiagnostic>('probe_audit_codex_v1').then(diagnostic => {
+      if (!live) return;
+      const id = selectedModel(diagnostic, storedAuditModel());
+      setModel(id ? { id, label: diagnostic.models.find(item => item.model === id)?.display_name ?? id } : undefined);
+    }, () => { if (live) setModel(undefined); });
+    return () => { live = false; };
+  }, []);
+  useLayoutEffect(() => {
+    followBottom.current = true;
+    setAtBottom(true);
+    const node = viewport.current;
+    if (node) node.scrollTop = node.scrollHeight;
+  }, [active?.id]);
+  useEffect(() => {
+    const node = viewport.current;
+    const content = thread.current;
+    if (!node || !content) return;
+    const onScroll = () => {
+      if (followBottom.current && scrollHeight.current !== node.scrollHeight) {
+        scrollHeight.current = node.scrollHeight;
+        node.scrollTop = node.scrollHeight;
+        return;
+      }
+      const close = node.scrollHeight - node.scrollTop - node.clientHeight < 80;
+      followBottom.current = close;
+      setAtBottom(close);
+    };
+    const resize = new ResizeObserver(() => {
+      if (followBottom.current) node.scrollTop = node.scrollHeight;
+      scrollHeight.current = node.scrollHeight;
+    });
+    node.addEventListener('scroll', onScroll, { passive: true });
+    resize.observe(content);
+    node.scrollTop = node.scrollHeight;
+    scrollHeight.current = node.scrollHeight;
+    return () => { node.removeEventListener('scroll', onScroll); resize.disconnect(); };
+  }, [active?.id, empty]);
+  useLayoutEffect(() => {
+    const node = viewport.current;
+    if (node && followBottom.current) node.scrollTop = node.scrollHeight;
+  }, [active?.messages.length, replyToken, reply?.stage, proposals.items]);
   useLayoutEffect(() => {
     setDisclosure(null);
     setPickerOpen(false);
@@ -183,9 +236,9 @@ export function ChatWorkspace({ chat, datasets, onAddSource, onNavigateEvidence,
       cause => setContextError(conversationError(cause)));
   }
 
-  const empty = active.messages.length === 0 && !reply;
   const canSave = !chat.pending && !reply && !!chat.draft.trim();
-  const canSend = canSave && context.ready;
+  const hasDatasetContext = !!context.value?.selected.some(item => item.selection.kind === 'dataset');
+  const canSend = canSave && context.ready && (mode === 'ask' || hasDatasetContext);
   const pendingVisible = !!reply && !active.messages.some(message => message.role === 'user' && message.turn_id === reply.token);
 
   return <section className="chat-workspace" aria-labelledby="chat-title">
@@ -193,14 +246,14 @@ export function ChatWorkspace({ chat, datasets, onAddSource, onNavigateEvidence,
       <h1 id="chat-title" title={active.title}>{active.title}</h1>
     </header>
     <div className="chat-conversation" data-empty={empty}>
-      {!empty ? <MessageScrollerProvider key={active.id} autoScroll defaultScrollPosition="end">
+      {!empty ? <MessageScrollerProvider key={active.id} autoScroll={false} defaultScrollPosition="end">
         <MessageScroller className="chat-transcript-frame">
-          <MessageScrollerViewport className="chat-transcript" tabIndex={0} aria-label="Conversation messages">
-            <MessageScrollerContent className="chat-thread">
+          <MessageScrollerViewport ref={viewport} className="chat-transcript" tabIndex={0} aria-label="Conversation messages">
+            <MessageScrollerContent ref={thread} className="chat-thread">
               {active.messages.map(message => {
                 const turn = active.turns.find(turn => turn.id === message.turn_id);
                 const user = message.role === 'user';
-                return <MessageScrollerItem key={message.id} messageId={message.id} scrollAnchor={user}>
+                return <MessageScrollerItem key={message.id} messageId={message.id}>
                   <Message align={user ? 'end' : 'start'} className="chat-message" data-role={message.role}>
                     <MessageContent>
                       <MessageHeader className="chat-message-meta">
@@ -232,7 +285,7 @@ export function ChatWorkspace({ chat, datasets, onAddSource, onNavigateEvidence,
                 </MessageScrollerItem>;
               })}
               {proposals.error && <p className="inline-error" role="alert">{proposals.error}</p>}
-              {pendingVisible && reply && <MessageScrollerItem messageId={`pending-${reply.token}`} scrollAnchor>
+              {pendingVisible && reply && <MessageScrollerItem messageId={`pending-${reply.token}`}>
                 <Message align="end" className="chat-message" data-role="user"><MessageContent>
                   {reply.attachments.length > 0 && <ChatTurnContext projectId={active.project_id} conversationId={active.id}
                     turnId={reply.token} pendingLabels={reply.attachments} pendingOnly/>}
@@ -244,7 +297,12 @@ export function ChatWorkspace({ chat, datasets, onAddSource, onNavigateEvidence,
               </MessageScrollerItem>}
             </MessageScrollerContent>
           </MessageScrollerViewport>
-          <MessageScrollerButton aria-label="Jump to latest message"/>
+          {!atBottom && <Button type="button" variant="secondary" size="small" className="chat-jump-bottom" data-slot="message-scroller-button"
+            aria-label="Jump to latest message" onClick={() => {
+              followBottom.current = true;
+              if (viewport.current) viewport.current.scrollTop = viewport.current.scrollHeight;
+              setAtBottom(true);
+            }}><ArrowDown aria-hidden="true"/> Latest</Button>}
         </MessageScroller>
       </MessageScrollerProvider> : <Empty className="chat-first-prompt">
         <EmptyHeader>
@@ -254,21 +312,30 @@ export function ChatWorkspace({ chat, datasets, onAddSource, onNavigateEvidence,
       </Empty>}
       <form className="chat-composer" onSubmit={event => {
         event.preventDefault();
-        if (canSend) setDisclosure({ id: active.id, question: chat.draft });
+        if (canSend) {
+          const question = mode === 'analyze'
+            ? `${chat.draft}\n\nUsing the selected analytical context, propose a typed rows or grouped-summary operation if it would help answer this question. Do not execute it.`
+            : chat.draft;
+          setDisclosure({ id: active.id, question, draft: chat.draft });
+        }
       }}>
         {chat.replyError && <p className="inline-error" role="alert">{chat.replyError.message}</p>}
         {!pickerOpen && (contextError || context.error) && <p className="inline-error" role="alert">{contextError || context.error}
           {context.error && <Button type="button" variant="ghost" size="small" onClick={context.refresh}>Reload context</Button>}
         </p>}
+        {mode === 'analyze' && <p className="chat-mode-hint">{hasDatasetContext
+          ? 'Analyze requests a typed rows or grouped summary proposal. You approve and run it separately.'
+          : 'Attach a dataset as selected context to request a typed analytical proposal.'}</p>}
         <InputGroup>
-          {!!context.value?.selected.length && <InputGroupAddon align="block-start">
+          {!!context.value?.selected.length && <InputGroupAddon align="block-start" className="chat-persistent-context">
+            <span className="chat-context-caption">Selected context · included only after disclosure approval</span>
             <ChatContextAttachments items={context.value.selected} disabled={!context.ready || chat.pending || !!reply} onRemove={item => {
               promptActions.current?.focus();
               toggleContext(item);
             }}/>
           </InputGroupAddon>}
           <InputGroupTextarea ref={composer} aria-label="Message" className="p-3" maxLength={16384} value={chat.draft}
-            readOnly={chat.pending} placeholder="Ask a question or write a note…"
+            readOnly={chat.pending} placeholder={mode === 'analyze' ? 'Ask for a typed analysis using selected context…' : 'Ask a question or write a note…'}
             onChange={event => chat.setDraft(event.target.value)}
             onKeyDown={event => {
               if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return;
@@ -292,8 +359,12 @@ export function ChatWorkspace({ chat, datasets, onAddSource, onNavigateEvidence,
                 <ComboboxList>{(action: string) => <ComboboxItem key={action} value={action} disabled={(action === 'Attach context' && !!reply) || (action === 'Save locally' && !canSave)}>{action}</ComboboxItem>}</ComboboxList>
               </ComboboxContent>
             </Combobox>
-            <InputGroupButton size="sm" variant="outline" className="ml-auto" aria-label="Model selection unavailable in composer" disabled>
-              Model <ChevronDown aria-hidden="true"/>
+            <div className="chat-mode-selector" role="group" aria-label="Message mode">
+              <InputGroupButton size="sm" variant={mode === 'ask' ? 'default' : 'outline'} aria-pressed={mode === 'ask'} disabled={!!reply} onClick={() => setMode('ask')}>Ask</InputGroupButton>
+              <InputGroupButton size="sm" variant={mode === 'analyze' ? 'default' : 'outline'} aria-pressed={mode === 'analyze'} disabled={!!reply} onClick={() => setMode('analyze')}>Analyze</InputGroupButton>
+            </div>
+            <InputGroupButton size="sm" variant="outline" className="ml-auto" aria-label={model ? `Selected model: ${model.label}` : 'Codex model unavailable'} title="Model can be changed during disclosure review" disabled>
+              {model?.label ?? 'Model unavailable'}
             </InputGroupButton>
             <InputGroupButton size="sm" variant="outline" aria-label="Effort: Low, selection unavailable" disabled>
               <span className="text-muted-foreground">Effort</span> Low <ChevronDown aria-hidden="true"/>
@@ -313,12 +384,16 @@ export function ChatWorkspace({ chat, datasets, onAddSource, onNavigateEvidence,
       error={contextError || context.error} onRetry={context.error ? context.refresh : undefined} onToggle={toggleContext}
       returnFocus={promptActions} onClose={() => setPickerOpen(false)}/>}
     {disclosure?.id === active.id && <ConversationDisclosureDialog projectId={active.project_id} id={active.id}
-      question={disclosure.question}
+      question={disclosure.question} preferredModel={model?.id}
+      onModelSelected={(id, label) => setModel({ id, label })}
       contextItems={context.value?.selected ?? []}
       onClose={() => setDisclosure(null)}
       onAuthorize={(grant, reloadOff) => {
         if (chat.startReply(active.id, disclosure.question, grant, reloadOff,
-          (grant.evidence ?? []).map(evidence => context.value?.selected.find(item => contextKey(item.selection) === contextKey(evidence.selection))?.label ?? evidence.selection.kind))) setDisclosure(null);
+          (grant.evidence ?? []).map(evidence => context.value?.selected.find(item => contextKey(item.selection) === contextKey(evidence.selection))?.label ?? evidence.selection.kind), disclosure.draft)) {
+          followBottom.current = true;
+          setDisclosure(null);
+        }
       }}/>}
   </section>;
 }

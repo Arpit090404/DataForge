@@ -176,8 +176,8 @@ export function useConversations(projectId: string | undefined, projectSession: 
     });
   }
 
-  function startReply(id: string, question: string, disclosure: TurnDisclosure, automaticReloadDisabled: boolean, attachments: string[] = []) {
-    if (!projectId || active?.id !== id || locked.current || draft !== question || !automaticReloadDisabled) return false;
+  function startReply(id: string, question: string, disclosure: TurnDisclosure, automaticReloadDisabled: boolean, attachments: string[] = [], originalDraft = question) {
+    if (!projectId || active?.id !== id || locked.current || draft !== originalDraft || !automaticReloadDisabled) return false;
     const current = generation.current;
     const request: ReplyRequest = { token: disclosure.token, id, projectId, ready: false, stopping: false };
     replyRequest.current = request;
@@ -212,7 +212,7 @@ export function useConversations(projectId: string | undefined, projectSession: 
         updateSummary(detail);
         select(detail);
         if (!detail.turns.some(turn => turn.id === request.token)) {
-          setDrafts(previous => ({ ...previous, [id]: previous[id] || question }));
+          setDrafts(previous => ({ ...previous, [id]: previous[id] || originalDraft }));
         }
       } catch (failure) {
         request.terminal = true;
@@ -224,10 +224,10 @@ export function useConversations(projectId: string | undefined, projectSession: 
           updateSummary(detail);
           select(detail);
           if (!detail.turns.some(turn => turn.id === request.token)) {
-            setDrafts(previous => ({ ...previous, [id]: previous[id] || question }));
+            setDrafts(previous => ({ ...previous, [id]: previous[id] || originalDraft }));
           }
         } catch {
-          if (current === generation.current) setDrafts(previous => ({ ...previous, [id]: previous[id] || question }));
+          if (current === generation.current) setDrafts(previous => ({ ...previous, [id]: previous[id] || originalDraft }));
         }
       } finally {
         if (current === generation.current) { locked.current = false; setPending(false); }

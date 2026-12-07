@@ -22,6 +22,7 @@ const attachments: ContextOption[] = [
 ];
 const savedContext = new Map<string, ContextSelection[]>();
 if (fixtureMode.has('sent-attachment')) savedContext.set(id, [{ kind: 'notebook_cell', id: 'cell' }]);
+if (fixtureMode.has('analyze')) savedContext.set(id, [{ kind: 'dataset', id: 'dataset' }]);
 let contextRevision = 0;
 const selectedContext = (owner: string) => (savedContext.get(owner) ?? []).map(selection =>
   attachments.find(item => contextKey(item.selection) === contextKey(selection)) ?? { selection, label: 'Removed dataset', status: 'missing' });
@@ -424,6 +425,17 @@ if (fixtureMode.has('verify')) {
       check(!!document.querySelector('[data-slot="message-scroller-button"]'), 'Jump to latest control is missing');
       (document.querySelector<HTMLElement>('[data-slot="message-scroller-button"]'))?.click();
       await waitFor('jumped to latest', () => viewport.scrollTop > viewport.scrollHeight - viewport.clientHeight - 30);
+      const content = document.querySelector<HTMLElement>('.chat-thread')!;
+      const growth = document.createElement('div');
+      growth.style.height = '240px';
+      content.append(growth);
+      await waitFor('bottom anchored after content growth', () => viewport.scrollTop > viewport.scrollHeight - viewport.clientHeight - 30);
+      viewport.scrollTop = 0;
+      viewport.dispatchEvent(new Event('scroll'));
+      growth.style.height = '480px';
+      await new Promise(resolve => setTimeout(resolve, 100));
+      check(viewport.scrollTop < 30, 'Content growth moved the reader away from older messages');
+      growth.remove();
       return;
     }
     const composer = await waitFor('composer', () => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]'));
@@ -431,7 +443,10 @@ if (fixtureMode.has('verify')) {
     const firstPrompt = await waitFor('first prompt', () => document.querySelector('.chat-first-prompt'));
     const form = composer.form;
     check(form, 'Composer has no form');
-    check(button('Model selection unavailable in composer')?.disabled, 'Composer model control was enabled');
+    check((await waitFor('selected model', () => button('Selected model: Synthetic model')))?.disabled,
+      'Composer did not display the selected Codex model');
+    check(button('Ask')?.getAttribute('aria-pressed') === 'true' && button('Analyze')?.getAttribute('aria-pressed') === 'false',
+      'Ask is not the default mode');
     check(button('Effort: Low, selection unavailable')?.disabled, 'Composer effort control was enabled');
     const inputGroup = form.querySelector('[data-slot="input-group"]');
     const submit = button('Send to Codex');
@@ -463,8 +478,20 @@ if (fixtureMode.has('verify')) {
     const formRect = form.getBoundingClientRect();
     check(Math.abs((firstPromptRect.top + formRect.bottom) - (frameRect.top + frameRect.bottom)) <= 4,
       'First prompt and composer were not centered together');
-    if (fixtureMode.has('empty')) return;
+    if (fixtureMode.has('empty')) {
+      button('Analyze')?.click();
+      await waitFor('analyze without dataset', () => button('Analyze')?.getAttribute('aria-pressed') === 'true');
+      check(button('Send to Codex')?.disabled && document.body.textContent?.includes('Attach a dataset as selected context'),
+        'Analyze mode sent without approved dataset context');
+      button('Ask')?.click();
+      return;
+    }
     if (fixtureMode.has('attachments')) return verifyAttachments(composer);
+    if (fixtureMode.has('analyze')) {
+      button('Analyze')?.click();
+      await waitFor('analyze mode', () => button('Analyze')?.getAttribute('aria-pressed') === 'true');
+      check(composer.placeholder.includes('typed analysis'), 'Analyze mode does not explain typed analysis');
+    }
     type(composer, question);
     const send = await waitFor('Send enabled', () => !button('Send to Codex')?.disabled && button('Send to Codex'));
     check(composer.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', shiftKey: true, bubbles: true, cancelable: true })),
@@ -494,7 +521,8 @@ if (fixtureMode.has('verify')) {
     check(document.body.textContent?.includes('Recent saved messages from this conversation') !== fixtureMode.has('replace'),
       'Context sources did not match the disclosure');
     const preview = await waitFor('exact preview', () => document.querySelector('pre[aria-label="Message to send"]'));
-    check(fixtureMode.has('sent-attachment') ? preview.textContent?.includes('Forecast cell') && preview.textContent.endsWith(question)
+    check(fixtureMode.has('analyze') ? preview.textContent?.includes('propose a typed rows or grouped-summary operation')
+      : fixtureMode.has('sent-attachment') ? preview.textContent?.includes('Forecast cell') && preview.textContent.endsWith(question)
       : preview.textContent === question, 'Outbound message changed');
     const boxes = [...document.querySelectorAll<HTMLInputElement>('[role="dialog"] input[type="checkbox"]')];
     check(boxes.length === 2 && button('Authorize and send')?.disabled, 'Consent was preselected');
@@ -502,7 +530,7 @@ if (fixtureMode.has('verify')) {
     check(button('Authorize and send')?.disabled, 'Disclosure skipped separate reload confirmation');
     boxes[1].click();
     const authorize = await waitFor('authorization', () => !button('Authorize and send')?.disabled && button('Authorize and send'));
-    if (fixtureMode.has('disclosure')) return;
+    if (fixtureMode.has('disclosure') || fixtureMode.has('analyze')) return;
     authorize.click();
     await waitFor('question in timeline', () => document.querySelector('.chat-message[data-role="user"] .chat-message-body')?.textContent === question);
     check(![...document.querySelectorAll('.chat-message-meta strong')].some(label => ['You', 'Assistant'].includes(label.textContent ?? '')),
