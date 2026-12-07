@@ -446,6 +446,33 @@ pub(super) fn record_intervention(project: &Path, investigation_id: &str, kind: 
 #[derive(Clone)]
 pub(super) struct AuthorizedLink { pub(super) step_id: String, pub(super) authorization_id: String }
 
+pub(crate) fn claim_proposal_step(conn: &Connection, investigation_id: &str, dataset_id: &str,
+    fingerprint: &str, request_json: &str, title: &str) -> Result<AuthorizedLink> {
+    let investigation = summary(conn, investigation_id)?;
+    match current_investigation_status(&investigation)? {
+        InvestigationStatus::Draft => {
+            conn.execute("UPDATE investigations SET status='active' WHERE id=?1", [investigation_id])
+                .map_err(|_| crate::storage_error())?;
+        }
+        InvestigationStatus::Active => {}
+        _ => return Err(error("investigation_inactive", "This investigation is not available for analysis.")),
+    }
+    let position: i64 = conn.query_row("SELECT COALESCE(MAX(position),-1)+1 FROM plan_steps WHERE investigation_id=?1",
+        [investigation_id], |r| r.get(0)).map_err(|_| crate::storage_error())?;
+    if position >= MAX_STEPS { return Err(error("step_limit", "This investigation has reached its 200-step limit.")); }
+    let timestamp = now();
+    let link = AuthorizedLink { step_id: uuid::Uuid::new_v4().to_string(),
+        authorization_id: uuid::Uuid::new_v4().to_string() };
+    conn.execute("INSERT INTO plan_steps(id,investigation_id,position,title,description,status,run_status,
+        authorized_dataset_id,authorized_fingerprint,authorized_request_json,authorization_id,created_at,updated_at)
+        VALUES(?1,?2,?3,?4,'Approved analytical proposal','proposed','authorized',?5,?6,?7,?8,?9,?9)",
+        params![link.step_id,investigation_id,position,title,dataset_id,fingerprint,request_json,
+            link.authorization_id,timestamp]).map_err(|_| crate::storage_error())?;
+    record_step_revision(conn, &link.step_id, &timestamp)?;
+    touch(conn, investigation_id, &timestamp)?;
+    Ok(link)
+}
+
 pub(super) fn authorize_step(project: &Path, id: &str, dataset_id: &str, request: AnalyticsRequest) -> Result<Investigation> {
     let dataset = analytics::preflight_typed_request(project, dataset_id, &request)?;
     let request_json = serde_json::to_string(&request).map_err(|_| crate::storage_error())?;

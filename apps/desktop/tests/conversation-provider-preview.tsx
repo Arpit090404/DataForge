@@ -36,17 +36,19 @@ if (fixtureMode.has('citations')) {
       { evidence_id: unsupportedId, verified: false, selection: null, label: null, status: null },
     ] }];
 }
-if (fixtureMode.has('proposals')) {
+const proposalMode = fixtureMode.has('proposals') || fixtureMode.has('proposal-run') || fixtureMode.has('proposal-cancel');
+if (proposalMode) {
   turns = [{ id: 'proposal-turn', conversation_id: id, status: 'completed', sequence: 1, schema_version: 1, created_at: now, updated_at: now }];
   messages = [{ id: 'proposal-answer', conversation_id: id, turn_id: 'proposal-turn', role: 'assistant', status: 'saved', sequence: 1,
     schema_version: 1, created_at: now, text: 'I found a useful grouped summary.', citations: [] }];
 }
-const proposals: AnalyticalProposal[] = fixtureMode.has('proposals') ? [{
+const proposals: AnalyticalProposal[] = proposalMode ? [{
   id: 'proposal-1', conversation_id: id, turn_id: 'proposal-turn', investigation_id: 'synthetic-investigation',
   dataset_id: 'dataset', source_fingerprint: 'a'.repeat(64), binding: 'b'.repeat(64), created_at: now, decided_at: null,
   status: 'pending', request: { kind: 'group', filters: { op: 'gt', column: 'Amount', value: '5' },
     sort: [{ column: 'total', direction: 'desc', nulls: 'last' }], group_by: ['Category'],
     aggregations: [{ op: 'sum', column: 'Amount', alias: 'total' }], limit: 10, offset: null },
+  run_status: null, step_id: null, execution_id: null, evidence_id: null, run_error: null, result_row_count: null,
 }] : [];
 const detail = () => ({ ...summary, messages, turns });
 const callbacks = new Map<number, (event: unknown) => void>();
@@ -80,11 +82,27 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
       };
       case 'list_conversations_v1': return fixtureMode.has('attachments') ? [summary, other] : [summary];
       case 'open_conversation_v1': return args?.id === other.id ? { ...other, messages: [], turns: [] } : detail();
-      case 'list_conversation_proposals_v1': return args?.id === id ? proposals : [];
+      case 'list_conversation_proposals_v1': return args?.id === id ? [...proposals] : [];
       case 'decide_conversation_proposal_v1': {
         if (args?.id !== id || args?.turnId !== 'proposal-turn' || args?.proposalId !== proposals[0]?.id || args?.binding !== proposals[0]?.binding) throw Error('Wrong proposal binding');
         if (proposals[0].status !== 'pending') throw Error('Already decided');
         proposals[0] = { ...proposals[0], status: args?.approve ? 'approved' : 'rejected', decided_at: now };
+        return proposals[0];
+      }
+      case 'run_conversation_proposal_v1': {
+        if (args?.id !== id || args?.turnId !== 'proposal-turn' || args?.proposalId !== proposals[0]?.id || args?.binding !== proposals[0]?.binding) throw Error('Wrong execution binding');
+        if (proposals[0].status !== 'approved' || proposals[0].run_status) throw Error('Already run');
+        proposals[0] = { ...proposals[0], run_status: 'running', step_id: 'step-1', execution_id: 'execution-1' };
+        await new Promise(resolve => setTimeout(resolve, 900));
+        proposals[0] = proposals[0].run_status === 'cancel_requested'
+          ? { ...proposals[0], run_status: 'cancelled', run_error: 'The operation was cancelled.' }
+          : { ...proposals[0], run_status: 'succeeded', evidence_id: 'evidence-1', result_row_count: 2 };
+        if (proposals[0].run_status === 'cancelled') throw Error('The operation was cancelled.');
+        return proposals[0];
+      }
+      case 'cancel_conversation_proposal_v1': {
+        if (args?.id !== id || args?.turnId !== 'proposal-turn' || args?.proposalId !== proposals[0]?.id || proposals[0].run_status !== 'running') throw Error('No running proposal');
+        proposals[0] = { ...proposals[0], run_status: 'cancel_requested' };
         return proposals[0];
       }
       case 'get_conversation_context_state_v1': return { selected: selectedContext(String(args?.id)), limit: 8 };
@@ -230,6 +248,25 @@ if (fixtureMode.has('verify')) {
   }
 
   void (async () => {
+    if (fixtureMode.has('proposal-run') || fixtureMode.has('proposal-cancel')) {
+      await waitFor('proposal approval', () => button('Approve'));
+      button('Approve')?.click();
+      await waitFor('run action', () => button('Run analysis'));
+      button('Run analysis')?.click();
+      await waitFor('running tool', () => document.querySelector('[data-slot="chat-proposal-tool"] [data-status="running"]'));
+      if (fixtureMode.has('proposal-cancel')) {
+        (await waitFor('stop action', () => button('Stop analysis'))).click();
+        await waitFor('cancelled tool', () => document.body.textContent?.includes('Analytical operation stopped'));
+        check(!button('Run analysis'), 'Cancelled proposal became runnable again');
+      } else {
+        await waitFor('completed tool', () => document.body.textContent?.includes('Analyzed selected dataset'));
+        check(!button('Run analysis'), 'Successful proposal became runnable again');
+        (await waitFor('result details', () => button('Analyzed selected dataset'))).click();
+        await waitFor('stable evidence reference', () => document.body.textContent?.includes('evidence-1'));
+        check(document.body.textContent?.includes('execution-1'), 'Execution provenance is missing');
+      }
+      return;
+    }
     if (fixtureMode.has('proposals')) {
       const card = await waitFor('proposal confirmation', () => document.querySelector<HTMLElement>('[data-slot="chat-analytical-proposal"]'));
       for (const expected of ['Sales.csv', 'Amount > 5', 'Category', 'total: SUM(Amount)', 'total desc, nulls last', 'Limit', '10']) {
