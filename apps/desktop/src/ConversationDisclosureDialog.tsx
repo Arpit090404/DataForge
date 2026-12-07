@@ -10,11 +10,13 @@ import { Item, ItemActions, ItemContent, ItemMedia, ItemTitle } from './componen
 import { ChoiceSelect } from './components/ui/select';
 import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceIcon, TraceLine, TraceTitle } from './components/ui/trace';
 
-export function ConversationDisclosureDialog({ projectId, id, question, contextItems, onClose, onAuthorize }: {
+export function ConversationDisclosureDialog({ projectId, id, question, contextItems, preferredModel, onModelSelected, onClose, onAuthorize }: {
   projectId: string;
   id: string;
   question: string;
   contextItems: ContextOption[];
+  preferredModel?: string;
+  onModelSelected?: (model: string, label: string) => void;
   onClose: () => void;
   onAuthorize: (disclosure: TurnDisclosure, automaticReloadDisabled: boolean) => void;
 }) {
@@ -33,9 +35,10 @@ export function ConversationDisclosureDialog({ projectId, id, question, contextI
     let current = true;
     invoke<CodexDiagnostic>('probe_audit_codex_v1').then(diagnostic => {
       if (!current) return;
-      const choice = selectedModel(diagnostic, storedAuditModel());
+      const choice = selectedModel(diagnostic, preferredModel || storedAuditModel());
       setCatalog(diagnostic.models);
       setModel(choice);
+      if (choice) onModelSelected?.(choice, diagnostic.models.find(item => item.model === choice)?.display_name ?? choice);
       if (!choice) setFailure({
         message: diagnostic.installed ? 'Codex did not report a supported model. Check AI Providers settings and refresh.'
           : 'Install the Codex CLI, then refresh this preview.',
@@ -96,7 +99,10 @@ export function ConversationDisclosureDialog({ projectId, id, question, contextI
           <ChoiceSelect id="conversation-provider-model" value={model} disabled={!catalog.length}
             items={catalog.map(choice => ({ value: choice.model, label: choice.display_name }))}
             placeholder="Checking Codex…" onValueChange={value => {
-              if (value !== model) { resetPreview(); setModel(value); }
+              if (value !== model) {
+                resetPreview(); setModel(value);
+                onModelSelected?.(value, catalog.find(item => item.model === value)?.display_name ?? value);
+              }
             }}/>
         </div>
         {failure && <p className="inline-error" role="alert">{failure.message}</p>}

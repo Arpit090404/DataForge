@@ -50,7 +50,7 @@ async function inspect() {
   });
   await call('Page.enable');
 
-  for (const mode of ['empty', 'citations', 'attachments&actions-menu', 'attachments&tile', 'attachments', 'sent-attachment', 'blocked', 'disclosure', 'replace', 'cancel', 'failed', 'preflight', 'long', 'proposals', 'proposal-run', 'proposal-cancel', 'proposal-fail', 'proposal-reopen', 'result-delivery', 'result-historical', 'result-partial']) {
+  for (const mode of ['empty', 'analyze', 'citations', 'attachments&actions-menu', 'attachments&tile', 'attachments', 'sent-attachment', 'blocked', 'disclosure', 'replace', 'cancel', 'failed', 'preflight', 'long', 'proposals', 'proposal-run', 'proposal-cancel', 'proposal-fail', 'proposal-reopen', 'result-delivery', 'result-historical', 'result-partial']) {
     const url = `http://127.0.0.1:1420/tests/conversation-provider-preview.html?${mode}&verify`;
     await call('Page.navigate', { url });
     let result;

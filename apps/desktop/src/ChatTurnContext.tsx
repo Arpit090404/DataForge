@@ -32,6 +32,7 @@ export function ChatTurnContext({ projectId, conversationId, turnId, pendingLabe
     return { key: pin.evidence_id, name, detail: notices.join(', ') || contextKinds[pin.selection.kind] };
   }) : pendingLabels.map((name, index) => ({ key: `${turnId}-${index}`, name, detail: 'Selected context' }));
   return <div ref={target} className="chat-turn-context">
+    {labels.length > 0 && <span className="chat-context-caption">Sent snapshot · pinned to this turn</span>}
     {labels.length > 0 && <AttachmentGroup aria-label="Context sent with this message">{labels.map(item =>
       <Attachment key={item.key} size="xs" orientation="horizontal">
         <AttachmentMedia><Paperclip aria-hidden="true"/></AttachmentMedia>
