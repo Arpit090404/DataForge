@@ -275,6 +275,31 @@ export function useConversations(projectId: string | undefined, projectSession: 
     retryLoad: () => setReload(value => value + 1),
     setDraft: (text: string) => { if (active) setDrafts(previous => ({ ...previous, [active.id]: text })); },
     create: () => run<Conversation>('create_conversation_v1', {}, detail => { updateSummary(detail); select(detail); setLoadError(false); }),
+    createPlan: async (objective: string, after: () => void, onError: (error: unknown) => void) => {
+      if (!projectId || locked.current) return;
+      const title = objective.trim().slice(0, 120);
+      const current = generation.current;
+      locked.current = true;
+      setPending(true);
+      let created = false;
+      try {
+        const state = await invoke<{ conversation_id: string }>('create_investigation_plan_v1', { projectId, title, objective });
+        created = true;
+        const detail = await invoke<Conversation>('open_conversation_v1', { projectId, id: state.conversation_id });
+        if (current !== generation.current) return;
+        updateSummary(detail);
+        select(detail);
+        setLoadError(false);
+        after();
+      } catch (cause) {
+        if (current === generation.current) {
+          onError(cause);
+          if (created) setReload(value => value + 1);
+        }
+      } finally {
+        if (current === generation.current) { locked.current = false; setPending(false); }
+      }
+    },
     open: (id: string) => {
       if (active?.id !== id) return run<Conversation>('open_conversation_v1', { id }, detail => { select(detail); setLoadError(false); });
     },
