@@ -2,6 +2,8 @@
 
 **Status:** Guarded Chat sends are enabled on Windows through the installed Codex exec transport. Phases 7.4.1–7.4.3 provide selected context, attachment picking, and turn-scoped answer citations. Phases 7.5.1–7.5.5 provide typed proposals, analyst approval, host execution, local result delivery, and a model response contract. Phase 7.6 passed a separately authorized two-turn live host-path acceptance; native WebView2 analyst inspection remains open. App Server conversation work is paused. [ADR 0013](DECISIONS/0013-conversational-investigation.md) · [Roadmap](../tasks/ROADMAP.md)
 
+Phase 8 proposes a separately opted-in, multi-step investigation using these single-turn safeguards and existing analytical records. Its [design specification](MULTI_STEP_INVESTIGATIONS.md) and [ADR 0014](DECISIONS/0014-analyst-directed-multi-step-investigations.md) are planned work, not an extension of the currently implemented Ask/Analyze contract.
+
 ## Purpose and scope
 
 An analyst asks questions in a project-scoped conversation linked to an existing investigation. Messages, authorized analytical operations, results, and evidence links remain useful after Codex exits. Conversation does not start an Analytical Audit, inherit an audit disclosure grant, edit Notebook cells, or run Notebook SQL/Python. Local projects, sources, Notebook, typed analytics, evidence, and audit reports remain usable without Codex.

@@ -2,6 +2,8 @@
 
 **Status:** Local Analytical Audit and guarded Codex advisory review are implemented and manually accepted. Guarded text Chat is enabled on Windows. Phase 7.6 passed the two-turn live host-path test for evidence-grounded model proposal, analyst-approved DuckDB execution, result delivery, and cited follow-up. Negative cases have synthetic coverage; native WebView2 inspection remains the release gate. App Server conversation work and ACP feasibility are paused.
 
+The 2026-12-08 focused Chat stabilization pass reconfirmed the Ask/Analyze, proposal, approval, execution, result, chart, message-action, attachment, scrolling, citation, Trace, and reopening fixtures without finding a reproducible integration defect. The release executable was rebuilt for manual native inspection. See [progress.md](../progress.md) for exact commands and artifact hash. This pass did not replace the native WebView2 acceptance gate or authorize another live request.
+
 ## Existing foundation
 
 Projects, CSV inspection, typed DuckDB operations, trusted-user Notebook SQL/Python, named results, and ADR 0012 Phases 1–3 investigation/evidence records are implemented. See [progress.md](../progress.md) for exact verification. Existing Windows isolation, storage ownership, cross-store recovery, and worker proof gaps remain open; this product revision does not resolve them.
@@ -33,6 +35,19 @@ Advance each phase only after migrations, negative permission tests, interruptio
 ## Analytical visualization foundation
 
 Chat now offers Table/Chart switching for actual saved analytical previews. The shared typed renderer supports bar, line, area, and donut with schema-based recommendations, compact column/axis/legend controls, and partial-data notices. Project schema 23 stores validated configuration against conversation-scoped evidence, execution, source fingerprint, and preview hash. Notebook and Dashboard use of the renderer remains future work. Native WebView2 inspection remains open.
+
+## Phase 8 — analyst-directed multi-step investigations (design only)
+
+[The Phase 8 specification](../spec/MULTI_STEP_INVESTIGATIONS.md) and [ADR 0014](../spec/DECISIONS/0014-analyst-directed-multi-step-investigations.md) define an explicit opt-in workflow on the existing investigation and linked conversation. The analyst owns an editable, versioned objective and ordered plan with checked earlier-step dependencies. Codex exec can suggest inert plan revisions, typed operations, evidence-driven continuations, and a final synthesis. Each model request has fresh exact disclosure and subscription admission; each operation still needs individual approval and an explicit Run. Saved results are staged for follow-up only by an analyst action. Existing Ask/Analyze outside opted-in investigations remains unchanged. Nothing in this section is implemented.
+
+1. **8.1 — host records:** Add opt-in, immutable accepted plan revision identity, dependency validation, request purpose, and transactionally enforced limits. Gate on migration/reopen, stale revision, bounds across linked entry paths, and ownership tests.
+2. **8.2 — plan review:** Add offline objective and plan editing plus validated inert model plan drafts. Gate on accept/reject/revise, synthetic replies, and rendered Plan/Task/Trace states.
+3. **8.3 — planned operations:** Bind an existing typed proposal and its exact approval to an accepted plan step; claim through the current DuckDB path. Gate on dependencies, source changes, duplicates, cancellation, failure, and recovery.
+4. **8.4 — continuation:** Stage pinned result evidence for a fresh disclosed follow-up and accept or reject evidence-driven plan revisions. Gate on citation scope, stale/released evidence, and no automatic inference.
+5. **8.5 — synthesis:** Store an evidence-cited advisory draft; require analyst review before completion. Gate on numerical accuracy, provenance, unresolved gaps, and reopening.
+6. **8.6 — acceptance:** Verify a multi-step synthetic investigation end to end, then complete manual native inspection and separately authorized live turns if necessary. No autonomous retry or execution.
+
+Phase 8 starts after the outstanding native Phase 7 Chat acceptance gate. Its initial operating budget is 12 lifetime steps, 16 accepted plan revisions, and 8 claimed provider requests per opted-in investigation; all linked Chat entry paths share those limits. These are design targets awaiting implementation and tests, not current host enforcement.
 
 ## Advancement gates
 

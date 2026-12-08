@@ -13,6 +13,12 @@ The analyst-approved question and intended outcome for an **Investigation**; rev
 **Plan step**:
 An inspectable piece of proposed analytical work within an **Investigation**, with an intended outcome and status.
 
+**Plan revision**:
+An analyst-accepted version of an **Investigation**'s ordered **Plan steps** and their dependencies. A later revision does not rewrite earlier work.
+
+**Step dependency**:
+A declared earlier **Plan step** whose recorded outcome is needed before a later step can proceed; it is not proof of complete data lineage.
+
 **Execution**:
 One recorded attempt to run an authorized analytical operation. A rerun is a new **Execution**.
 
@@ -74,3 +80,6 @@ A provider-owned continuity handle associated with a **Conversation**. It is rep
 
 **Analytical proposal**:
 A suggested, typed operation awaiting the analyst's explicit approval. A proposal alone cannot create an **Execution**.
+
+**Investigation synthesis**:
+An evidence-cited interpretation of an **Investigation**'s results and remaining limits, reviewed by the analyst before the investigation is considered complete.

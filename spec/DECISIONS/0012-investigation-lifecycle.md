@@ -3,6 +3,8 @@
 - Status: Audit scope, freshness, context packages, local deterministic validation, and optional guarded Codex advisory review are implemented. ADR 0003 governs native subscription routing and user-managed spending controls. The historical ACP feasibility result and its unresolved gates are retained.
 - Date: 2026-11-30
 
+Phase 8 builds on this host-owned lifecycle through [ADR 0014](0014-analyst-directed-multi-step-investigations.md). It plans immutable whole-plan revisions and earlier-step dependencies while retaining the existing investigation, step, execution, and evidence records. This is a design decision only; the current `plan_steps` table does not yet store dependencies, and no Phase 8 runner exists.
+
 ## Current decision: analyst-controlled Analytical Audit (2026-12-01)
 
 The next milestone extends the existing investigation records with manually initiated audit runs over Notebook material. This supersedes the agent-led sequencing below and suspends ADR 0003's initial-provider commitment. Conversation is a separate later feature, with its own history and grants; it neither starts audits nor inherits their scope. The prior lifecycle and ACP proof remain historical context. No application code or database migration is changed by this decision.
