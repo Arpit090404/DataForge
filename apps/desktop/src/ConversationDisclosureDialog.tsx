@@ -10,11 +10,12 @@ import { Item, ItemActions, ItemContent, ItemMedia, ItemTitle } from './componen
 import { ChoiceSelect } from './components/ui/select';
 import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceIcon, TraceLine, TraceTitle } from './components/ui/trace';
 
-export function ConversationDisclosureDialog({ projectId, id, question, mode, contextItems, preferredModel, onModelSelected, onClose, onAuthorize }: {
+export function ConversationDisclosureDialog({ projectId, id, question, mode, regeneration, contextItems, preferredModel, onModelSelected, onClose, onAuthorize }: {
   projectId: string;
   id: string;
   question: string;
   mode: 'ask' | 'analyze';
+  regeneration?: boolean;
   contextItems: ContextOption[];
   preferredModel?: string;
   onModelSelected?: (model: string, label: string) => void;
@@ -94,7 +95,9 @@ export function ConversationDisclosureDialog({ projectId, id, question, mode, co
     <DialogContent className="audit-disclosure-dialog" initialFocus={close}>
       <DialogHeader><DialogTitle>Review Codex disclosure</DialogTitle></DialogHeader>
       <DialogBody>
-        <DialogDescription>Review the context and account settings before authorizing a single turn.</DialogDescription>
+        <DialogDescription>{regeneration
+          ? 'This sends the earlier question as a new turn. The saved answer and analytical results remain. Review the exact context before authorizing.'
+          : 'Review the context and account settings before authorizing a single turn.'}</DialogDescription>
         <div className="audit-disclosure-model">
           <label htmlFor="conversation-provider-model">Codex model</label>
           <ChoiceSelect id="conversation-provider-model" value={model} disabled={!catalog.length}

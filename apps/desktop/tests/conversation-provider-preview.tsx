@@ -42,12 +42,17 @@ if (fixtureMode.has('citations')) {
       { evidence_id: unsupportedId, verified: false, selection: null, label: null, status: null },
     ] }];
 }
-const proposalMode = ['proposals', 'proposal-run', 'proposal-cancel', 'proposal-fail', 'proposal-reopen', 'result-delivery', 'result-historical', 'result-partial', 'chart-result', 'chart-time'].some(mode => fixtureMode.has(mode));
+const proposalMode = ['proposals', 'proposal-run', 'proposal-cancel', 'proposal-fail', 'proposal-reopen', 'result-delivery', 'result-historical', 'result-partial', 'chart-result', 'chart-time', 'message-actions'].some(mode => fixtureMode.has(mode));
 if (proposalMode) {
   turns = [{ id: 'proposal-turn', conversation_id: id, status: 'completed', sequence: 1, schema_version: 1, created_at: now, updated_at: now }];
   messages = [{ id: 'proposal-answer', conversation_id: id, turn_id: 'proposal-turn', role: 'assistant', status: 'saved', sequence: 1,
     schema_version: 1, created_at: now, text: 'I found a useful grouped summary.', citations: [] }];
 }
+if (fixtureMode.has('message-actions')) messages = [
+  { id: 'original-question', conversation_id: id, turn_id: 'proposal-turn', role: 'user', status: 'saved', sequence: 1,
+    schema_version: 1, created_at: now, text: 'Summarize revenue by category.', citations: [] },
+  { ...messages[0], sequence: 2, text: 'A recorded answer with its original analytical result.' },
+];
 if (fixtureMode.has('long')) {
   for (let index = 0; index < 45; index++) {
     const turnId = `long-turn-${index}`;
@@ -76,7 +81,7 @@ const resultPreview = { schema_version: 1 as const,
   rows: fixtureMode.has('chart-time') ? [['2026-12-01', '7'], ['2026-12-02', '11'], ['2026-12-03', '13']]
     : bigmartMode ? [['Dairy', '30.0'], ['Snack Foods', '20.0']]
     : [['A', '18'], ['B', '2']], has_more: false, preview_truncated: false };
-if (fixtureMode.has('result-delivery') || fixtureMode.has('result-historical') || fixtureMode.has('result-partial') || fixtureMode.has('chart-result') || fixtureMode.has('chart-time')) {
+if (fixtureMode.has('result-delivery') || fixtureMode.has('result-historical') || fixtureMode.has('result-partial') || fixtureMode.has('chart-result') || fixtureMode.has('chart-time') || fixtureMode.has('message-actions')) {
   proposals[0] = { ...proposals[0], status: 'approved', decided_at: now, run_status: 'succeeded',
     step_id: 'step-1', execution_id: 'execution-1', evidence_id: 'evidence-1', result_row_count: fixtureMode.has('chart-time') ? 3 : 2,
     preview: fixtureMode.has('result-historical') ? null : fixtureMode.has('result-partial')
@@ -96,6 +101,8 @@ let stopped = false;
 let finish: (() => void) | undefined;
 let dispatches = 0;
 let chartSaved: Record<string, unknown> | null = null;
+let clipboardText = '';
+Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (value: string) => { clipboardText = value; } } });
 
 function persistUser(text: string, status: ConversationTurn['status'], turnId = 'turn-' + turns.length) {
   turns = [...turns, { id: turnId, conversation_id: id, status, sequence: turns.length + 1,
@@ -357,6 +364,46 @@ if (fixtureMode.has('verify')) {
   }
 
   void (async () => {
+    if (fixtureMode.has('message-actions')) {
+      const user = await waitFor('saved user message', () => document.querySelector<HTMLElement>('.chat-message[data-role="user"]'));
+      const assistant = await waitFor('saved assistant message', () => document.querySelector<HTMLElement>('.chat-message[data-role="assistant"]'));
+      check(!!user.querySelector('[data-slot="message-footer"] time') && !!assistant.querySelector('[data-slot="message-footer"] time') &&
+        !document.querySelector('.chat-message [data-slot="message-header"]'), 'Timestamps did not move into message footers');
+      check(user.querySelector('[data-slot="message-footer"]')?.getBoundingClientRect().height! >= 24 &&
+        assistant.querySelector('[data-slot="message-footer"]')?.getBoundingClientRect().height! >= 24,
+        'Footer actions did not reserve space');
+      const userCopy = user.querySelector<HTMLButtonElement>('button[aria-label="Copy message"]')!;
+      userCopy.focus();
+      await waitFor('keyboard focus reveals actions', () =>
+        getComputedStyle(user.querySelector('.chat-message-actions')!).opacity === '1');
+      userCopy.click();
+      await waitFor('copied user message', () => clipboardText === 'Summarize revenue by category.' &&
+        !!user.querySelector('button[aria-label="Copied"]'));
+      assistant.querySelector<HTMLButtonElement>('button[aria-label="Copy message"]')?.click();
+      await waitFor('copied assistant Markdown', () => clipboardText === 'A recorded answer with its original analytical result.');
+      user.querySelector<HTMLButtonElement>('button[aria-label="Edit message in composer"]')?.click();
+      const composer = await waitFor('edited draft', () => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]'));
+      await waitFor('original question in composer', () => composer.value === 'Summarize revenue by category.');
+      check(!!assistant.querySelector('button[aria-label="Finish the current draft to regenerate"]'),
+        'Regenerate could overwrite an unsent draft');
+      type(composer, '');
+      (await waitFor('regenerate action', () => assistant.querySelector<HTMLButtonElement>('button[aria-label="Regenerate as a new turn"]'))).click();
+      const outbound = await waitFor('regeneration disclosure', () => document.querySelector<HTMLElement>('pre[aria-label="Message to send"]'));
+      check(outbound.textContent === 'Summarize revenue by category.' && dispatches === 0 &&
+        document.body.textContent?.includes('The saved answer and analytical results remain.'),
+        'Regenerate bypassed exact disclosure or altered the original answer');
+      const boxes = [...document.querySelectorAll<HTMLInputElement>('[role="dialog"] input[type="checkbox"]')];
+      check(boxes.length === 2 && button('Authorize and send')?.disabled, 'Regeneration skipped fresh consent');
+      boxes[0].click(); boxes[1].click();
+      (await waitFor('regeneration authorization', () => !button('Authorize and send')?.disabled && button('Authorize and send'))).click();
+      await waitFor('new guarded turn', () => dispatches === 1 && messages.filter(item => item.role === 'user').length === 2);
+      check(messages.some(item => item.id === 'proposal-answer' && item.text === 'A recorded answer with its original analytical result.') &&
+        proposals[0].run_status === 'succeeded' && !!document.querySelector('[data-slot="chat-analytical-proposal"]'),
+        'Regeneration replaced the original response or executed result');
+      finish?.();
+      await waitFor('regenerated reply saved', () => messages.filter(item => item.role === 'assistant').length === 2);
+      return;
+    }
     if (fixtureMode.has('result-partial')) {
       await waitFor('partial result', () => document.body.textContent?.includes('Partial preview'));
       button('More result actions')?.click();
