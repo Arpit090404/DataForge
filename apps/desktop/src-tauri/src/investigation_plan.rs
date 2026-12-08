@@ -1,0 +1,644 @@
+use std::{collections::{HashMap, HashSet}, path::Path};
+
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use uuid::Uuid;
+
+use crate::{db, error, now, storage_error, Result};
+
+use super::{insert, record_step_revision, text, touch, InvestigationStatus};
+
+const MAX_PLAN_STEPS: usize = 12;
+const MAX_PLAN_REVISIONS: i64 = 16;
+const MAX_MODEL_REQUESTS: i64 = 8;
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DraftStep {
+    key: String,
+    step_id: Option<String>,
+    title: String,
+    #[serde(rename = "intended_outcome")]
+    description: String,
+    depends_on: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DraftInput {
+    schema_version: u32,
+    expected_plan_digest: Option<String>,
+    reason: String,
+    steps: Vec<DraftStep>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct AcceptedStep {
+    step_id: String,
+    title: String,
+    #[serde(rename = "intended_outcome")]
+    description: String,
+    depends_on_step_ids: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Snapshot {
+    schema_version: u32,
+    investigation_id: String,
+    objective_revision_id: String,
+    steps: Vec<AcceptedStep>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum DraftStatus { Proposed, Accepted, Rejected, Cancelled, Superseded }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum RevisionStatus { Accepted, Superseded }
+
+fn draft_status(value: &str) -> rusqlite::Result<DraftStatus> {
+    serde_json::from_str(&format!("\"{value}\"")).map_err(|_| rusqlite::Error::InvalidQuery)
+}
+
+#[derive(Debug, Serialize)]
+pub(super) struct PlanDraft {
+    id: String,
+    status: DraftStatus,
+    objective_revision_id: String,
+    input: DraftInput,
+    created_at: String,
+    decided_at: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub(super) struct PlanRevision {
+    id: String,
+    version: i64,
+    digest: String,
+    objective_revision_id: String,
+    status: RevisionStatus,
+    steps: Vec<AcceptedStep>,
+    created_at: String,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct PlanState {
+    schema_version: u32,
+    conversation_id: String,
+    investigation_id: String,
+    investigation_status: InvestigationStatus,
+    objective: String,
+    objective_revision_id: String,
+    objective_stale: bool,
+    model_requests_used: i64,
+    model_requests_limit: i64,
+    steps_used: i64,
+    steps_limit: usize,
+    revisions_limit: i64,
+    drafts: Vec<PlanDraft>,
+    revisions: Vec<PlanRevision>,
+}
+
+pub(crate) fn create_tables(conn: &Connection) -> Result<()> {
+    conn.execute_batch("CREATE TABLE IF NOT EXISTS investigation_plans (
+            conversation_id TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
+            investigation_id TEXT NOT NULL UNIQUE REFERENCES investigations(id),
+            created_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS investigation_plan_drafts (
+            id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL REFERENCES investigation_plans(conversation_id) ON DELETE CASCADE,
+            objective_revision_id TEXT NOT NULL REFERENCES investigation_objectives(id),
+            base_digest TEXT, content_json TEXT NOT NULL,
+            status TEXT NOT NULL CHECK(status IN ('proposed','accepted','rejected','cancelled','superseded')),
+            created_at TEXT NOT NULL, decided_at TEXT, accepted_revision_id TEXT);
+        CREATE INDEX IF NOT EXISTS investigation_plan_drafts_order ON investigation_plan_drafts(conversation_id,created_at,id);
+        CREATE TABLE IF NOT EXISTS investigation_plan_revisions (
+            id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL REFERENCES investigation_plans(conversation_id) ON DELETE CASCADE,
+            version INTEGER NOT NULL CHECK(version > 0), digest TEXT NOT NULL,
+            objective_revision_id TEXT NOT NULL REFERENCES investigation_objectives(id),
+            content_json TEXT NOT NULL, created_at TEXT NOT NULL,
+            UNIQUE(conversation_id,version));
+        CREATE TABLE IF NOT EXISTS investigation_plan_requests (
+            turn_id TEXT PRIMARY KEY REFERENCES conversation_turns(id) ON DELETE CASCADE,
+            investigation_id TEXT NOT NULL REFERENCES investigations(id),
+            conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+            created_at TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS investigation_plan_requests_count ON investigation_plan_requests(investigation_id);")
+        .map_err(|_| storage_error())
+}
+
+fn owner(conn: &Connection, project_id: &str, conversation_id: &str) -> Result<String> {
+    conn.query_row("SELECT p.investigation_id FROM investigation_plans p
+        JOIN conversations c ON c.id=p.conversation_id AND c.investigation_id=p.investigation_id
+        JOIN investigations i ON i.id=p.investigation_id AND i.project_id=c.project_id
+        JOIN project pr ON pr.id=c.project_id
+        WHERE p.conversation_id=?1 AND pr.id=?2", params![conversation_id,project_id], |r| r.get(0))
+        .optional().map_err(|_| storage_error())?
+        .ok_or_else(|| error("plan_missing", "This plan is not in the selected conversation and project."))
+}
+
+fn objective(conn: &Connection, investigation_id: &str) -> Result<(String, String)> {
+    conn.query_row("SELECT i.objective,o.id FROM investigations i JOIN investigation_objectives o
+        ON o.investigation_id=i.id WHERE i.id=?1 ORDER BY o.version DESC LIMIT 1",
+        [investigation_id], |r| Ok((r.get(0)?,r.get(1)?))).map_err(|_| storage_error())
+}
+
+pub(super) fn ensure_editable(conn: &Connection, investigation_id: &str) -> Result<()> {
+    let status: String = conn.query_row("SELECT status FROM investigations WHERE id=?1", [investigation_id], |r| r.get(0))
+        .map_err(|_| storage_error())?;
+    if !matches!(status.as_str(), "draft" | "active" | "awaiting_review") {
+        return Err(error("investigation_inactive", "A completed or archived investigation cannot revise its plan."));
+    }
+    let active_turns: i64 = conn.query_row("SELECT COUNT(*) FROM conversation_turns t JOIN conversations c ON c.id=t.conversation_id
+        WHERE c.investigation_id=?1 AND t.status IN ('prepared','running','cancel_requested')", [investigation_id], |r| r.get(0))
+        .map_err(|_| storage_error())?;
+    if active_turns > 0 { return Err(error("turn_busy", "Finish or cancel the active model turn before editing the plan.")); }
+    let active_steps: i64 = conn.query_row("SELECT COUNT(*) FROM plan_steps WHERE investigation_id=?1
+        AND run_status IN ('authorized','running','cancel_requested')", [investigation_id], |r| r.get(0))
+        .map_err(|_| storage_error())?;
+    if active_steps > 0 { return Err(error("step_busy", "Finish or cancel active analysis before editing the plan.")); }
+    Ok(())
+}
+
+fn current(conn: &Connection, conversation_id: &str) -> Result<Option<(String, i64, String, Snapshot)>> {
+    conn.query_row("SELECT id,version,digest,content_json FROM investigation_plan_revisions
+        WHERE conversation_id=?1 ORDER BY version DESC LIMIT 1", [conversation_id], |r| {
+        let body: String = r.get(3)?;
+        let snapshot: Snapshot = serde_json::from_str(&body).map_err(|_| rusqlite::Error::InvalidQuery)?;
+        Ok((r.get(0)?,r.get(1)?,r.get(2)?,snapshot))
+    }).optional().map_err(|_| storage_error())
+}
+
+fn digest(snapshot: &Snapshot) -> Result<String> {
+    let body = serde_json::to_vec(snapshot).map_err(|_| storage_error())?;
+    Ok(format!("{:x}", Sha256::digest(body)))
+}
+
+fn key_valid(key: &str) -> bool {
+    !key.is_empty() && key.len() <= 40 && key.bytes().all(|ch| ch.is_ascii_alphanumeric() || ch == b'-' || ch == b'_')
+}
+
+fn validate_input(input: &DraftInput, previous: Option<&Snapshot>) -> Result<()> {
+    if input.schema_version != 1 || input.steps.is_empty() || input.steps.len() > MAX_PLAN_STEPS {
+        return Err(error("invalid_plan", "Use a version 1 plan with 1–12 ordered steps."));
+    }
+    text(&input.reason, 4000, "invalid_plan")?;
+    let existing: HashMap<&str, &AcceptedStep> = previous.into_iter().flat_map(|p| p.steps.iter())
+        .map(|step| (step.step_id.as_str(),step)).collect();
+    let mut seen = HashSet::new();
+    let mut reused = HashSet::new();
+    for step in &input.steps {
+        if !key_valid(&step.key) || !seen.insert(step.key.as_str()) {
+            return Err(error("invalid_plan", "Plan step keys must be unique short identifiers."));
+        }
+        text(&step.title, 120, "invalid_plan")?;
+        text(&step.description, 4000, "invalid_plan")?;
+        if let Some(id) = &step.step_id {
+            if !existing.contains_key(id.as_str()) || !reused.insert(id.as_str()) {
+                return Err(error("invalid_plan", "A reused step must occur once in the current plan."));
+            }
+        }
+        let mut dependencies = HashSet::new();
+        for dependency in &step.depends_on {
+            if dependency == &step.key || !seen.contains(dependency.as_str()) || !dependencies.insert(dependency) {
+                return Err(error("invalid_dependency", "Dependencies must be unique earlier steps in this plan."));
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn create(project: &Path, project_id: &str, title: &str, objective_text: &str) -> Result<PlanState> {
+    let mut conn = db(project)?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|_| storage_error())?;
+    let actual: String = tx.query_row("SELECT id FROM project LIMIT 1", [], |r| r.get(0)).map_err(|_| storage_error())?;
+    if actual != project_id { return Err(error("project_changed", "The active project changed.")); }
+    let count: i64 = tx.query_row("SELECT COUNT(*) FROM conversations WHERE project_id=?1", [project_id], |r| r.get(0))
+        .map_err(|_| storage_error())?;
+    if count >= crate::conversation::MAX_CONVERSATIONS {
+        return Err(error("conversation_limit", "This project has reached its conversation limit."));
+    }
+    let investigation_id = insert(&tx, title, objective_text)?;
+    let conversation_id = Uuid::new_v4().to_string();
+    let timestamp = now();
+    tx.execute("INSERT INTO conversations(id,project_id,investigation_id,title,created_at,updated_at)
+        VALUES(?1,?2,?3,?4,?5,?5)", params![conversation_id,project_id,investigation_id,title,timestamp])
+        .map_err(|_| storage_error())?;
+    tx.execute("INSERT INTO investigation_plans(conversation_id,investigation_id,created_at) VALUES(?1,?2,?3)",
+        params![conversation_id,investigation_id,timestamp]).map_err(|_| storage_error())?;
+    tx.commit().map_err(|_| storage_error())?;
+    get(project, project_id, &conversation_id)
+}
+
+pub(crate) fn get(project: &Path, project_id: &str, conversation_id: &str) -> Result<PlanState> {
+    let conn = db(project)?;
+    let investigation_id = owner(&conn,project_id,conversation_id)?;
+    let investigation_status: String = conn.query_row("SELECT status FROM investigations WHERE id=?1",
+        [&investigation_id], |r| r.get(0)).map_err(|_| storage_error())?;
+    let investigation_status: InvestigationStatus = serde_json::from_str(&format!("\"{investigation_status}\""))
+        .map_err(|_| storage_error())?;
+    let (objective,objective_revision_id) = objective(&conn,&investigation_id)?;
+    let mut drafts = conn.prepare("SELECT id,status,objective_revision_id,content_json,created_at,decided_at
+        FROM investigation_plan_drafts WHERE conversation_id=?1 ORDER BY created_at,id")
+        .map_err(|_| storage_error())?;
+    let drafts = drafts.query_map([conversation_id], |r| {
+        let body: String = r.get(3)?;
+        let status: String = r.get(1)?;
+        Ok(PlanDraft { id:r.get(0)?, status:draft_status(&status)?, objective_revision_id:r.get(2)?,
+            input:serde_json::from_str(&body).map_err(|_| rusqlite::Error::InvalidQuery)?,
+            created_at:r.get(4)?, decided_at:r.get(5)? })
+    }).map_err(|_| storage_error())?.collect::<rusqlite::Result<Vec<_>>>().map_err(|_| storage_error())?;
+    let mut revisions = conn.prepare("SELECT id,version,digest,objective_revision_id,content_json,created_at
+        FROM investigation_plan_revisions WHERE conversation_id=?1 ORDER BY version")
+        .map_err(|_| storage_error())?;
+    let mut revisions = revisions.query_map([conversation_id], |r| {
+        let body: String = r.get(4)?;
+        let snapshot: Snapshot = serde_json::from_str(&body).map_err(|_| rusqlite::Error::InvalidQuery)?;
+        Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,snapshot.steps,r.get(5)?))
+    }).map_err(|_| storage_error())?.collect::<rusqlite::Result<Vec<_>>>().map_err(|_| storage_error())?;
+    let last = revisions.len().saturating_sub(1);
+    let revisions: Vec<PlanRevision> = revisions.drain(..).enumerate().map(|(index,(id,version,digest,objective_revision_id,steps,created_at))|
+        PlanRevision { id,version,digest,objective_revision_id,steps,created_at,
+            status:if index == last { RevisionStatus::Accepted } else { RevisionStatus::Superseded } }).collect();
+    let objective_stale = revisions.last().is_some_and(|r| r.objective_revision_id != objective_revision_id);
+    let steps_used = conn.query_row("SELECT COUNT(*) FROM plan_steps WHERE investigation_id=?1", [&investigation_id], |r| r.get(0))
+        .map_err(|_| storage_error())?;
+    let model_requests_used = conn.query_row("SELECT COUNT(*) FROM investigation_plan_requests WHERE investigation_id=?1",
+        [&investigation_id], |r| r.get(0)).map_err(|_| storage_error())?;
+    Ok(PlanState { schema_version:1, conversation_id:conversation_id.to_owned(), investigation_id, investigation_status, objective, objective_revision_id,
+        objective_stale, model_requests_used, model_requests_limit:MAX_MODEL_REQUESTS, steps_used,
+        steps_limit:MAX_PLAN_STEPS, revisions_limit:MAX_PLAN_REVISIONS, drafts, revisions })
+}
+
+pub(crate) fn propose(project: &Path, project_id: &str, conversation_id: &str, input: DraftInput) -> Result<PlanState> {
+    let mut conn = db(project)?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|_| storage_error())?;
+    let investigation_id = owner(&tx,project_id,conversation_id)?;
+    ensure_editable(&tx,&investigation_id)?;
+    let (_,objective_revision_id) = objective(&tx,&investigation_id)?;
+    let current = current(&tx,conversation_id)?;
+    if input.expected_plan_digest.as_deref() != current.as_ref().map(|c| c.2.as_str()) {
+        return Err(error("plan_changed", "The accepted plan changed. Review it again."));
+    }
+    validate_input(&input,current.as_ref().map(|c| &c.3))?;
+    let timestamp = now();
+    tx.execute("UPDATE investigation_plan_drafts SET status='superseded',decided_at=?1
+        WHERE conversation_id=?2 AND status='proposed'", params![timestamp,conversation_id]).map_err(|_| storage_error())?;
+    let body = serde_json::to_string(&input).map_err(|_| storage_error())?;
+    tx.execute("INSERT INTO investigation_plan_drafts(id,conversation_id,objective_revision_id,base_digest,content_json,status,created_at)
+        VALUES(?1,?2,?3,?4,?5,'proposed',?6)",
+        params![Uuid::new_v4().to_string(),conversation_id,objective_revision_id,input.expected_plan_digest,body,timestamp])
+        .map_err(|_| storage_error())?;
+    tx.commit().map_err(|_| storage_error())?;
+    get(project,project_id,conversation_id)
+}
+
+pub(crate) fn decide(project: &Path, project_id: &str, conversation_id: &str, draft_id: &str, accept: bool) -> Result<PlanState> {
+    let mut conn = db(project)?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|_| storage_error())?;
+    let investigation_id = owner(&tx,project_id,conversation_id)?;
+    ensure_editable(&tx,&investigation_id)?;
+    let (body,base_digest,draft_objective,status): (String,Option<String>,String,String) = tx.query_row(
+        "SELECT content_json,base_digest,objective_revision_id,status FROM investigation_plan_drafts
+         WHERE id=?1 AND conversation_id=?2", params![draft_id,conversation_id],
+        |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))
+        .optional().map_err(|_| storage_error())?
+        .ok_or_else(|| error("plan_draft_missing", "This draft is not in the selected conversation."))?;
+    if status != "proposed" { return Err(error("plan_draft_decided", "This draft was already decided or superseded.")); }
+    let current = current(&tx,conversation_id)?;
+    if base_digest.as_deref() != current.as_ref().map(|c| c.2.as_str()) {
+        return Err(error("plan_changed", "The accepted plan changed. Review this draft again."));
+    }
+    let (_,objective_revision_id) = objective(&tx,&investigation_id)?;
+    if draft_objective != objective_revision_id {
+        return Err(error("objective_changed", "The objective changed. Prepare a new plan draft."));
+    }
+    let timestamp = now();
+    if !accept {
+        tx.execute("UPDATE investigation_plan_drafts SET status='rejected',decided_at=?1 WHERE id=?2",
+            params![timestamp,draft_id]).map_err(|_| storage_error())?;
+    } else {
+        let input: DraftInput = serde_json::from_str(&body).map_err(|_| storage_error())?;
+        validate_input(&input,current.as_ref().map(|c| &c.3))?;
+        let version = current.as_ref().map_or(1,|c| c.1+1);
+        if version > MAX_PLAN_REVISIONS { return Err(error("plan_revision_limit", "This plan reached its 16-revision limit.")); }
+        let existing_count: i64 = tx.query_row("SELECT COUNT(*) FROM plan_steps WHERE investigation_id=?1", [&investigation_id], |r| r.get(0))
+            .map_err(|_| storage_error())?;
+        let new_count = input.steps.iter().filter(|step| step.step_id.is_none()).count() as i64;
+        if existing_count + new_count > MAX_PLAN_STEPS as i64 {
+            return Err(error("plan_step_limit", "This investigation reached its 12-step lifetime limit."));
+        }
+        let mut keys = HashMap::new();
+        for step in &input.steps {
+            keys.insert(step.key.clone(),step.step_id.clone().unwrap_or_else(|| Uuid::new_v4().to_string()));
+        }
+        let steps: Vec<AcceptedStep> = input.steps.iter().map(|step| AcceptedStep {
+            step_id:keys[&step.key].clone(), title:step.title.trim().to_owned(),
+            description:step.description.trim().to_owned(),
+            depends_on_step_ids:step.depends_on.iter().map(|key| keys[key].clone()).collect(),
+        }).collect();
+        let snapshot = Snapshot { schema_version:1, investigation_id:investigation_id.clone(),
+            objective_revision_id:objective_revision_id.clone(), steps };
+        // A completed step is immutable and cannot disappear from an accepted plan.
+        if let Some((_,_,_,previous)) = &current {
+            for old in &previous.steps {
+                let status: String = tx.query_row("SELECT COALESCE(run_status,status) FROM plan_steps WHERE id=?1", [&old.step_id], |r| r.get(0))
+                    .map_err(|_| storage_error())?;
+                if status == "succeeded" && !snapshot.steps.iter().any(|step| step.step_id == old.step_id &&
+                    step.title == old.title && step.description == old.description && step.depends_on_step_ids == old.depends_on_step_ids) {
+                    return Err(error("completed_step", "Completed steps and their dependencies remain historical."));
+                }
+            }
+        }
+        let digest = digest(&snapshot)?;
+        let revision_id = Uuid::new_v4().to_string();
+        let snapshot_json = serde_json::to_string(&snapshot).map_err(|_| storage_error())?;
+        // Reassign every existing position before projecting the new order. Retired rows remain inspectable.
+        tx.execute("UPDATE plan_steps SET position=position+10000 WHERE investigation_id=?1", [&investigation_id])
+            .map_err(|_| storage_error())?;
+        let mut retained = HashSet::new();
+        for (position,step) in snapshot.steps.iter().enumerate() {
+            retained.insert(step.step_id.as_str());
+            if input.steps[position].step_id.is_some() {
+                tx.execute("UPDATE plan_steps SET position=?1,title=?2,description=?3,updated_at=?4 WHERE id=?5 AND investigation_id=?6",
+                    params![position as i64,step.title,step.description,timestamp,step.step_id,investigation_id])
+                    .map_err(|_| storage_error())?;
+            } else {
+                tx.execute("INSERT INTO plan_steps(id,investigation_id,position,title,description,status,created_at,updated_at)
+                    VALUES(?1,?2,?3,?4,?5,'proposed',?6,?6)",
+                    params![step.step_id,investigation_id,position as i64,step.title,step.description,timestamp])
+                    .map_err(|_| storage_error())?;
+            }
+            record_step_revision(&tx,&step.step_id,&timestamp)?;
+        }
+        let mut old = tx.prepare("SELECT id FROM plan_steps WHERE investigation_id=?1 AND position>=10000 ORDER BY position")
+            .map_err(|_| storage_error())?;
+        let retired: Vec<String> = old.query_map([&investigation_id], |r| r.get(0)).map_err(|_| storage_error())?
+            .collect::<rusqlite::Result<Vec<_>>>().map_err(|_| storage_error())?;
+        drop(old);
+        for (index,id) in retired.iter().enumerate() {
+            if retained.contains(id.as_str()) { continue; }
+            tx.execute("UPDATE plan_steps SET position=?1,status='cancelled',run_status=NULL,authorization_id=NULL,
+                authorized_dataset_id=NULL,authorized_fingerprint=NULL,authorized_request_json=NULL,updated_at=?2 WHERE id=?3",
+                params![(snapshot.steps.len()+index) as i64,timestamp,id]).map_err(|_| storage_error())?;
+        }
+        tx.execute("INSERT INTO investigation_plan_revisions(id,conversation_id,version,digest,objective_revision_id,content_json,created_at)
+            VALUES(?1,?2,?3,?4,?5,?6,?7)",
+            params![revision_id,conversation_id,version,digest,objective_revision_id,snapshot_json,timestamp])
+            .map_err(|_| storage_error())?;
+        tx.execute("UPDATE investigation_plan_drafts SET status='accepted',decided_at=?1,accepted_revision_id=?2 WHERE id=?3",
+            params![timestamp,revision_id,draft_id]).map_err(|_| storage_error())?;
+        touch(&tx,&investigation_id,&timestamp)?;
+    }
+    tx.commit().map_err(|_| storage_error())?;
+    get(project,project_id,conversation_id)
+}
+
+pub(crate) fn cancel_draft(project: &Path, project_id: &str, conversation_id: &str, draft_id: &str) -> Result<PlanState> {
+    let mut conn = db(project)?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|_| storage_error())?;
+    owner(&tx,project_id,conversation_id)?;
+    let changed = tx.execute("UPDATE investigation_plan_drafts SET status='cancelled',decided_at=?1
+        WHERE id=?2 AND conversation_id=?3 AND status='proposed'", params![now(),draft_id,conversation_id])
+        .map_err(|_| storage_error())?;
+    if changed != 1 { return Err(error("plan_draft_decided", "This draft is no longer cancellable.")); }
+    tx.commit().map_err(|_| storage_error())?;
+    get(project,project_id,conversation_id)
+}
+
+pub(crate) fn cancel(project: &Path, project_id: &str, conversation_id: &str) -> Result<PlanState> {
+    let mut conn = db(project)?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|_| storage_error())?;
+    let investigation_id = owner(&tx,project_id,conversation_id)?;
+    ensure_editable(&tx,&investigation_id)?;
+    let timestamp = now();
+    tx.execute("UPDATE investigation_plan_drafts SET status='cancelled',decided_at=?1
+        WHERE conversation_id=?2 AND status='proposed'", params![timestamp,conversation_id]).map_err(|_| storage_error())?;
+    tx.execute("UPDATE investigations SET status='archived',updated_at=?1 WHERE id=?2",
+        params![timestamp,investigation_id]).map_err(|_| storage_error())?;
+    tx.commit().map_err(|_| storage_error())?;
+    get(project,project_id,conversation_id)
+}
+
+pub(super) fn is_managed(conn: &Connection, investigation_id: &str) -> Result<bool> {
+    conn.query_row("SELECT EXISTS(SELECT 1 FROM investigation_plans WHERE investigation_id=?1)",
+        [investigation_id], |r| r.get(0)).map_err(|_| storage_error())
+}
+
+pub(super) fn require_unmanaged(conn: &Connection, investigation_id: &str) -> Result<()> {
+    if is_managed(conn,investigation_id)? {
+        return Err(error("plan_managed", "Change this step through a reviewed plan revision."));
+    }
+    Ok(())
+}
+
+pub(crate) fn claim_request(tx: &Connection, conversation_id: &str, turn_id: &str) -> Result<()> {
+    let investigation_id: Option<String> = tx.query_row("SELECT p.investigation_id FROM conversations c
+        JOIN investigation_plans p ON p.investigation_id=c.investigation_id WHERE c.id=?1",
+        [conversation_id], |r| r.get(0)).optional().map_err(|_| storage_error())?;
+    let Some(investigation_id) = investigation_id else { return Ok(()); };
+    let used: i64 = tx.query_row("SELECT COUNT(*) FROM investigation_plan_requests WHERE investigation_id=?1",
+        [&investigation_id], |r| r.get(0)).map_err(|_| storage_error())?;
+    if used >= MAX_MODEL_REQUESTS { return Err(error("plan_request_limit", "This investigation reached its eight-request model limit.")); }
+    tx.execute("INSERT INTO investigation_plan_requests(turn_id,investigation_id,conversation_id,created_at)
+        VALUES(?1,?2,?3,?4)", params![turn_id,investigation_id,conversation_id,now()])
+        .map_err(|_| storage_error())?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{fs, path::PathBuf};
+
+    fn fixture() -> (PathBuf, PathBuf, String) {
+        let root = std::env::temp_dir().join(format!("dataforge-plan-{}", Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let state = crate::create_project_inner("Plan test", root.to_str().unwrap()).unwrap();
+        (root, PathBuf::from(&state.project.path), state.project.id)
+    }
+
+    fn input(digest: Option<String>, steps: Vec<DraftStep>) -> DraftInput {
+        DraftInput { schema_version:1, expected_plan_digest:digest, reason:"Analyst revision".into(), steps }
+    }
+
+    fn step(key: &str, id: Option<String>, deps: &[&str]) -> DraftStep {
+        DraftStep { key:key.into(), step_id:id, title:format!("Study {key}"),
+            description:format!("Measure {key}"), depends_on:deps.iter().map(|s| (*s).into()).collect() }
+    }
+
+    #[test]
+    fn plan_acceptance_is_durable_inert_and_conversation_scoped() {
+        let (root,project,pid) = fixture();
+        let first = create(&project,&pid,"Study","Find totals").unwrap();
+        let second = create(&project,&pid,"Other","Compare values").unwrap();
+        assert_ne!(first.investigation_id,second.investigation_id);
+        let ordinary = crate::conversation::create(&project,&pid).unwrap();
+        let ordinary = serde_json::to_value(ordinary).unwrap();
+        assert_ne!(ordinary["investigation_id"].as_str().unwrap(),first.investigation_id);
+        assert_eq!(get(&project,&pid,&second.conversation_id).unwrap().revisions.len(),0);
+        assert_eq!(get(&project,"wrong-project",&first.conversation_id).unwrap_err().code,"plan_missing");
+        let draft = propose(&project,&pid,&first.conversation_id,input(None,vec![
+            step("a",None,&[]),step("b",None,&["a"])
+        ])).unwrap();
+        let draft_id = draft.drafts.last().unwrap().id.clone();
+        assert_eq!(decide(&project,&pid,&second.conversation_id,&draft_id,true).unwrap_err().code,"plan_draft_missing");
+        let accepted = decide(&project,&pid,&first.conversation_id,&draft_id,true).unwrap();
+        assert_eq!(accepted.revisions.len(),1);
+        assert_eq!(accepted.revisions[0].steps[1].depends_on_step_ids,
+            vec![accepted.revisions[0].steps[0].step_id.clone()]);
+        assert_eq!(accepted.steps_used,2);
+        assert_eq!(decide(&project,&pid,&first.conversation_id,&draft_id,true).unwrap_err().code,"plan_draft_decided");
+        let conn = db(&project).unwrap();
+        let authorized: i64 = conn.query_row("SELECT COUNT(*) FROM plan_steps WHERE investigation_id=?1 AND
+            (run_status IS NOT NULL OR authorization_id IS NOT NULL OR active_execution_id IS NOT NULL)",
+            [&first.investigation_id],|r|r.get(0)).unwrap();
+        assert_eq!(authorized,0);
+        assert_eq!(crate::conversation::delete(&project,&pid,&first.conversation_id).unwrap_err().code,"plan_managed");
+        drop(conn);
+        let reopened = crate::open_project_inner(project.to_str().unwrap()).unwrap();
+        assert_eq!(reopened.project.id,pid);
+        assert_eq!(get(&project,&pid,&first.conversation_id).unwrap().revisions.len(),1);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn revisions_rejections_dependencies_and_limits() {
+        let (root,project,pid) = fixture();
+        let plan = create(&project,&pid,"Study","Find totals").unwrap();
+        let cid = &plan.conversation_id;
+        for bad in [vec![step("a",None,&["a"])],vec![step("a",None,&["b"]),step("b",None,&[])]] {
+            assert_eq!(propose(&project,&pid,cid,input(None,bad)).unwrap_err().code,"invalid_dependency");
+        }
+        let too_many = (0..13).map(|n|step(&format!("s{n}"),None,&[])).collect();
+        assert_eq!(propose(&project,&pid,cid,input(None,too_many)).unwrap_err().code,"invalid_plan");
+        let rejected = propose(&project,&pid,cid,input(None,vec![step("a",None,&[])])).unwrap();
+        let rid = rejected.drafts.last().unwrap().id.clone();
+        assert_eq!(decide(&project,&pid,cid,&rid,false).unwrap().revisions.len(),0);
+        let first = propose(&project,&pid,cid,input(None,vec![step("a",None,&[])])).unwrap();
+        let first = decide(&project,&pid,cid,&first.drafts.last().unwrap().id,true).unwrap();
+        let digest = first.revisions.last().unwrap().digest.clone();
+        let step_id = first.revisions.last().unwrap().steps[0].step_id.clone();
+        assert_eq!(propose(&project,&pid,cid,input(None,vec![step("a",Some(step_id.clone()),&[])])).unwrap_err().code,"plan_changed");
+        let revision = propose(&project,&pid,cid,input(Some(digest),vec![
+            step("a",Some(step_id),&[]),step("b",None,&["a"])
+        ])).unwrap();
+        let revision = decide(&project,&pid,cid,&revision.drafts.last().unwrap().id,true).unwrap();
+        assert_eq!(revision.revisions[0].status,RevisionStatus::Superseded);
+        assert_eq!(revision.revisions[1].status,RevisionStatus::Accepted);
+        let cancelled = propose(&project,&pid,cid,input(Some(revision.revisions[1].digest.clone()),vec![
+            step("a",Some(revision.revisions[1].steps[0].step_id.clone()),&[])
+        ])).unwrap();
+        let cancelled = cancel_draft(&project,&pid,cid,&cancelled.drafts.last().unwrap().id).unwrap();
+        assert_eq!(cancelled.drafts.last().unwrap().status,DraftStatus::Cancelled);
+        assert_eq!(cancelled.revisions.len(),2);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn claimed_model_requests_are_counted_once_and_fail_closed() {
+        let (root,project,pid) = fixture();
+        let plan = create(&project,&pid,"Study","Find totals").unwrap();
+        let ordinary = crate::conversation::create(&project,&pid).unwrap();
+        let ordinary = serde_json::to_value(ordinary).unwrap();
+        let conn = db(&project).unwrap();
+        for n in 0..9 {
+            let turn = Uuid::new_v4().to_string();
+            conn.execute("INSERT INTO conversation_turns(id,conversation_id,sequence,status,created_at,updated_at)
+                VALUES(?1,?2,?3,'failed',?4,?4)", params![turn,plan.conversation_id,n+1,now()]).unwrap();
+            let result = claim_request(&conn,&plan.conversation_id,&turn);
+            if n < 8 { result.unwrap(); } else { assert_eq!(result.unwrap_err().code,"plan_request_limit"); }
+        }
+        let ordinary_turn = Uuid::new_v4().to_string();
+        claim_request(&conn,ordinary["id"].as_str().unwrap(),&ordinary_turn).unwrap();
+        assert_eq!(get(&project,&pid,&plan.conversation_id).unwrap().model_requests_used,8);
+        drop(conn);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn lifetime_step_revision_and_objective_budgets_survive_reopen() {
+        let (root,project,pid) = fixture();
+        let plan = create(&project,&pid,"Study","Find totals").unwrap();
+        let cid = &plan.conversation_id;
+        let draft = propose(&project,&pid,cid,input(None,vec![step("s0",None,&[])])).unwrap();
+        let mut state = decide(&project,&pid,cid,&draft.drafts.last().unwrap().id,true).unwrap();
+        for n in 1..12 {
+            let old = state.revisions.last().unwrap();
+            let mut steps: Vec<DraftStep> = old.steps.iter().enumerate().map(|(index,s)|
+                step(&format!("s{index}"),Some(s.step_id.clone()),&[])).collect();
+            steps.push(step(&format!("s{n}"),None,&[]));
+            let draft = propose(&project,&pid,cid,input(Some(old.digest.clone()),steps)).unwrap();
+            state = decide(&project,&pid,cid,&draft.drafts.last().unwrap().id,true).unwrap();
+        }
+        assert_eq!(state.steps_used,12);
+        let old = state.revisions.last().unwrap();
+        let over = propose(&project,&pid,cid,input(Some(old.digest.clone()),vec![step("new",None,&[])])).unwrap();
+        assert_eq!(decide(&project,&pid,cid,&over.drafts.last().unwrap().id,true).unwrap_err().code,"plan_step_limit");
+        for _ in 12..16 {
+            let old = state.revisions.last().unwrap();
+            let steps = old.steps.iter().enumerate().map(|(index,s)|
+                step(&format!("s{index}"),Some(s.step_id.clone()),&[])).collect();
+            let draft = propose(&project,&pid,cid,input(Some(old.digest.clone()),steps)).unwrap();
+            state = decide(&project,&pid,cid,&draft.drafts.last().unwrap().id,true).unwrap();
+        }
+        assert_eq!(state.revisions.len(),16);
+        let old = state.revisions.last().unwrap();
+        let steps = old.steps.iter().enumerate().map(|(index,s)|
+            step(&format!("s{index}"),Some(s.step_id.clone()),&[])).collect();
+        let draft = propose(&project,&pid,cid,input(Some(old.digest.clone()),steps)).unwrap();
+        assert_eq!(decide(&project,&pid,cid,&draft.drafts.last().unwrap().id,true).unwrap_err().code,"plan_revision_limit");
+        super::super::revise_objective(&project,&plan.investigation_id,"Find revised totals").unwrap();
+        let reopened = get(&project,&pid,cid).unwrap();
+        assert!(reopened.objective_stale);
+        assert_eq!(reopened.revisions.len(),16);
+        assert_eq!(reopened.steps_used,12);
+        assert_eq!(decide(&project,&pid,cid,&draft.drafts.last().unwrap().id,true).unwrap_err().code,"objective_changed");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn schema_23_migrates_to_durable_plan_tables() {
+        let (root,project,_pid) = fixture();
+        let conn = db(&project).unwrap();
+        conn.execute_batch("DROP TABLE investigation_plan_requests;
+            DROP TABLE investigation_plan_revisions;
+            DROP TABLE investigation_plan_drafts;
+            DROP TABLE investigation_plans;
+            PRAGMA user_version=23;").unwrap();
+        drop(conn);
+        let conn = db(&project).unwrap();
+        let count: i64 = conn.query_row("SELECT COUNT(*) FROM investigation_plans",[],|r|r.get(0)).unwrap();
+        assert_eq!(count,0);
+        let version: i64 = conn.pragma_query_value(None,"user_version",|r|r.get(0)).unwrap();
+        assert_eq!(version,24);
+        drop(conn);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn completed_steps_remain_immutable_and_cancel_keeps_history() {
+        let (root,project,pid) = fixture();
+        let plan = create(&project,&pid,"Study","Find totals").unwrap();
+        let cid = &plan.conversation_id;
+        let draft = propose(&project,&pid,cid,input(None,vec![step("a",None,&[])])).unwrap();
+        let accepted = decide(&project,&pid,cid,&draft.drafts.last().unwrap().id,true).unwrap();
+        let old = accepted.revisions.last().unwrap();
+        let completed_id = old.steps[0].step_id.clone();
+        let conn = db(&project).unwrap();
+        conn.execute("UPDATE plan_steps SET run_status='succeeded' WHERE id=?1",[&completed_id]).unwrap();
+        drop(conn);
+        let revision = propose(&project,&pid,cid,input(Some(old.digest.clone()),vec![step("b",None,&[])])).unwrap();
+        assert_eq!(decide(&project,&pid,cid,&revision.drafts.last().unwrap().id,true).unwrap_err().code,"completed_step");
+        let cancelled = cancel(&project,&pid,cid).unwrap();
+        assert_eq!(cancelled.investigation_status,InvestigationStatus::Archived);
+        assert_eq!(cancelled.revisions.len(),1);
+        assert_eq!(cancelled.revisions[0].steps[0].step_id,completed_id);
+        assert_eq!(cancelled.drafts.last().unwrap().status,DraftStatus::Cancelled);
+        assert_eq!(propose(&project,&pid,cid,input(Some(old.digest.clone()),vec![step("a",Some(completed_id),&[])])).unwrap_err().code,"investigation_inactive");
+        fs::remove_dir_all(root).unwrap();
+    }
+}

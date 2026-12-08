@@ -345,6 +345,7 @@ fn claim(grant: &Grant) -> Result<()> {
          FROM conversation_turns WHERE conversation_id=?2",
         params![turn,id,now()],
     ).map_err(|_| storage_error())?;
+    crate::investigation::plan::claim_request(&tx, id, &turn)?;
     context::pin(&tx, &turn, &evidence)?;
     insert_message(&tx, id, &turn, "user", &grant.text)?;
     context::clear_after_pin(&tx, id)?;

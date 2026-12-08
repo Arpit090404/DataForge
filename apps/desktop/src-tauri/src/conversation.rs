@@ -16,7 +16,7 @@ pub(super) mod proposal;
 pub(super) mod chart;
 
 const DEFAULT_TITLE: &str = "New conversation";
-const MAX_CONVERSATIONS: i64 = 200;
+pub(crate) const MAX_CONVERSATIONS: i64 = 200;
 const MAX_MESSAGES: i64 = 200;
 const MAX_TITLE_BYTES: usize = 120;
 const MAX_MESSAGE_BYTES: usize = 16 * 1024;
@@ -347,6 +347,10 @@ pub(super) fn rename(project: &Path, project_id: &str, id: &str, title: &str) ->
 
 pub(super) fn delete(project: &Path, project_id: &str, id: &str) -> Result<()> {
     let conn = connected(project, project_id)?;
+    if conn.query_row("SELECT EXISTS(SELECT 1 FROM investigation_plans WHERE conversation_id=?1)", [id], |row| row.get::<_, bool>(0))
+        .map_err(|_| storage_error())? {
+        return Err(error("plan_managed", "Planned conversations retain their plan and evidence history."));
+    }
     let deleted = conn.execute(
         "DELETE FROM conversations WHERE project_id=?1 AND id=?2 AND NOT EXISTS (
             SELECT 1 FROM conversation_turns WHERE conversation_id=?2
@@ -464,7 +468,9 @@ mod tests {
         let old = investigation::create(&fixture.path, "Existing investigation", "Compare samples").unwrap();
         let conn = db(&fixture.path).unwrap();
         conn.execute_batch(
-            "DROP TABLE conversation_messages; DROP TABLE conversation_turns;
+            "DROP TABLE investigation_plan_requests; DROP TABLE investigation_plan_revisions;
+             DROP TABLE investigation_plan_drafts; DROP TABLE investigation_plans;
+             DROP TABLE conversation_messages; DROP TABLE conversation_turns;
              DROP TABLE conversations; DROP TABLE conversation_settings; PRAGMA user_version=15;",
         ).unwrap();
         drop(conn);

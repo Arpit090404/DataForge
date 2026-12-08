@@ -6,6 +6,9 @@ use serde::{Deserialize, Serialize};
 use crate::analytics::{self, AnalyticsControl, AnalyticsRequest, AnalyticsResult};
 use crate::{db, error, now, Result};
 
+#[path = "investigation_plan.rs"]
+pub(super) mod plan;
+
 const MAX_INVESTIGATIONS: i64 = 200;
 const MAX_STEPS: i64 = 200;
 const MAX_OBJECTIVE_REVISIONS: i64 = 100;
@@ -291,6 +294,7 @@ pub(super) fn revise_objective(project: &Path, id: &str, objective: &str) -> Res
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|_| crate::storage_error())?;
     let item = summary(&tx, id)?;
     editable(&item)?;
+    if plan::is_managed(&tx, id)? { plan::ensure_editable(&tx, id)?; }
     if item.objective == objective { return Err(error("unchanged_objective", "The objective is unchanged.")); }
     let running: i64 = tx.query_row("SELECT COUNT(*) FROM plan_steps WHERE investigation_id=?1
         AND run_status IN ('running','cancel_requested')", [id], |r| r.get(0)).map_err(|_| crate::storage_error())?;
@@ -346,6 +350,7 @@ pub(super) fn add_step(project: &Path, investigation_id: &str, title: &str, desc
     let description = text(description, 4000, "invalid_description")?;
     let mut conn = db(project)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|_| crate::storage_error())?;
+    plan::require_unmanaged(&tx, investigation_id)?;
     editable(&summary(&tx, investigation_id)?)?;
     let position: i64 = tx.query_row("SELECT COALESCE(MAX(position),-1)+1 FROM plan_steps WHERE investigation_id=?1",
         [investigation_id], |r| r.get(0)).map_err(|_| crate::storage_error())?;
@@ -367,6 +372,7 @@ pub(super) fn update_step(project: &Path, id: &str, title: &str, description: &s
     let mut conn = db(project)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|_| crate::storage_error())?;
     let item = step(&tx, id)?;
+    plan::require_unmanaged(&tx, &item.investigation_id)?;
     editable(&summary(&tx, &item.investigation_id)?)?;
     if matches!(item.status.as_str(), "authorized" | "running" | "cancel_requested") {
         return Err(error("step_busy", "Finish or cancel the authorized run before editing this step."));
@@ -388,6 +394,7 @@ pub(super) fn move_step(project: &Path, id: &str, direction: &str) -> Result<Inv
     let mut conn = db(project)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|_| crate::storage_error())?;
     let item = step(&tx, id)?;
+    plan::require_unmanaged(&tx, &item.investigation_id)?;
     editable(&summary(&tx, &item.investigation_id)?)?;
     if matches!(item.status.as_str(), "authorized" | "running" | "cancel_requested") {
         return Err(error("step_busy", "Finish or cancel the authorized run before moving this step."));
@@ -448,6 +455,7 @@ pub(super) struct AuthorizedLink { pub(super) step_id: String, pub(super) author
 
 pub(crate) fn claim_proposal_step(conn: &Connection, investigation_id: &str, dataset_id: &str,
     fingerprint: &str, request_json: &str, title: &str) -> Result<AuthorizedLink> {
+    plan::require_unmanaged(conn, investigation_id)?;
     let investigation = summary(conn, investigation_id)?;
     match current_investigation_status(&investigation)? {
         InvestigationStatus::Draft => {
@@ -479,6 +487,7 @@ pub(super) fn authorize_step(project: &Path, id: &str, dataset_id: &str, request
     let mut conn = db(project)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|_| crate::storage_error())?;
     let item = step(&tx, id)?;
+    plan::require_unmanaged(&tx, &item.investigation_id)?;
     let investigation = summary(&tx, &item.investigation_id)?;
     if current_investigation_status(&investigation)? != InvestigationStatus::Active {
         return Err(error("investigation_inactive", "Activate this investigation before authorizing analysis."));
