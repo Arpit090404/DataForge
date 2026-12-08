@@ -65,7 +65,7 @@ export function ChatProposal({ proposal, projectId, datasetName, busy, starting,
     rejected: 'Rejected', invalidated: 'Invalidated — source or proposal changed',
   }[proposal.status];
   const completed = proposal.run_status === 'succeeded';
-  return <Item variant={completed ? 'default' : 'outline'} size="sm" className="items-start" data-slot="chat-analytical-proposal" data-arrival={arrival ? 'proposal' : undefined}>
+  return <Item variant={completed ? 'default' : 'outline'} size="sm" className="items-start" data-slot="chat-analytical-proposal" data-plan-step-id={proposal.step_id ?? undefined} data-arrival={arrival ? 'proposal' : undefined}>
     <ItemMedia variant="icon"><ClipboardCheck aria-hidden="true"/></ItemMedia>
     <ItemContent className="min-w-0 basis-64">
       <ItemTitle className="flex-wrap">{label} <span className="chat-proposal-status" role="status" aria-live="polite">{status}</span></ItemTitle>

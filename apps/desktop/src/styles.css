@@ -637,6 +637,30 @@ input[type="checkbox"]{accent-color:var(--color-accent)}
 .chat-composer [aria-label^="Selected model:"],.chat-composer [aria-label="Codex model unavailable"],.chat-composer [aria-label="Effort: Low, selection unavailable"]{opacity:1;color:var(--color-text-muted)}
 .chat-mode-selector{display:inline-flex;gap:var(--space-1)}
 .chat-mode-hint{margin:0 0 var(--space-2);color:var(--color-text-secondary);font-size:var(--font-size-secondary)}
+.investigation-plan{display:flex;min-width:0;flex-direction:column;gap:var(--space-2);padding-block:var(--space-2)}
+.investigation-plan-topline{display:flex;align-items:center;justify-content:space-between;min-height:var(--control-height-xs)}
+.investigation-plan-eyebrow{color:var(--color-text-muted);font-size:var(--font-size-meta);font-weight:var(--font-weight-semibold)}
+.investigation-plan-objective{margin:0;color:var(--color-text);font-size:var(--font-size-component);font-weight:var(--font-weight-semibold);line-height:1.5;overflow-wrap:anywhere}
+.investigation-plan-trace{margin-top:var(--space-1)}
+.investigation-plan-steps{gap:var(--space-3)}
+.investigation-plan-step{display:flex;min-width:0;flex-direction:column;align-items:flex-start;gap:var(--space-1)}
+.investigation-plan-step [data-slot="trace-title"]{white-space:normal;overflow:visible;text-overflow:clip;color:var(--color-text-secondary)}
+.investigation-plan-outcome,.investigation-plan-dependency,.investigation-plan-empty{margin:0 0 0 var(--space-6);font-size:var(--font-size-secondary);line-height:1.5;overflow-wrap:anywhere}
+.investigation-plan-outcome{color:var(--color-text-secondary)}
+.investigation-plan-dependency,.investigation-plan-empty,.investigation-plan-limits{color:var(--color-text-muted)}
+.investigation-plan-warning{margin:0;color:var(--color-warning);font-size:var(--font-size-secondary)}
+.investigation-plan-decisions{display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap}
+.investigation-plan-limits{margin:var(--space-1) 0 0;font-size:var(--font-size-meta);font-weight:var(--font-weight-normal)}
+.investigation-editor-dialog{width:min(72ch,100%)}
+.investigation-editor-dialog .ui-dialog-body{display:flex;flex-direction:column;gap:var(--space-3)}
+.investigation-editor-intro{margin:0;color:var(--color-text-secondary)}
+.investigation-editor-label{display:flex;flex-direction:column;gap:var(--space-1);color:var(--color-text-secondary);font-weight:var(--font-weight-semibold)}
+.investigation-editor-steps{display:flex;flex-direction:column;gap:var(--space-4)}
+.investigation-editor-step{display:flex;flex-direction:column;gap:var(--space-2);padding-bottom:var(--space-3);border-bottom:1px solid var(--color-border)}
+.investigation-editor-step-heading{display:flex;align-items:center;justify-content:space-between;color:var(--color-text-secondary);font-weight:var(--font-weight-semibold)}
+.investigation-editor-step-actions,.investigation-editor-dependencies{display:flex;align-items:center;gap:var(--space-1);flex-wrap:wrap}
+.investigation-editor-step-actions .ui-button{padding-inline:var(--space-1)}
+.investigation-editor-dependencies{color:var(--color-text-muted);font-size:var(--font-size-secondary)}
 .chat-persistent-context,.chat-turn-context{display:flex;flex-direction:column;gap:var(--space-1)}
 .chat-persistent-context{width:100%;align-items:flex-start}
 .chat-draft-attachment-group{width:100%;flex-wrap:wrap;justify-content:flex-start;overflow-x:visible;scroll-snap-type:none;gap:var(--space-2)}

@@ -1,6 +1,6 @@
 # Phase 8: analyst-directed multi-step investigations
 
-**Status:** Phase 8.2 host-only plan persistence is implemented in project schema 24. Planned investigations use a dedicated conversation and investigation so ordinary Ask/Analyze keeps its existing shared investigation. Plan APIs store inert drafts and accepted snapshots; no Phase 8 UI, model plan generation, provider purpose contract, or planned-step execution is implemented. [ADR 0014](DECISIONS/0014-analyst-directed-multi-step-investigations.md) records the authority decision.
+**Status:** Phase 8.2 host persistence and Phase 8.3 analyst planning UI are implemented. Planned investigations use a dedicated conversation and investigation so ordinary Ask/Analyze keeps its existing shared investigation. Plan drafts and accepted snapshots remain inert; model plan generation, provider purpose contracts, and planned-step execution are future work. [ADR 0014](DECISIONS/0014-analyst-directed-multi-step-investigations.md) records the authority decision.
 
 ## Outcome and boundaries
 
@@ -69,6 +69,8 @@ Reopening reads durable plan versions, turns, approvals, executions, previews, a
 
 ## Future interface
 
+Phase 8.3 adds an Investigate composer mode. Starting with an objective creates a dedicated planned conversation locally; subsequent Investigate submissions are local notes. A flat, collapsible Trace at the start of its conversation shows the objective, accepted or proposed ordered steps, earlier-step dependencies, host lifecycle states, and completed-step progress. Its overflow menu holds plan editing, objective revision, historical accepted revisions, and cancellation. Draft acceptance and rejection are explicit inline actions. Limits remain muted metadata. A completed step links to its actual existing result component when a persisted proposal/result is present. Investigate mode never prepares a provider turn, and plan acceptance remains inert. Ask and Analyze remain separate selectable modes.
+
 Keep Ask/Analyze and the current Chat shell, composer, message actions, result card, citation treatment, and typography. Show the accepted plan beside the investigation's conversation using the shared Base UI Trace foundation. Follow the shadcn [Plan](https://ui.shadcn.com/docs/ai-elements/base/plan) pattern for known ordered steps and completion count; follow [Task](https://ui.shadcn.com/docs/ai-elements/base/task) for host activity discovered during a request, without inventing pending work or private reasoning. [Trace](https://ui.shadcn.com/docs/components/base/trace) shows genuine host checkpoints, operation progress, and terminal status beneath the associated analyst turn. Keep active detail open and completed detail collapsed. Use the existing Confirmation for each typed proposal and the existing Table/Chart result delivery. Plan editing, approval, Run, Continue, and Synthesize remain distinguishable actions with keyboard access and readable state labels. Do not render provider-private chain of thought or synthetic tool events.
 
 ## Small implementation phases and gates
@@ -77,10 +79,10 @@ Keep Ask/Analyze and the current Chat shell, composer, message actions, result c
 | --- | --- | --- |
 | 8.1 | Phase 8 design and authority boundaries. | Specification, ADR, reusable infrastructure, and explicit gates documented. |
 | 8.2 | Host-only dedicated planned investigation, objective revisions, inert plan drafts, immutable accepted snapshots, dependency validation, lifecycle decisions, and transactional budgets. | Migration/reopen, stale compare-and-swap, invalid dependency, accept/reject/revise/cancel without execution, limits, and conversation ownership tests. No UI or provider plan response. |
-| 8.2 follow-up | Analyst-facing plan editor and host-validated model plan drafts. | Rendered Plan/Task/Trace states and synthetic model plan responses; exact disclosure and purpose binding. |
-| 8.3 | Bind existing typed proposals to accepted plan steps and claim approved operations on those steps. | Exact approval, dependency/source revalidation, duplicate/cross-conversation denial, cancellation, failure, and recovery with local datasets. |
-| 8.4 | Explicit result continuation and evidence-driven plan revision proposals. | Fresh disclosure per request, bounded pinned result, citations, stale/released evidence, rejected revision, and no automatic send. |
-| 8.5 | Final advisory synthesis and analyst acceptance. | Citation-scope and provenance checks, incomplete/contradictory evidence, numerical fixtures, remaining-step rules, and reopening. |
-| 8.6 | End-to-end release acceptance. | Independent synthetic calculations through multiple steps, manual native UI review, spending safeguards and separately authorized live turns if needed, no autonomous retry or execution. |
+| 8.3 | Analyst planning interface for durable local plans. | Rendered Investigate mode, objective and step editing, acceptance/rejection, history, cancellation, progress and limits with synthetic plans. No provider plan reply, inference, or execution. |
+| 8.4 | Bind existing typed proposals to accepted plan steps and claim approved operations on those steps. | Exact approval, dependency/source revalidation, duplicate/cross-conversation denial, cancellation, failure, and recovery with local datasets. |
+| 8.5 | Explicit result continuation and evidence-driven plan revision proposals. | Fresh disclosure per request, bounded pinned result, citations, stale/released evidence, rejected revision, and no automatic send. |
+| 8.6 | Final advisory synthesis and analyst acceptance. | Citation-scope and provenance checks, incomplete/contradictory evidence, numerical fixtures, remaining-step rules, and reopening. |
+| 8.7 | End-to-end release acceptance. | Independent synthetic calculations through multiple steps, manual native UI review, spending safeguards and separately authorized live turns if needed, no autonomous retry or execution. |
 
-Phase 8 begins only after the outstanding native Phase 7 Chat acceptance gate is resolved. Every phase uses synthetic responses first; any live Codex request needs its own explicit authorization and fresh safeguards.
+The host and local planning UI were implemented with synthetic verification while the native Phase 7 Chat acceptance gate remains open. Later provider and live Phase 8 acceptance work requires its own explicit authorization and fresh safeguards for each Codex request.
