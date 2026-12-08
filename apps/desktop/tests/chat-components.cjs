@@ -66,7 +66,7 @@ async function inspect() {
   });
   await call('Page.enable');
 
-  for (const mode of (process.env.CHAT_FIXTURE_MODE ? [process.env.CHAT_FIXTURE_MODE] : ['empty', 'analyze', 'bigmart', 'analyze-invalid', 'citations', 'attachment-wrap', 'attachments&actions-menu', 'attachments&tile', 'attachments', 'sent-attachment', 'blocked', 'disclosure', 'replace', 'cancel', 'failed', 'preflight', 'long', 'proposals', 'proposal-run', 'proposal-cancel', 'proposal-fail', 'proposal-reopen', 'result-delivery', 'result-historical', 'result-partial', 'chart-result', 'chart-time', 'message-actions', 'plan', 'plan-step', 'plan-create'])) {
+  for (const mode of (process.env.CHAT_FIXTURE_MODE ? [process.env.CHAT_FIXTURE_MODE] : ['empty', 'analyze', 'bigmart', 'analyze-invalid', 'citations', 'attachment-wrap', 'attachments&actions-menu', 'attachments&tile', 'attachments', 'sent-attachment', 'blocked', 'disclosure', 'replace', 'cancel', 'failed', 'preflight', 'long', 'proposals', 'proposal-run', 'proposal-cancel', 'proposal-fail', 'proposal-reopen', 'result-delivery', 'result-historical', 'result-partial', 'chart-result', 'chart-time', 'message-actions', 'plan', 'plan-step', 'plan-progress', 'plan-create'])) {
     const url = `http://127.0.0.1:1420/tests/conversation-provider-preview.html?${mode}&verify${process.env.CHAT_INSPECT_INITIAL ? '&inspect-initial' : ''}${process.env.CHAT_INSPECT_EDITOR ? '&inspect-editor' : ''}`;
     await call('Page.navigate', { url });
     let result;
@@ -84,7 +84,7 @@ async function inspect() {
       throw Error(`${mode}: ${result?.failure ?? 'timed out'}\n${detail.result?.result?.value ?? ''}`);
     }
     process.stdout.write(`${mode}: passed\n`);
-    if (mode === 'bigmart' || mode === 'proposal-run' || mode === 'proposal-fail' || mode === 'proposal-reopen' || mode === 'result-delivery' || mode === 'chart-result' || mode === 'chart-time' || mode === 'message-actions' || mode === 'plan' || mode === 'plan-step') {
+    if (mode === 'bigmart' || mode === 'proposal-run' || mode === 'proposal-fail' || mode === 'proposal-reopen' || mode === 'result-delivery' || mode === 'chart-result' || mode === 'chart-time' || mode === 'message-actions' || mode === 'plan' || mode === 'plan-step' || mode === 'plan-progress') {
       if (mode === 'plan') {
         await call('Runtime.evaluate', { expression: '(() => { const viewport = document.querySelector(".chat-transcript"); viewport.dispatchEvent(new WheelEvent("wheel", { bubbles: true })); viewport.scrollTop = 0; })()' });
         await pause(300);

@@ -1,10 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { ArrowDown, ArrowUp, Check, Circle, CircleCheck, CircleDot, Ellipsis, Pencil, Plus, Route, Trash2 } from 'lucide-react';
 import { Button } from './components/ui/button';
 import { ConfirmationDialog, Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader, DialogTitle } from './components/ui/dialog';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from './components/ui/dropdown-menu';
 import { Input } from './components/ui/input';
+import { Item, ItemActions, ItemContent, ItemDescription, ItemTitle } from './components/ui/item';
 import { Textarea } from './components/ui/textarea';
 import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceDescription, TraceIcon, TraceLine, TraceTitle } from './components/ui/trace';
 import { conversationError, conversationErrorCode } from './conversations';
@@ -14,12 +15,15 @@ type DraftStep = { key: string; step_id: string | null; title: string; intended_
 type DraftInput = { schema_version: 1; expected_plan_digest: string | null; reason: string; steps: DraftStep[] };
 type PlanDraft = { id: string; source: 'analyst' | 'model'; origin_turn_id: string | null; status: 'proposed' | 'accepted' | 'rejected' | 'cancelled' | 'superseded'; input: DraftInput; created_at: string };
 type PlanRevision = { id: string; version: number; digest: string; status: 'accepted' | 'superseded'; steps: PlanStep[]; created_at: string };
+type Recommendation = { id: string; turn_id: string; revision_id: string; kind: 'continue' | 'revise' | 'conclude';
+  rationale: string; evidence_ids: string[]; target_step_id: string | null; proposal_id: string | null;
+  draft_id: string | null; status: 'pending' | 'accepted' | 'rejected' | 'invalidated'; created_at: string };
 export type PlanState = {
   schema_version: 1; conversation_id: string; investigation_id: string;
   investigation_status: 'draft' | 'active' | 'awaiting_review' | 'completed' | 'archived';
   objective: string; objective_revision_id: string; objective_stale: boolean;
   model_requests_used: number; model_requests_limit: number; steps_used: number; steps_limit: number;
-  revisions_limit: number; drafts: PlanDraft[]; revisions: PlanRevision[];
+  revisions_limit: number; drafts: PlanDraft[]; revisions: PlanRevision[]; recommendations?: Recommendation[];
 };
 type Investigation = { plan_steps: { id: string; status: string }[] };
 
@@ -124,7 +128,25 @@ function PlanEditor({ state, busy, onClose, onSave }: { state: PlanState; busy: 
   </DialogContent></Dialog>;
 }
 
-export function InvestigationPlan({ plan, resultStepIds, onViewResult, onGenerate, onSuggestStep }: { plan: ReturnType<typeof useInvestigationPlan>; resultStepIds: string[]; onViewResult: (stepId: string) => void; onGenerate?: () => void; onSuggestStep?: (stepId: string, title: string) => void }) {
+export function InvestigationRecommendation({ item, plan, onDecision, rationale }: { item: Recommendation; plan: ReturnType<typeof useInvestigationPlan>; onDecision?: () => void; rationale?: ReactNode }) {
+  const current = plan.state?.revisions.at(-1);
+  return <Item size="sm" variant="default" className="items-start" data-slot="investigation-recommendation">
+    <ItemContent><ItemTitle>{item.kind === 'continue' ? 'Continue investigation' : item.kind === 'revise' ? 'Revise plan' : 'Consider concluding'}
+      <span className="chat-proposal-status">{item.status === 'pending' ? 'Review needed' : item.status}</span></ItemTitle>
+      {rationale ? <div className="text-sm text-muted-foreground">{rationale}</div>
+        : <ItemDescription className="line-clamp-none">{item.rationale}</ItemDescription>}
+      {item.kind === 'continue' && item.target_step_id && <p className="investigation-plan-dependency">Next step: {current?.steps.find(step => step.step_id === item.target_step_id)?.title ?? item.target_step_id}{item.proposal_id ? ' · Typed operation suggested below' : ''}</p>}
+      {item.kind === 'revise' && item.draft_id && <p className="investigation-plan-dependency">Review the proposed plan draft before accepting any revision.</p>}
+      {item.kind === 'conclude' && <p className="investigation-plan-dependency">This recommendation does not complete the investigation.</p>}
+      {item.status === 'pending' && <ItemActions className="mt-2">
+        <Button type="button" variant="ghost" size="small" disabled={plan.busy} onClick={() => void plan.mutate('decide_investigation_recommendation_v1', { recommendationId: item.id, accept: false }).then(saved => { if (saved) onDecision?.(); })}>Reject</Button>
+        <Button type="button" variant="secondary" size="small" disabled={plan.busy} onClick={() => void plan.mutate('decide_investigation_recommendation_v1', { recommendationId: item.id, accept: true }).then(saved => { if (saved) onDecision?.(); })}>Accept recommendation</Button>
+      </ItemActions>}
+    </ItemContent>
+  </Item>;
+}
+
+export function InvestigationPlan({ plan, resultStepIds, onViewResult, onGenerate, onSuggestStep, onEvaluate, hasSelectedResult }: { plan: ReturnType<typeof useInvestigationPlan>; resultStepIds: string[]; onViewResult: (stepId: string) => void; onGenerate?: () => void; onSuggestStep?: (stepId: string, title: string) => void; onEvaluate?: () => void; hasSelectedResult?: boolean }) {
   const { state, investigation, busy, error, mutate } = plan;
   const [editing, setEditing] = useState(false);
   const [objectiveEdit, setObjectiveEdit] = useState(false);
@@ -151,6 +173,8 @@ export function InvestigationPlan({ plan, resultStepIds, onViewResult, onGenerat
       <DropdownMenu><DropdownMenuTrigger render={<Button type="button" variant="ghost" size="xs" aria-label="Plan actions"/>}><Ellipsis/></DropdownMenuTrigger>
         <DropdownMenuContent align="end">
           {canGenerate && <DropdownMenuItem onClick={onGenerate}>Suggest plan with Codex</DropdownMenuItem>}
+          {onEvaluate && !inactive && current && done > 0 && state.model_requests_used < state.model_requests_limit &&
+            <DropdownMenuItem disabled={!hasSelectedResult} title={!hasSelectedResult ? 'Add a saved analytical result to context first' : undefined} onClick={onEvaluate}>Evaluate progress with Codex</DropdownMenuItem>}
           {!inactive && <DropdownMenuItem onClick={() => setEditing(true)}><Pencil/> {current ? 'Revise plan' : 'Draft plan'}</DropdownMenuItem>}
           {!inactive && <DropdownMenuItem onClick={() => { setObjectiveText(state.objective); setObjectiveEdit(true); }}><Pencil/> Edit objective</DropdownMenuItem>}
           {draft && !inactive && <DropdownMenuItem onClick={() => void mutate('cancel_investigation_plan_draft_v1', { draftId: draft.id })}>Discard draft</DropdownMenuItem>}

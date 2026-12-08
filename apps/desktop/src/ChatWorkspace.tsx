@@ -5,7 +5,7 @@ import { ArrowDown, ArrowUp, Check, ChevronDown, CircleCheck, Copy, Ellipsis, Me
 import { ChatContextAttachments, ChatContextPicker } from './ChatContextPicker';
 import { CitedMarkdown, type NavigateEvidence } from './ChatCitation';
 import { ChatProposal, useChatProposals, type AnalyticalProposal } from './ChatProposal';
-import { InvestigationPlan, useInvestigationPlan } from './InvestigationPlan';
+import { InvestigationPlan, InvestigationRecommendation, useInvestigationPlan } from './InvestigationPlan';
 import { ChatTurnContext } from './ChatTurnContext';
 import { contextKey, useChatContext, type ContextOption } from './chatContext';
 import { conversationError } from './conversations';
@@ -165,7 +165,7 @@ export function ChatWorkspace({ chat, datasets, onAddSource, onNavigateEvidence,
   const context = useChatContext(active?.project_id, active?.id);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [contextError, setContextError] = useState<string>();
-  const [disclosure, setDisclosure] = useState<{ id: string; question: string; mode: 'ask' | 'analyze' | 'plan' | 'step_proposal'; targetStepId?: string; regenerateFrom?: string; originalDraft?: string } | null>(null);
+  const [disclosure, setDisclosure] = useState<{ id: string; question: string; mode: 'ask' | 'analyze' | 'plan' | 'step_proposal' | 'progress'; targetStepId?: string; regenerateFrom?: string; originalDraft?: string } | null>(null);
   const [mode, setMode] = useState<'ask' | 'analyze' | 'investigate'>('ask');
   const [atBottom, setAtBottom] = useState(true);
   const [model, setModel] = useState<{ id: string; label: string }>();
@@ -356,7 +356,7 @@ export function ChatWorkspace({ chat, datasets, onAddSource, onNavigateEvidence,
           <MessageScrollerViewport ref={viewport} className="chat-transcript" tabIndex={0} aria-label="Conversation messages">
             <MessageScrollerContent ref={thread} className="chat-thread">
               {plan.state && <MessageScrollerItem messageId={`plan-${plan.state.investigation_id}`}>
-                <InvestigationPlan plan={plan} resultStepIds={proposals.items.filter(item => item.run_status === 'succeeded' && item.preview && item.step_id).map(item => item.step_id!)} onGenerate={plan.state && !reply && !chat.pending ? () => setDisclosure({ id: active.id, question: chat.draft.trim() ? chat.draft : 'Propose an ordered plan for the current investigation objective.', originalDraft: chat.draft, mode: 'plan' }) : undefined} onSuggestStep={plan.state && !reply && !chat.pending ? (stepId, title) => setDisclosure({ id: active.id, question: chat.draft.trim() ? chat.draft : `Suggest a typed analytical operation for “${title}”.`, originalDraft: chat.draft, mode: 'step_proposal', targetStepId: stepId }) : undefined} onViewResult={stepId => {
+                <InvestigationPlan plan={plan} resultStepIds={proposals.items.filter(item => item.run_status === 'succeeded' && item.preview && item.step_id).map(item => item.step_id!)} onGenerate={plan.state && !reply && !chat.pending ? () => setDisclosure({ id: active.id, question: chat.draft.trim() ? chat.draft : 'Propose an ordered plan for the current investigation objective.', originalDraft: chat.draft, mode: 'plan' }) : undefined} onSuggestStep={plan.state && !reply && !chat.pending ? (stepId, title) => setDisclosure({ id: active.id, question: chat.draft.trim() ? chat.draft : `Suggest a typed analytical operation for “${title}”.`, originalDraft: chat.draft, mode: 'step_proposal', targetStepId: stepId }) : undefined} hasSelectedResult={!!context.value?.selected.some(item => item.selection.kind === 'analytical_result')} onEvaluate={plan.state && !reply && !chat.pending ? () => setDisclosure({ id: active.id, question: chat.draft.trim() ? chat.draft : 'Evaluate the completed investigation steps and recommend the next action.', originalDraft: chat.draft, mode: 'progress' }) : undefined} onViewResult={stepId => {
                   document.querySelector(`[data-plan-step-id="${stepId}"]`)?.scrollIntoView({ behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth', block: 'center' });
                 }}/>
               </MessageScrollerItem>}
@@ -377,8 +377,12 @@ export function ChatWorkspace({ chat, datasets, onAddSource, onNavigateEvidence,
                           !!active.messages.find(item => item.role === 'user' && item.turn_id === message.turn_id)}
                         onEdit={() => { chat.setDraft(message.text); composer.current?.focus(); }}
                         onRegenerate={() => regenerate(message.id, message.turn_id)}/>
+                      {!user && plan.state?.recommendations?.filter(item => item.turn_id === message.turn_id).map(item =>
+                        <InvestigationRecommendation key={item.id} item={item} plan={plan} onDecision={proposals.refresh}
+                          rationale={<CitedMarkdown message={{ ...message, text: item.rationale }} projectId={active.project_id}
+                            conversationId={active.id} onNavigate={onNavigateEvidence}/>}/>)}
                       {!user && proposals.items.filter(item => item.turn_id === message.turn_id).map(item =>
-                        <ChatProposal key={item.id} proposal={item} projectId={active.project_id} datasetName={datasets.find(dataset => dataset.id === item.dataset_id)?.name ?? item.dataset_id} planStepTitle={plan.state?.revisions.at(-1)?.steps.find(step => step.step_id === item.planned_step_id)?.title}
+                        <ChatProposal key={item.id} proposal={item} projectId={active.project_id} datasetName={datasets.find(dataset => dataset.id === item.dataset_id)?.name ?? item.dataset_id} planStepTitle={plan.state?.revisions.at(-1)?.steps.find(step => step.step_id === item.planned_step_id)?.title} recommendationStatus={plan.state?.recommendations?.find(recommendation => recommendation.proposal_id === item.id)?.status}
                           arrival={arriving.current.proposals.has(item.id)} resultArrival={arriving.current.results.has(item.id)}
                           busy={proposals.busy} starting={proposals.runningId === item.id} cancelling={proposals.cancellingId === item.id}
                           onDecide={(proposal, approve) => void proposals.decide(proposal, approve)}

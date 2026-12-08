@@ -98,6 +98,17 @@ impl EvidenceContext {
         true
     }
 
+    pub(super) fn current_result_for_execution(&self, conn: &Connection, project_id: &str, execution_id: &str) -> Result<Option<String>> {
+        for pin in &self.pins {
+            if !matches!(pin.selection, Selection::AnalyticalResult { .. }) ||
+                pin.snapshot["execution_id"] != execution_id || pin.snapshot["status"] != "current" ||
+                !pin.snapshot["table"]["rows"].is_array() { continue; }
+            let current = records::resolve(conn,project_id,&pin.selection)?;
+            if current == pin.snapshot { return Ok(Some(pin.evidence_id.clone())); }
+        }
+        Ok(None)
+    }
+
     pub(super) fn has_plan_dataset(&self, id: &str) -> bool {
         self.pins.iter().any(|pin| matches!(&pin.selection, Selection::Dataset { id: selected } if selected == id)
             && pin.snapshot["status"] == "current" && pin.snapshot["cached_schema"]["columns"].is_array())
@@ -264,6 +275,18 @@ pub(crate) fn get_pins(project: &Path, project_id: &str, id: &str, turn_id: &str
     let conn = super::connected(project, project_id)?;
     super::summary(&conn, project_id, id)?;
     read_pins(&conn, id, turn_id)
+}
+
+pub(crate) fn current_result_citations(conn: &Connection, project_id: &str, conversation_id: &str,
+    turn_id: &str, evidence_ids: &[String]) -> Result<bool> {
+    let pins = read_pins(conn,conversation_id,turn_id)?;
+    for id in evidence_ids {
+        let Some(pin) = pins.iter().find(|pin| &pin.evidence_id == id) else { return Ok(false) };
+        if !matches!(pin.selection,Selection::AnalyticalResult { .. }) || pin.snapshot["status"] != "current" ||
+            !pin.snapshot["table"]["rows"].is_array() ||
+            records::resolve(conn,project_id,&pin.selection)? != pin.snapshot { return Ok(false) }
+    }
+    Ok(!evidence_ids.is_empty())
 }
 
 fn read_pins(conn: &Connection, id: &str, turn_id: &str) -> Result<Vec<Pin>> {

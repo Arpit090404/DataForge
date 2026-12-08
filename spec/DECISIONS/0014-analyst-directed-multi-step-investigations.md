@@ -1,6 +1,6 @@
 # ADR 0014: Analyst-directed multi-step investigations
 
-- Status: Accepted for Phase 8; Phase 8.2 persistence, Phase 8.3 planning UI, and Phase 8.4.1 guarded model plan drafts implemented. Planned-step execution remains planned.
+- Status: Accepted for Phase 8; Phases 8.2–8.4.3 implemented with synthetic verification. Native and live Phase 8 acceptance remain open.
 - Date: 2026-12-08
 
 ## Decision
@@ -12,6 +12,8 @@ Extend the existing project-owned investigation and its linked conversation with
 This makes the investigation's durable plan and evidence authoritative rather than provider chat history or an autonomous loop. Existing `plan_steps`, objective revisions, typed DuckDB executions, stable evidence, and saved result views supply the operational record. Schema 24 adds immutable whole-plan revision identity and checked dependencies; binding proposal claim to an existing plan step remains for a later Phase 8 operation milestone. Ordinary Ask/Analyze keeps its current create-on-Run path. Step and provider-request budgets apply to the dedicated planned investigation and its conversation; other investigations retain their current limits and behavior.
 
 Phase 8.4.1 adds schema 25 draft provenance (`source` and originating turn) and a strict `plan` provider response. The provider can suggest only inert draft steps; the host validates selected current dataset capabilities, ordered dependencies, objective and plan identity, and lifetime limits before saving. Plan acceptance remains separate and grants no operation authority.
+
+Phase 8.4.2 binds typed proposals to existing accepted plan steps and reuses individual approval, Run, DuckDB, evidence, result, cancellation, and recovery. Phase 8.4.3 adds schema 27 durable progress recommendations linked to a single disclosed turn and accepted plan revision. A recommendation can continue an eligible step, suggest an inert revision, or advise conclusion. It must cite a selected current result from a completed step. An optional next typed proposal travels in the same authorized response to avoid another model request. Recommendation acceptance remains inert; linked plan and operation approvals stay separate, and the host rechecks cited evidence before those approvals and execution.
 
 ## Considered options
 
