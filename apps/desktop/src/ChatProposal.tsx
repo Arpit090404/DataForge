@@ -23,6 +23,7 @@ export type AnalyticalProposal = {
   status: 'pending' | 'approved' | 'rejected' | 'invalidated'; binding: string; decided_at: string | null;
   run_status: 'claimed' | 'running' | 'cancel_requested' | 'succeeded' | 'failed' | 'cancelled' | 'interrupted' | null;
   step_id: string | null; execution_id: string | null; evidence_id: string | null;
+  planned_step_id: string | null; plan_revision_id: string | null; plan_revision_digest: string | null;
   result_id: string | null; preview: ResultPreview | null;
   run_error: string | null; result_row_count: number | null;
 };
@@ -46,9 +47,9 @@ function detail(label: string, value: string, muted = false) {
   </div>;
 }
 
-export function ChatProposal({ proposal, projectId, datasetName, busy, starting, cancelling, arrival, resultArrival, onDecide, onRun, onCancel,
+export function ChatProposal({ proposal, projectId, datasetName, planStepTitle, busy, starting, cancelling, arrival, resultArrival, onDecide, onRun, onCancel,
   onDiscuss, onPublished, onNotebook, onOpenSessionResult, onPreviewLoaded }: {
-  proposal: AnalyticalProposal; projectId: string; datasetName: string; busy: boolean; starting: boolean; cancelling: boolean;
+  proposal: AnalyticalProposal; projectId: string; datasetName: string; planStepTitle?: string; busy: boolean; starting: boolean; cancelling: boolean;
   arrival?: boolean; resultArrival?: boolean;
   onDecide: (proposal: AnalyticalProposal, approve: boolean) => void;
   onRun: (proposal: AnalyticalProposal) => void; onCancel: (proposal: AnalyticalProposal) => void;
@@ -65,11 +66,11 @@ export function ChatProposal({ proposal, projectId, datasetName, busy, starting,
     rejected: 'Rejected', invalidated: 'Invalidated — source or proposal changed',
   }[proposal.status];
   const completed = proposal.run_status === 'succeeded';
-  return <Item variant={completed ? 'default' : 'outline'} size="sm" className="items-start" data-slot="chat-analytical-proposal" data-plan-step-id={proposal.step_id ?? undefined} data-arrival={arrival ? 'proposal' : undefined}>
+  return <Item variant={completed ? 'default' : 'outline'} size="sm" className="items-start" data-slot="chat-analytical-proposal" data-plan-step-id={proposal.planned_step_id ?? proposal.step_id ?? undefined} data-arrival={arrival ? 'proposal' : undefined}>
     <ItemMedia variant="icon"><ClipboardCheck aria-hidden="true"/></ItemMedia>
     <ItemContent className="min-w-0 basis-64">
       <ItemTitle className="flex-wrap">{label} <span className="chat-proposal-status" role="status" aria-live="polite">{status}</span></ItemTitle>
-      {!completed && <ItemDescription className="line-clamp-none">Analytical proposal · analysis runs only when you select Run.</ItemDescription>}
+      {!completed && <ItemDescription className="line-clamp-none">{planStepTitle ? `Plan step: ${planStepTitle}. ` : ''}Analytical proposal · analysis runs only when you select Run.</ItemDescription>}
       <Collapsible key={completed ? 'completed' : 'open'} defaultOpen={!completed} className="chat-operation-details">
         {completed && <CollapsibleTrigger render={<Button variant="ghost" size="xs" className="chat-operation-trigger" />}>
           Operation details <ChevronDown aria-hidden="true"/>

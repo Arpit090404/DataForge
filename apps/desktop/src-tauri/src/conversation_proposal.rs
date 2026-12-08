@@ -37,6 +37,9 @@ pub(crate) struct Proposal {
     decided_at: Option<String>,
     run_status: Option<ProposalRunStatus>,
     step_id: Option<String>,
+    planned_step_id: Option<String>,
+    plan_revision_id: Option<String>,
+    plan_revision_digest: Option<String>,
     execution_id: Option<String>,
     evidence_id: Option<String>,
     result_id: Option<String>,
@@ -75,10 +78,29 @@ impl ProposalStatus {
 }
 
 fn binding(id: &str, conversation_id: &str, turn_id: &str, investigation_id: &str,
-    dataset_id: &str, fingerprint: &str, request_json: &str) -> String {
+    dataset_id: &str, fingerprint: &str, request_json: &str, plan: Option<(&str,&str,&str)>) -> String {
     let bytes = serde_json::to_vec(&(id, conversation_id, turn_id, investigation_id,
         dataset_id, fingerprint, request_json)).expect("tuple serialization");
-    format!("{:x}", Sha256::digest(bytes))
+    let mut hash = Sha256::new();
+    hash.update(bytes);
+    if let Some((revision,digest,step)) = plan {
+        hash.update(serde_json::to_vec(&(revision,digest,step)).expect("tuple serialization"));
+    }
+    format!("{:x}", hash.finalize())
+}
+
+pub(crate) fn create_planned_columns(conn: &rusqlite::Connection) -> Result<()> {
+    for (name, sql) in [
+        ("planned_step_id", "ALTER TABLE conversation_proposals ADD COLUMN planned_step_id TEXT REFERENCES plan_steps(id)"),
+        ("plan_revision_id", "ALTER TABLE conversation_proposals ADD COLUMN plan_revision_id TEXT REFERENCES investigation_plan_revisions(id)"),
+        ("plan_revision_digest", "ALTER TABLE conversation_proposals ADD COLUMN plan_revision_digest TEXT"),
+    ] {
+        let exists: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('conversation_proposals') WHERE name=?1)",
+            [name], |r| r.get(0)).map_err(|_| storage_error())?;
+        if !exists { conn.execute_batch(sql).map_err(|_| storage_error())?; }
+    }
+    conn.execute_batch("CREATE INDEX IF NOT EXISTS conversation_proposals_planned_step ON conversation_proposals(planned_step_id,created_at)")
+        .map_err(|_| storage_error())
 }
 
 pub(crate) fn create_tables(conn: &rusqlite::Connection) -> Result<()> {
@@ -159,6 +181,12 @@ pub(super) fn propose(project: &Path, project_id: &str, conversation_id: &str, t
 
 pub(super) fn propose_in_tx(tx: &rusqlite::Transaction<'_>, project: &Path, project_id: &str,
     conversation_id: &str, turn_id: &str, response: &str) -> Result<Proposal> {
+    propose_bound_in_tx(tx,project,project_id,conversation_id,turn_id,response,None)
+}
+
+pub(super) fn propose_bound_in_tx(tx: &rusqlite::Transaction<'_>, project: &Path, project_id: &str,
+    conversation_id: &str, turn_id: &str, response: &str,
+    plan: Option<&crate::investigation::plan::StepBinding>) -> Result<Proposal> {
     if response.is_empty() || response.len() > MAX_RESPONSE_BYTES {
         return Err(error("invalid_proposal", "The analytical proposal must be at most 16 KiB."));
     }
@@ -169,6 +197,13 @@ pub(super) fn propose_in_tx(tx: &rusqlite::Transaction<'_>, project: &Path, proj
         return Err(error("invalid_proposal", "Use version 1 and a registered dataset ID."));
     }
     let conversation = summary(tx, project_id, conversation_id)?;
+    if let Some(binding) = plan {
+        crate::investigation::plan::require_step_binding(tx,project_id,conversation_id,binding)?;
+        let open: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM conversation_proposals WHERE planned_step_id=?1
+            AND (status IN ('pending','approved') OR run_status IN ('claimed','running','cancel_requested','succeeded')))",
+            [&binding.step_id], |r| r.get(0)).map_err(|_| storage_error())?;
+        if open { return Err(error("plan_step_proposal_exists", "This step already has an active or completed proposal.")); }
+    }
     let turn_status: Option<String> = tx.query_row(
         "SELECT status FROM conversation_turns WHERE id=?1 AND conversation_id=?2",
         params![turn_id, conversation_id], |row| row.get(0),
@@ -203,16 +238,22 @@ pub(super) fn propose_in_tx(tx: &rusqlite::Transaction<'_>, project: &Path, proj
         investigation_id: conversation.investigation_id, dataset_id: parsed.dataset_id,
         source_fingerprint: dataset.fingerprint, request: parsed.request, created_at: now(),
         status: ProposalStatus::Pending, binding: String::new(), decided_at: None,
-        run_status: None, step_id: None, execution_id: None, evidence_id: None, result_id: None,
+        run_status: None, step_id: None,
+        planned_step_id:plan.map(|p| p.step_id.clone()), plan_revision_id:plan.map(|p| p.revision_id.clone()),
+        plan_revision_digest:plan.map(|p| p.revision_digest.clone()),
+        execution_id: None, evidence_id: None, result_id: None,
         run_error: None, result_row_count: None, preview: None,
     };
     let item = Proposal { binding: binding(&item.id, &item.conversation_id, &item.turn_id,
-        &item.investigation_id, &item.dataset_id, &item.source_fingerprint, &request_json), ..item };
+        &item.investigation_id, &item.dataset_id, &item.source_fingerprint, &request_json,
+        item.plan_revision_id.as_deref().zip(item.plan_revision_digest.as_deref()).zip(item.planned_step_id.as_deref())
+            .map(|((r,d),s)| (r,d,s))), ..item };
     tx.execute(
         "INSERT INTO conversation_proposals(id,conversation_id,turn_id,investigation_id,dataset_id,
-            source_fingerprint,request_json,schema_version,created_at) VALUES(?1,?2,?3,?4,?5,?6,?7,1,?8)",
+            source_fingerprint,request_json,schema_version,created_at,planned_step_id,plan_revision_id,plan_revision_digest)
+            VALUES(?1,?2,?3,?4,?5,?6,?7,1,?8,?9,?10,?11)",
         params![item.id,item.conversation_id,item.turn_id,item.investigation_id,item.dataset_id,
-            item.source_fingerprint,request_json,item.created_at],
+            item.source_fingerprint,request_json,item.created_at,item.planned_step_id,item.plan_revision_id,item.plan_revision_digest],
     ).map_err(|_| storage_error())?;
     Ok(item)
 }
@@ -223,7 +264,8 @@ pub(crate) fn list(project: &Path, project_id: &str, conversation_id: &str) -> R
     let mut stmt = conn.prepare(
         "SELECT p.id,p.conversation_id,p.turn_id,p.investigation_id,p.dataset_id,p.source_fingerprint,
             p.request_json,p.created_at,p.status,p.decision_binding,p.decided_at,p.run_status,
-            p.step_id,p.execution_id,p.evidence_id,p.run_error,e.result_row_count,p.result_preview_json,v.result_id
+            p.step_id,p.execution_id,p.evidence_id,p.run_error,e.result_row_count,p.result_preview_json,v.result_id,
+            p.planned_step_id,p.plan_revision_id,p.plan_revision_digest
          FROM conversation_proposals p LEFT JOIN executions e ON e.id=p.execution_id
          LEFT JOIN investigation_evidence v ON v.id=p.evidence_id
          WHERE p.conversation_id=?1 ORDER BY p.created_at,p.id",
@@ -236,13 +278,19 @@ pub(crate) fn list(project: &Path, project_id: &str, conversation_id: &str) -> R
         row.get::<_, Option<String>>(11)?, row.get::<_, Option<String>>(12)?,
         row.get::<_, Option<String>>(13)?, row.get::<_, Option<String>>(14)?,
         row.get::<_, Option<String>>(15)?, row.get::<_, Option<i64>>(16)?, row.get::<_, Option<String>>(17)?,
-        row.get::<_, Option<String>>(18)?,
+        row.get::<_, Option<String>>(18)?, row.get::<_, Option<String>>(19)?,
+        row.get::<_, Option<String>>(20)?, row.get::<_, Option<String>>(21)?,
     ))).map_err(|_| storage_error())?;
     let mut items: Vec<Proposal> = rows.map(|row| {
         let (id,conversation_id,turn_id,investigation_id,dataset_id,source_fingerprint,request_json,created_at,
-            status,decision_binding,decided_at,run_status,step_id,execution_id,evidence_id,run_error,result_row_count,preview_json,result_id) =
+            status,decision_binding,decided_at,run_status,step_id,execution_id,evidence_id,run_error,result_row_count,preview_json,result_id,
+            planned_step_id,plan_revision_id,plan_revision_digest) =
             row.map_err(|_| storage_error())?;
-        let binding = binding(&id,&conversation_id,&turn_id,&investigation_id,&dataset_id,&source_fingerprint,&request_json);
+        let plan = plan_revision_id.as_deref().zip(plan_revision_digest.as_deref()).zip(planned_step_id.as_deref())
+            .map(|((r,d),s)| (r,d,s));
+        if plan_revision_id.is_some() != plan_revision_digest.is_some() ||
+            plan_revision_id.is_some() != planned_step_id.is_some() { return Err(storage_error()); }
+        let binding = binding(&id,&conversation_id,&turn_id,&investigation_id,&dataset_id,&source_fingerprint,&request_json,plan);
         let mut status = ProposalStatus::parse(&status)?;
         if status == ProposalStatus::Approved && decision_binding.as_deref() != Some(&binding) {
             status = ProposalStatus::Invalidated;
@@ -251,7 +299,8 @@ pub(crate) fn list(project: &Path, project_id: &str, conversation_id: &str) -> R
             request: serde_json::from_str(&request_json).map_err(|_| storage_error())?, created_at,
             status, binding, decided_at,
             run_status: run_status.as_deref().map(ProposalRunStatus::parse).transpose()?,
-            step_id, execution_id, evidence_id, result_id, run_error, result_row_count,
+            step_id, planned_step_id, plan_revision_id, plan_revision_digest,
+            execution_id, evidence_id, result_id, run_error, result_row_count,
             preview: preview_json.map(|value| serde_json::from_str(&value).map_err(|_| storage_error())).transpose()? })
     }).collect::<Result<Vec<_>>>()?;
     drop(stmt);
@@ -260,6 +309,12 @@ pub(crate) fn list(project: &Path, project_id: &str, conversation_id: &str) -> R
             let current = analytics::preflight_typed_request(project, &item.dataset_id, &item.request)
                 .is_ok_and(|dataset| dataset.fingerprint == item.source_fingerprint);
             if !current { item.status = ProposalStatus::Invalidated; }
+            if let Some(step_id) = &item.planned_step_id {
+                let valid = crate::investigation::plan::check_step_binding(&conn,project_id,conversation_id,step_id)
+                    .is_ok_and(|binding| item.plan_revision_id.as_deref() == Some(binding.revision_id.as_str())
+                        && item.plan_revision_digest.as_deref() == Some(binding.revision_digest.as_str()));
+                if !valid { item.status = ProposalStatus::Invalidated; }
+            }
         }
         if item.status == ProposalStatus::Invalidated {
             conn.execute("UPDATE conversation_proposals SET status='invalidated' WHERE id=?1 AND status IN ('pending','approved')",
@@ -280,6 +335,14 @@ pub(crate) fn decide(project: &Path, project_id: &str, conversation_id: &str, tu
     if item.binding != expected_binding {
         return Err(error("proposal_changed", "The proposal changed. Review it again before deciding."));
     }
+    if let Some(step_id) = &item.planned_step_id {
+        let conn = connected(project,project_id)?;
+        let plan = crate::investigation::plan::check_step_binding(&conn,project_id,conversation_id,step_id)?;
+        if item.plan_revision_id.as_deref() != Some(plan.revision_id.as_str()) ||
+            item.plan_revision_digest.as_deref() != Some(plan.revision_digest.as_str()) {
+            return Err(error("plan_changed", "The accepted plan changed. Review a fresh proposal."));
+        }
+    }
     if approve {
         let dataset = analytics::validate_proposed_request(project, &item.dataset_id, &item.request)?;
         if dataset.fingerprint != item.source_fingerprint {
@@ -288,16 +351,25 @@ pub(crate) fn decide(project: &Path, project_id: &str, conversation_id: &str, tu
     }
     let mut conn = connected(project, project_id)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|_| storage_error())?;
-    let stored: Option<(String,String,String,String,String,String,String)> = tx.query_row(
-        "SELECT id,conversation_id,turn_id,investigation_id,dataset_id,source_fingerprint,request_json
+    let stored: Option<(String,String,String,String,String,String,String,Option<String>,Option<String>,Option<String>)> = tx.query_row(
+        "SELECT id,conversation_id,turn_id,investigation_id,dataset_id,source_fingerprint,request_json,
+         planned_step_id,plan_revision_id,plan_revision_digest
          FROM conversation_proposals WHERE id=?1 AND conversation_id=?2 AND turn_id=?3 AND status='pending'",
-        params![proposal_id,conversation_id,turn_id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?)),
+        params![proposal_id,conversation_id,turn_id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?,r.get(8)?,r.get(9)?)),
     ).optional().map_err(|_| storage_error())?;
-    let Some((id,conversation,turn,investigation,dataset,fingerprint,request)) = stored else {
+    let Some((id,conversation,turn,investigation,dataset,fingerprint,request,planned_step,revision,digest)) = stored else {
         return Err(error("proposal_decided", "This proposal is no longer awaiting a decision."));
     };
-    if binding(&id,&conversation,&turn,&investigation,&dataset,&fingerprint,&request) != expected_binding {
+    let plan = revision.as_deref().zip(digest.as_deref()).zip(planned_step.as_deref()).map(|((r,d),s)| (r,d,s));
+    if binding(&id,&conversation,&turn,&investigation,&dataset,&fingerprint,&request,plan) != expected_binding ||
+        planned_step != item.planned_step_id || revision != item.plan_revision_id || digest != item.plan_revision_digest {
         return Err(error("proposal_changed", "The proposal changed. Review it again before deciding."));
+    }
+    if let Some(step_id) = &planned_step {
+        let current = crate::investigation::plan::check_step_binding(&tx,project_id,conversation_id,step_id)?;
+        if revision.as_deref() != Some(current.revision_id.as_str()) || digest.as_deref() != Some(current.revision_digest.as_str()) {
+            return Err(error("plan_changed", "The accepted plan changed. Review a fresh proposal."));
+        }
     }
     let timestamp = now();
     let changed = tx.execute("UPDATE conversation_proposals SET status=?1,decision_binding=?2,decided_at=?3
@@ -351,24 +423,33 @@ pub(crate) fn run(project: &Path, project_id: &str, conversation_id: &str, turn_
     let mut conn = connected(project,project_id)?;
     let conversation = summary(&conn,project_id,conversation_id)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|_| storage_error())?;
-    let stored: Option<(String,String,String,String,String)> = tx.query_row(
-        "SELECT investigation_id,dataset_id,source_fingerprint,request_json,decision_binding
+    let stored: Option<(String,String,String,String,String,Option<String>,Option<String>,Option<String>)> = tx.query_row(
+        "SELECT investigation_id,dataset_id,source_fingerprint,request_json,decision_binding,
+         planned_step_id,plan_revision_id,plan_revision_digest
          FROM conversation_proposals WHERE id=?1 AND conversation_id=?2 AND turn_id=?3
          AND status='approved' AND run_status IS NULL",
-        params![proposal_id,conversation_id,turn_id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?)),
+        params![proposal_id,conversation_id,turn_id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?)),
     ).optional().map_err(|_| storage_error())?;
-    let Some((investigation,dataset_id,fingerprint,stored_request,approved_binding)) = stored else {
+    let Some((investigation,dataset_id,fingerprint,stored_request,approved_binding,planned_step,revision,digest)) = stored else {
         return Err(error("proposal_not_runnable", "This proposal was already claimed or is no longer approved."));
     };
     if investigation != conversation.investigation_id || dataset_id != item.dataset_id ||
         fingerprint != item.source_fingerprint || stored_request != request_json ||
         approved_binding != expected_binding ||
-        binding(proposal_id,conversation_id,turn_id,&investigation,&dataset_id,&fingerprint,&stored_request) != expected_binding ||
+        binding(proposal_id,conversation_id,turn_id,&investigation,&dataset_id,&fingerprint,&stored_request,
+            revision.as_deref().zip(digest.as_deref()).zip(planned_step.as_deref()).map(|((r,d),s)| (r,d,s))) != expected_binding ||
+        planned_step != item.planned_step_id || revision != item.plan_revision_id || digest != item.plan_revision_digest ||
         context::pinned_dataset_fingerprint(&tx,conversation_id,turn_id,&dataset_id)?.as_deref() != Some(&fingerprint) {
         return Err(error("proposal_changed", "The approved proposal or pinned source revision changed."));
     }
-    let title = "Conversation analytical operation";
-    let link = investigation::claim_proposal_step(&tx,&investigation,&dataset_id,&fingerprint,&stored_request,title)?;
+    let link = if let Some(step_id) = planned_step.as_deref() {
+        investigation::claim_planned_proposal_step(&tx,project_id,conversation_id,step_id,
+            revision.as_deref().ok_or_else(storage_error)?,digest.as_deref().ok_or_else(storage_error)?,
+            &investigation,&dataset_id,&fingerprint,&stored_request)?
+    } else {
+        investigation::claim_proposal_step(&tx,&investigation,&dataset_id,&fingerprint,&stored_request,
+            "Conversation analytical operation")?
+    };
     let execution_id = Uuid::new_v4().to_string();
     tx.execute("UPDATE conversation_proposals SET run_status='claimed',step_id=?1,execution_id=?2
         WHERE id=?3 AND run_status IS NULL", params![link.step_id,execution_id,proposal_id])
@@ -379,7 +460,10 @@ pub(crate) fn run(project: &Path, project_id: &str, conversation_id: &str, turn_
     let started = conn.execute("UPDATE conversation_proposals SET run_status='running'
         WHERE id=?1 AND run_status='claimed'", [proposal_id]).map_err(|_| storage_error())?;
     if started == 0 {
-        investigation::transition_step(project,&link.step_id,investigation::StepStatus::Cancelled)?;
+        if planned_step.is_some() {
+            conn.execute("UPDATE plan_steps SET run_status='cancelled',authorization_id=NULL,updated_at=?1
+                WHERE id=?2 AND run_status='authorized'", params![now(),link.step_id]).map_err(|_| storage_error())?;
+        } else { investigation::transition_step(project,&link.step_id,investigation::StepStatus::Cancelled)?; }
         conn.execute("UPDATE conversation_proposals SET run_status='cancelled' WHERE id=?1 AND run_status='cancel_requested'",
             [proposal_id]).map_err(|_| storage_error())?;
         return Err(error("cancelled", "The analytical operation was cancelled before it started."));
@@ -404,13 +488,19 @@ pub(crate) fn run(project: &Path, project_id: &str, conversation_id: &str, turn_
                 result_preview_json=?2,run_error=NULL
                 WHERE id=?3 AND execution_id=?4 AND run_status IN ('running','cancel_requested')",
                 params![evidence_id,bounded_preview(output),proposal_id,execution_id]).map_err(|_| storage_error())?;
+            if planned_step.is_some() {
+                crate::investigation::plan::update_ready_steps(&conn,project_id,conversation_id)?;
+            }
         }
         Err(ref failure) => {
             let conn = connected(project,project_id)?;
             let recorded: Option<String> = conn.query_row("SELECT status FROM executions WHERE id=?1",
                 [&execution_id],|r|r.get(0)).optional().map_err(|_| storage_error())?;
             if recorded.is_none() {
-                investigation::transition_step(project,&link.step_id,investigation::StepStatus::Cancelled)?;
+                if planned_step.is_some() {
+                    conn.execute("UPDATE plan_steps SET run_status='cancelled',authorization_id=NULL,updated_at=?1
+                        WHERE id=?2 AND run_status='authorized'", params![now(),link.step_id]).map_err(|_| storage_error())?;
+                } else { investigation::transition_step(project,&link.step_id,investigation::StepStatus::Cancelled)?; }
             }
             let status = match recorded.as_deref() {
                 Some("cancelled") => "cancelled", Some("interrupted") => "interrupted",
@@ -487,13 +577,13 @@ pub(crate) fn cancel(project: &Path, project_id: &str, conversation_id: &str, tu
 }
 
 pub(crate) fn recover(conn: &rusqlite::Connection, project: &Path) -> Result<()> {
-    let mut stmt = conn.prepare("SELECT id,investigation_id,step_id,execution_id FROM conversation_proposals
+    let mut stmt = conn.prepare("SELECT id,investigation_id,step_id,execution_id,conversation_id,planned_step_id FROM conversation_proposals
         WHERE run_status IN ('claimed','running','cancel_requested')").map_err(|_| storage_error())?;
     let pending = stmt.query_map([], |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,
-        r.get::<_,String>(2)?,r.get::<_,String>(3)?)))
+        r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?,r.get::<_,Option<String>>(5)?)))
         .map_err(|_| storage_error())?.collect::<rusqlite::Result<Vec<_>>>().map_err(|_| storage_error())?;
     drop(stmt);
-    for (id,investigation,step_id,execution_id) in pending {
+    for (id,investigation,step_id,execution_id,conversation_id,planned_step_id) in pending {
         let outcome: Option<String> = conn.query_row("SELECT status FROM executions WHERE id=?1",
             [&execution_id], |r|r.get(0)).optional().map_err(|_| storage_error())?;
         let (status,evidence_id) = match outcome.as_deref() {
@@ -512,6 +602,11 @@ pub(crate) fn recover(conn: &rusqlite::Connection, project: &Path) -> Result<()>
                 SELECT 1 FROM executions WHERE id=?3 AND status='succeeded')
                 THEN 'Saved result exists, but evidence could not be recorded.' ELSE run_error END
             WHERE id=?4", params![status,evidence_id,execution_id,id]).map_err(|_| storage_error())?;
+        if status == "succeeded" && planned_step_id.is_some() {
+            let project_id: String = conn.query_row("SELECT project_id FROM investigations WHERE id=?1",
+                [&investigation], |r| r.get(0)).map_err(|_| storage_error())?;
+            crate::investigation::plan::update_ready_steps(conn,&project_id,&conversation_id)?;
+        }
     }
     Ok(())
 }

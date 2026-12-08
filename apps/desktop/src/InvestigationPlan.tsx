@@ -124,7 +124,7 @@ function PlanEditor({ state, busy, onClose, onSave }: { state: PlanState; busy: 
   </DialogContent></Dialog>;
 }
 
-export function InvestigationPlan({ plan, resultStepIds, onViewResult, onGenerate }: { plan: ReturnType<typeof useInvestigationPlan>; resultStepIds: string[]; onViewResult: (stepId: string) => void; onGenerate?: () => void }) {
+export function InvestigationPlan({ plan, resultStepIds, onViewResult, onGenerate, onSuggestStep }: { plan: ReturnType<typeof useInvestigationPlan>; resultStepIds: string[]; onViewResult: (stepId: string) => void; onGenerate?: () => void; onSuggestStep?: (stepId: string, title: string) => void }) {
   const { state, investigation, busy, error, mutate } = plan;
   const [editing, setEditing] = useState(false);
   const [objectiveEdit, setObjectiveEdit] = useState(false);
@@ -178,6 +178,10 @@ export function InvestigationPlan({ plan, resultStepIds, onViewResult, onGenerat
           <p className="investigation-plan-outcome">{step.outcome}</p>
           {step.dependencies.length > 0 && <p className="investigation-plan-dependency">After {step.dependencies.join(', ')}</p>}
           {step.status === 'succeeded' && resultStepIds.includes(step.id) && <Button type="button" variant="ghost" size="xs" onClick={() => onViewResult(step.id)}>View result</Button>}
+          {!historical && !draftVisible && !state.objective_stale && onSuggestStep &&
+            ['awaiting_review', 'failed', 'cancelled', 'interrupted'].includes(step.status) &&
+            state.model_requests_used < state.model_requests_limit &&
+            <Button type="button" variant="ghost" size="xs" disabled={busy} onClick={() => onSuggestStep(step.id, step.title)}>Suggest operation</Button>}
         </div>)}
         {!steps.length && <p className="investigation-plan-empty">Add ordered analytical steps, then review and accept the draft.</p>}
       </Trace></TraceCollapsibleContent>
