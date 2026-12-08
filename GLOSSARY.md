@@ -7,6 +7,9 @@ Terms for analyst-authored work, manually initiated reviews, and separate conver
 **Investigation**:
 A project-scoped effort to answer an analytical question against an explicit **Objective**, independent of a conversation or review session.
 
+**Active planned investigation**:
+The one **Investigation** in a **Conversation** currently open to plan decisions and planned analytical work. Earlier investigations in that conversation remain historical and inspectable.
+
 **Objective**:
 The analyst-approved question and intended outcome for an **Investigation**; revisions do not rewrite earlier work.
 
@@ -70,7 +73,7 @@ An advisory change with rationale that the analyst may choose to apply and run m
 A separate user-directed dialogue about data questions and evidence. Its messages do not initiate **Audit runs** or confer editing, execution, or disclosure authority.
 
 **Conversation**:
-A durable, project-owned dialogue linked to one **Investigation**. Its messages and evidence links remain available independently of a provider session.
+A durable, project-owned dialogue that may contain planned work for multiple **Investigations** over time. Each turn and evidence link retains its original investigation association independently of a provider session.
 
 **Conversation turn**:
 One analyst message and its attempted response, with an outcome that may be completed, cancelled, failed, or uncertain after interruption.

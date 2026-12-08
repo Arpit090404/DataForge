@@ -1,9 +1,19 @@
 # ADR 0014: Analyst-directed multi-step investigations
 
-- Status: Accepted for Phase 8; Phases 8.2–8.4.3 implemented with synthetic verification. Native and live Phase 8 acceptance remain open.
+- Status: Accepted for Phase 8; hybrid conversation amendment accepted on 2026-12-08. Phases 8.2–8.4.3 use the original dedicated-conversation interaction. Phase 8.5.1 implements host-only persistence; planned-turn authorization and UI remain unimplemented. Native and live Phase 8 acceptance remain open.
 - Date: 2026-12-08
 
 ## Decision
+
+### Hybrid conversation amendment (2026-12-08)
+
+Investigate begins in the **current conversation**. Ask, Analyze, and Investigate are interchangeable composer modes; a mode change does not create or switch conversations, transfer an approval, or change the investigation attached to an earlier turn. A conversation may contain several **historical planned investigations**, but at most one **active planned investigation**. The active investigation is selected explicitly by the host for Investigate commands. Plans, recommendations, approvals, execution results, and eventual synthesis remain in the originating Chat timeline. A Plan tab joins Inspector and Audit in the existing right panel for persistent progress, step navigation, revision history, and management; it is a view of the same durable records, not a second plan store. The inline Plan and host activity Task/Trace patterns remain the contextual source of turn-level decisions and events. [The Phase 8 specification](../MULTI_STEP_INVESTIGATIONS.md) defines the migration and authorization gates.
+
+The existing `conversations.investigation_id` stays as the legacy/default owner for ordinary Ask/Analyze and older project records. A new, explicit conversation-to-planned-investigation association owns planned investigation membership and active selection. Every planned turn, draft, proposal, recommendation, revision, approval, execution, and evidence reference must resolve to that exact investigation, conversation, originating turn where applicable, and accepted plan revision. Switching composer mode or choosing a historical plan cannot supply that authority. Only planned-purpose claimed model requests consume that investigation's eight-request budget; unrelated Ask/Analyze turns in the same conversation do not. Exact disclosure, single-use grants, source checks, and separate operation approval remain unchanged.
+
+This amends the dedicated-conversation and whole-conversation budget choices below. They were appropriate while `conversation_id` was a unique plan owner, but would make inline Investigate navigation disruptive and charge unrelated Ask/Analyze against a plan's request limit. Existing dedicated conversations are **not merged or rewritten into other chats**. Migration registers their existing investigation as the conversation's active or historical planned investigation according to its durable status, preserves all IDs, turns, plan snapshots, proposals, results, and evidence, and fails closed on ambiguous or inconsistent ownership. The migration does not grant authority or resume work. These schema, lifecycle, UI, and authorization changes have not been implemented.
+
+### Original Phase 8.2 decision and implemented baseline
 
 Phase 8.2 creates a dedicated investigation and conversation together. Ordinary Chat conversations currently share a project investigation, so silently opting one of those into Phase 8 would leak plan authority and budgets across unrelated conversations. Conversion of an existing shared investigation is deferred.
 

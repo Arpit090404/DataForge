@@ -156,7 +156,10 @@ pub(crate) fn create_recommendations(conn: &Connection) -> Result<()> {
         draft_id TEXT REFERENCES investigation_plan_drafts(id),
         status TEXT NOT NULL CHECK(status IN ('pending','accepted','rejected','invalidated')),
         created_at TEXT NOT NULL, decided_at TEXT);
-        CREATE INDEX IF NOT EXISTS investigation_recommendations_conversation ON investigation_recommendations(conversation_id,created_at,id);")
+        CREATE INDEX IF NOT EXISTS investigation_recommendations_conversation ON investigation_recommendations(conversation_id,created_at,id);
+        CREATE TRIGGER IF NOT EXISTS investigation_recommendations_owner_insert BEFORE INSERT ON investigation_recommendations
+        WHEN NOT EXISTS(SELECT 1 FROM investigation_plans p WHERE p.investigation_id=NEW.investigation_id AND p.conversation_id=NEW.conversation_id)
+        BEGIN SELECT RAISE(ABORT, 'planned recommendation owner mismatch'); END;")
         .map_err(|_| storage_error())
 }
 
@@ -419,30 +422,156 @@ pub(crate) fn migrate_v24_to_v25(conn: &Connection) -> Result<()> {
 
 pub(crate) fn create_tables(conn: &Connection) -> Result<()> {
     conn.execute_batch("CREATE TABLE IF NOT EXISTS investigation_plans (
-            conversation_id TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
-            investigation_id TEXT NOT NULL UNIQUE REFERENCES investigations(id),
-            created_at TEXT NOT NULL);
+            investigation_id TEXT PRIMARY KEY REFERENCES investigations(id),
+            conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+            active INTEGER NOT NULL CHECK(active IN (0,1)),
+            created_at TEXT NOT NULL, ended_at TEXT);
+        CREATE UNIQUE INDEX IF NOT EXISTS investigation_plans_one_active
+            ON investigation_plans(conversation_id) WHERE active=1;
+        CREATE INDEX IF NOT EXISTS investigation_plans_conversation
+            ON investigation_plans(conversation_id,created_at,investigation_id);
         CREATE TABLE IF NOT EXISTS investigation_plan_drafts (
-            id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL REFERENCES investigation_plans(conversation_id) ON DELETE CASCADE,
+            id TEXT PRIMARY KEY, investigation_id TEXT NOT NULL REFERENCES investigation_plans(investigation_id),
+            conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
             objective_revision_id TEXT NOT NULL REFERENCES investigation_objectives(id),
             base_digest TEXT, content_json TEXT NOT NULL,
             status TEXT NOT NULL CHECK(status IN ('proposed','accepted','rejected','cancelled','superseded')),
             created_at TEXT NOT NULL, decided_at TEXT, accepted_revision_id TEXT,
             source TEXT NOT NULL DEFAULT 'analyst', origin_turn_id TEXT REFERENCES conversation_turns(id));
-        CREATE INDEX IF NOT EXISTS investigation_plan_drafts_order ON investigation_plan_drafts(conversation_id,created_at,id);
+        CREATE INDEX IF NOT EXISTS investigation_plan_drafts_order ON investigation_plan_drafts(investigation_id,created_at,id);
         CREATE TABLE IF NOT EXISTS investigation_plan_revisions (
-            id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL REFERENCES investigation_plans(conversation_id) ON DELETE CASCADE,
+            id TEXT PRIMARY KEY, investigation_id TEXT NOT NULL REFERENCES investigation_plans(investigation_id),
+            conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
             version INTEGER NOT NULL CHECK(version > 0), digest TEXT NOT NULL,
             objective_revision_id TEXT NOT NULL REFERENCES investigation_objectives(id),
             content_json TEXT NOT NULL, created_at TEXT NOT NULL,
-            UNIQUE(conversation_id,version));
+            UNIQUE(investigation_id,version));
         CREATE TABLE IF NOT EXISTS investigation_plan_requests (
             turn_id TEXT PRIMARY KEY REFERENCES conversation_turns(id) ON DELETE CASCADE,
             investigation_id TEXT NOT NULL REFERENCES investigations(id),
             conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
             created_at TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS investigation_plan_requests_count ON investigation_plan_requests(investigation_id);")
+        .map_err(|_| storage_error())?;
+    create_owner_guards(conn)
+}
+
+fn create_owner_guards(conn: &Connection) -> Result<()> {
+    conn.execute_batch("CREATE TRIGGER IF NOT EXISTS investigation_plans_owner_insert
+        BEFORE INSERT ON investigation_plans
+        WHEN (SELECT project_id FROM conversations WHERE id=NEW.conversation_id)
+             IS NOT (SELECT project_id FROM investigations WHERE id=NEW.investigation_id)
+        BEGIN SELECT RAISE(ABORT, 'planned owner mismatch'); END;
+        CREATE TRIGGER IF NOT EXISTS investigation_plans_owner_update
+        BEFORE UPDATE OF conversation_id,investigation_id ON investigation_plans
+        WHEN (SELECT project_id FROM conversations WHERE id=NEW.conversation_id)
+             IS NOT (SELECT project_id FROM investigations WHERE id=NEW.investigation_id)
+        BEGIN SELECT RAISE(ABORT, 'planned owner mismatch'); END;
+        CREATE TRIGGER IF NOT EXISTS investigation_plan_drafts_owner_insert BEFORE INSERT ON investigation_plan_drafts
+        WHEN NOT EXISTS(SELECT 1 FROM investigation_plans p WHERE p.investigation_id=NEW.investigation_id AND p.conversation_id=NEW.conversation_id)
+        BEGIN SELECT RAISE(ABORT, 'planned draft owner mismatch'); END;
+        CREATE TRIGGER IF NOT EXISTS investigation_plan_drafts_owner_update BEFORE UPDATE OF investigation_id,conversation_id ON investigation_plan_drafts
+        WHEN NOT EXISTS(SELECT 1 FROM investigation_plans p WHERE p.investigation_id=NEW.investigation_id AND p.conversation_id=NEW.conversation_id)
+        BEGIN SELECT RAISE(ABORT, 'planned draft owner mismatch'); END;
+        CREATE TRIGGER IF NOT EXISTS investigation_plan_revisions_owner_insert BEFORE INSERT ON investigation_plan_revisions
+        WHEN NOT EXISTS(SELECT 1 FROM investigation_plans p WHERE p.investigation_id=NEW.investigation_id AND p.conversation_id=NEW.conversation_id)
+        BEGIN SELECT RAISE(ABORT, 'planned revision owner mismatch'); END;
+        CREATE TRIGGER IF NOT EXISTS investigation_plan_revisions_owner_update BEFORE UPDATE OF investigation_id,conversation_id ON investigation_plan_revisions
+        WHEN NOT EXISTS(SELECT 1 FROM investigation_plans p WHERE p.investigation_id=NEW.investigation_id AND p.conversation_id=NEW.conversation_id)
+        BEGIN SELECT RAISE(ABORT, 'planned revision owner mismatch'); END;
+        CREATE TRIGGER IF NOT EXISTS investigation_plan_requests_owner_insert BEFORE INSERT ON investigation_plan_requests
+        WHEN NOT EXISTS(SELECT 1 FROM investigation_plans p WHERE p.investigation_id=NEW.investigation_id AND p.conversation_id=NEW.conversation_id)
+        BEGIN SELECT RAISE(ABORT, 'planned request owner mismatch'); END;")
         .map_err(|_| storage_error())
+}
+
+#[cfg(test)]
+pub(crate) fn remove_owner_guards_for_legacy_fixture(conn: &Connection) {
+    conn.execute_batch("DROP TRIGGER IF EXISTS investigation_plans_owner_insert;
+        DROP TRIGGER IF EXISTS investigation_plans_owner_update;
+        DROP TRIGGER IF EXISTS investigation_plan_drafts_owner_insert;
+        DROP TRIGGER IF EXISTS investigation_plan_drafts_owner_update;
+        DROP TRIGGER IF EXISTS investigation_plan_revisions_owner_insert;
+        DROP TRIGGER IF EXISTS investigation_plan_revisions_owner_update;
+        DROP TRIGGER IF EXISTS investigation_plan_requests_owner_insert;
+        DROP TRIGGER IF EXISTS investigation_recommendations_owner_insert;").unwrap();
+}
+
+// Runs inside the caller's BEGIN IMMEDIATE transaction. Keep old IDs and payloads byte-for-byte.
+pub(crate) fn migrate_v27_to_v28(conn: &Connection) -> Result<()> {
+    let already_new: bool = conn.prepare("PRAGMA table_info(investigation_plans)")
+        .map_err(|_| storage_error())?.query_map([], |r| r.get::<_, String>(1))
+        .map_err(|_| storage_error())?.flatten().any(|name| name == "active");
+    if already_new { return Ok(()); }
+    let inconsistent: i64 = conn.query_row("SELECT COUNT(*) FROM investigation_plans p
+        LEFT JOIN conversations c ON c.id=p.conversation_id
+        LEFT JOIN investigations i ON i.id=p.investigation_id
+        WHERE c.id IS NULL OR i.id IS NULL OR c.project_id<>i.project_id OR c.investigation_id<>i.id
+           OR i.status NOT IN ('draft','active','awaiting_review','completed','archived')", [], |r| r.get(0))
+        .map_err(|_| storage_error())?;
+    if inconsistent != 0 { return Err(error("invalid_project", "Planned investigation ownership is inconsistent.")); }
+    for table in ["investigation_plan_drafts", "investigation_plan_revisions", "investigation_plan_requests", "investigation_recommendations"] {
+        let sql = format!("SELECT COUNT(*) FROM {table} child LEFT JOIN investigation_plans p ON p.conversation_id=child.conversation_id WHERE p.investigation_id IS NULL");
+        let orphan: i64 = conn.query_row(&sql, [], |r| r.get(0)).map_err(|_| storage_error())?;
+        if orphan != 0 { return Err(error("invalid_project", "A planned investigation record has no owner.")); }
+    }
+    let mismatched: i64 = conn.query_row("SELECT COUNT(*) FROM investigation_plan_requests r
+        JOIN investigation_plans p ON p.conversation_id=r.conversation_id
+        WHERE r.investigation_id<>p.investigation_id", [], |r| r.get(0)).map_err(|_| storage_error())?;
+    let mismatched_recommendations: i64 = conn.query_row("SELECT COUNT(*) FROM investigation_recommendations r
+        JOIN investigation_plans p ON p.conversation_id=r.conversation_id
+        WHERE r.investigation_id<>p.investigation_id", [], |r| r.get(0)).map_err(|_| storage_error())?;
+    let mismatched_objectives: i64 = conn.query_row("SELECT
+        (SELECT COUNT(*) FROM investigation_plan_drafts d JOIN investigation_plans p ON p.conversation_id=d.conversation_id
+            LEFT JOIN investigation_objectives o ON o.id=d.objective_revision_id AND o.investigation_id=p.investigation_id WHERE o.id IS NULL)
+        + (SELECT COUNT(*) FROM investigation_plan_revisions r JOIN investigation_plans p ON p.conversation_id=r.conversation_id
+            LEFT JOIN investigation_objectives o ON o.id=r.objective_revision_id AND o.investigation_id=p.investigation_id WHERE o.id IS NULL)",
+        [], |r| r.get(0)).map_err(|_| storage_error())?;
+    if mismatched + mismatched_recommendations + mismatched_objectives != 0 {
+        return Err(error("invalid_project", "A planned investigation artifact has a different owner."));
+    }
+    conn.execute_batch("CREATE TABLE investigation_plans_new (
+            investigation_id TEXT PRIMARY KEY REFERENCES investigations(id),
+            conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+            active INTEGER NOT NULL CHECK(active IN (0,1)), created_at TEXT NOT NULL, ended_at TEXT);
+        INSERT INTO investigation_plans_new(investigation_id,conversation_id,active,created_at,ended_at)
+            SELECT p.investigation_id,p.conversation_id,
+                CASE WHEN i.status IN ('draft','active','awaiting_review') THEN 1 ELSE 0 END,
+                p.created_at,CASE WHEN i.status IN ('completed','archived') THEN i.updated_at ELSE NULL END
+            FROM investigation_plans p JOIN investigations i ON i.id=p.investigation_id;
+        CREATE TABLE investigation_plan_drafts_new (
+            id TEXT PRIMARY KEY, investigation_id TEXT NOT NULL REFERENCES investigation_plans(investigation_id),
+            conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+            objective_revision_id TEXT NOT NULL REFERENCES investigation_objectives(id),
+            base_digest TEXT, content_json TEXT NOT NULL,
+            status TEXT NOT NULL CHECK(status IN ('proposed','accepted','rejected','cancelled','superseded')),
+            created_at TEXT NOT NULL, decided_at TEXT, accepted_revision_id TEXT,
+            source TEXT NOT NULL DEFAULT 'analyst', origin_turn_id TEXT REFERENCES conversation_turns(id));
+        INSERT INTO investigation_plan_drafts_new
+            SELECT d.id,p.investigation_id,d.conversation_id,d.objective_revision_id,d.base_digest,d.content_json,
+                d.status,d.created_at,d.decided_at,d.accepted_revision_id,d.source,d.origin_turn_id
+            FROM investigation_plan_drafts d JOIN investigation_plans p ON p.conversation_id=d.conversation_id;
+        CREATE TABLE investigation_plan_revisions_new (
+            id TEXT PRIMARY KEY, investigation_id TEXT NOT NULL REFERENCES investigation_plans(investigation_id),
+            conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+            version INTEGER NOT NULL CHECK(version > 0), digest TEXT NOT NULL,
+            objective_revision_id TEXT NOT NULL REFERENCES investigation_objectives(id),
+            content_json TEXT NOT NULL, created_at TEXT NOT NULL, UNIQUE(investigation_id,version));
+        INSERT INTO investigation_plan_revisions_new
+            SELECT r.id,p.investigation_id,r.conversation_id,r.version,r.digest,r.objective_revision_id,r.content_json,r.created_at
+            FROM investigation_plan_revisions r JOIN investigation_plans p ON p.conversation_id=r.conversation_id;
+        DROP TABLE investigation_plan_drafts;
+        DROP TABLE investigation_plan_revisions;
+        DROP TABLE investigation_plans;
+        ALTER TABLE investigation_plans_new RENAME TO investigation_plans;
+        ALTER TABLE investigation_plan_drafts_new RENAME TO investigation_plan_drafts;
+        ALTER TABLE investigation_plan_revisions_new RENAME TO investigation_plan_revisions;
+        CREATE UNIQUE INDEX investigation_plans_one_active ON investigation_plans(conversation_id) WHERE active=1;
+        CREATE INDEX investigation_plans_conversation ON investigation_plans(conversation_id,created_at,investigation_id);
+        CREATE INDEX investigation_plan_drafts_order ON investigation_plan_drafts(investigation_id,created_at,id);")
+        .map_err(|_| storage_error())?;
+    create_owner_guards(conn)?;
+    create_recommendations(conn)
 }
 
 fn owner(conn: &Connection, project_id: &str, conversation_id: &str) -> Result<String> {
@@ -450,7 +579,9 @@ fn owner(conn: &Connection, project_id: &str, conversation_id: &str) -> Result<S
         JOIN conversations c ON c.id=p.conversation_id AND c.investigation_id=p.investigation_id
         JOIN investigations i ON i.id=p.investigation_id AND i.project_id=c.project_id
         JOIN project pr ON pr.id=c.project_id
-        WHERE p.conversation_id=?1 AND pr.id=?2", params![conversation_id,project_id], |r| r.get(0))
+        WHERE p.conversation_id=?1 AND pr.id=?2
+          AND (SELECT COUNT(*) FROM investigation_plans WHERE conversation_id=?1)=1",
+        params![conversation_id,project_id], |r| r.get(0))
         .optional().map_err(|_| storage_error())?
         .ok_or_else(|| error("plan_missing", "This plan is not in the selected conversation and project."))
 }
@@ -467,6 +598,9 @@ pub(super) fn ensure_editable(conn: &Connection, investigation_id: &str) -> Resu
     if !matches!(status.as_str(), "draft" | "active" | "awaiting_review") {
         return Err(error("investigation_inactive", "A completed or archived investigation cannot revise its plan."));
     }
+    let active: bool = conn.query_row("SELECT active FROM investigation_plans WHERE investigation_id=?1",
+        [investigation_id], |r| r.get(0)).map_err(|_| storage_error())?;
+    if !active { return Err(error("investigation_inactive", "This planned investigation is historical.")); }
     let active_turns: i64 = conn.query_row("SELECT COUNT(*) FROM conversation_turns t JOIN conversations c ON c.id=t.conversation_id
         WHERE c.investigation_id=?1 AND t.status IN ('prepared','running','cancel_requested')", [investigation_id], |r| r.get(0))
         .map_err(|_| storage_error())?;
@@ -542,10 +676,51 @@ pub(crate) fn create(project: &Path, project_id: &str, title: &str, objective_te
     tx.execute("INSERT INTO conversations(id,project_id,investigation_id,title,created_at,updated_at)
         VALUES(?1,?2,?3,?4,?5,?5)", params![conversation_id,project_id,investigation_id,title,timestamp])
         .map_err(|_| storage_error())?;
-    tx.execute("INSERT INTO investigation_plans(conversation_id,investigation_id,created_at) VALUES(?1,?2,?3)",
+    tx.execute("INSERT INTO investigation_plans(conversation_id,investigation_id,active,created_at) VALUES(?1,?2,1,?3)",
         params![conversation_id,investigation_id,timestamp]).map_err(|_| storage_error())?;
     tx.commit().map_err(|_| storage_error())?;
     get(project, project_id, &conversation_id)
+}
+
+// Host-only until planned-turn authorization is bound to an explicit investigation ID.
+#[allow(dead_code)]
+pub(crate) fn create_in_conversation(project: &Path, project_id: &str, conversation_id: &str,
+    title: &str, objective_text: &str) -> Result<String> {
+    let mut conn = db(project)?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|_| storage_error())?;
+    let belongs: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM conversations WHERE id=?1 AND project_id=?2)",
+        params![conversation_id,project_id], |r| r.get(0)).map_err(|_| storage_error())?;
+    if !belongs { return Err(error("conversation_missing", "This conversation is not in the active project.")); }
+    let occupied: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM investigation_plans WHERE conversation_id=?1 AND active=1)",
+        [conversation_id], |r| r.get(0)).map_err(|_| storage_error())?;
+    if occupied { return Err(error("investigation_active", "Finish the current planned investigation first.")); }
+    let investigation_id = insert(&tx,title,objective_text)?;
+    tx.execute("INSERT INTO investigation_plans(investigation_id,conversation_id,active,created_at)
+        VALUES(?1,?2,1,?3)", params![investigation_id,conversation_id,now()])
+        .map_err(|_| storage_error())?;
+    tx.commit().map_err(|_| storage_error())?;
+    Ok(investigation_id)
+}
+
+// Host-only; the conversation-scoped command is intentionally not redirected here.
+#[allow(dead_code)]
+pub(crate) fn archive_in_conversation(project: &Path, project_id: &str, conversation_id: &str,
+    investigation_id: &str) -> Result<()> {
+    let mut conn = db(project)?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|_| storage_error())?;
+    let owned: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM investigation_plans p
+        JOIN conversations c ON c.id=p.conversation_id AND c.project_id=?1
+        JOIN investigations i ON i.id=p.investigation_id AND i.project_id=c.project_id
+        WHERE p.conversation_id=?2 AND p.investigation_id=?3 AND p.active=1)",
+        params![project_id,conversation_id,investigation_id], |r| r.get(0)).map_err(|_| storage_error())?;
+    if !owned { return Err(error("plan_missing", "This is not the active planned investigation.")); }
+    ensure_editable(&tx,investigation_id)?;
+    let timestamp = now();
+    tx.execute("UPDATE investigations SET status='archived',updated_at=?1 WHERE id=?2",
+        params![timestamp,investigation_id]).map_err(|_| storage_error())?;
+    tx.execute("UPDATE investigation_plans SET active=0,ended_at=?1 WHERE investigation_id=?2 AND active=1",
+        params![timestamp,investigation_id]).map_err(|_| storage_error())?;
+    tx.commit().map_err(|_| storage_error())
 }
 
 pub(crate) fn get(project: &Path, project_id: &str, conversation_id: &str) -> Result<PlanState> {
@@ -604,9 +779,9 @@ pub(crate) fn propose(project: &Path, project_id: &str, conversation_id: &str, i
     tx.execute("UPDATE investigation_plan_drafts SET status='superseded',decided_at=?1
         WHERE conversation_id=?2 AND status='proposed'", params![timestamp,conversation_id]).map_err(|_| storage_error())?;
     let body = serde_json::to_string(&input).map_err(|_| storage_error())?;
-    tx.execute("INSERT INTO investigation_plan_drafts(id,conversation_id,objective_revision_id,base_digest,content_json,status,created_at)
-        VALUES(?1,?2,?3,?4,?5,'proposed',?6)",
-        params![Uuid::new_v4().to_string(),conversation_id,objective_revision_id,input.expected_plan_digest,body,timestamp])
+    tx.execute("INSERT INTO investigation_plan_drafts(id,investigation_id,conversation_id,objective_revision_id,base_digest,content_json,status,created_at)
+        VALUES(?1,?2,?3,?4,?5,?6,'proposed',?7)",
+        params![Uuid::new_v4().to_string(),investigation_id,conversation_id,objective_revision_id,input.expected_plan_digest,body,timestamp])
         .map_err(|_| storage_error())?;
     tx.commit().map_err(|_| storage_error())?;
     get(project,project_id,conversation_id)
@@ -644,9 +819,9 @@ pub(crate) fn propose_model_in_tx(conn: &Connection, project_id: &str, conversat
         params![timestamp,conversation_id]).map_err(|_| storage_error())?;
     let body = serde_json::to_string(&input).map_err(|_| storage_error())?;
     let draft_id = Uuid::new_v4().to_string();
-    conn.execute("INSERT INTO investigation_plan_drafts(id,conversation_id,objective_revision_id,base_digest,content_json,status,created_at,source,origin_turn_id)
-        VALUES(?1,?2,?3,?4,?5,'proposed',?6,'model',?7)",
-        params![draft_id,conversation_id,objective_revision_id,input.expected_plan_digest,body,timestamp,turn_id])
+    conn.execute("INSERT INTO investigation_plan_drafts(id,investigation_id,conversation_id,objective_revision_id,base_digest,content_json,status,created_at,source,origin_turn_id)
+        VALUES(?1,?2,?3,?4,?5,?6,'proposed',?7,'model',?8)",
+        params![draft_id,investigation_id,conversation_id,objective_revision_id,input.expected_plan_digest,body,timestamp,turn_id])
         .map_err(|_| storage_error())?;
     Ok(draft_id)
 }
@@ -741,9 +916,9 @@ pub(crate) fn decide(project: &Path, project_id: &str, conversation_id: &str, dr
                 authorized_dataset_id=NULL,authorized_fingerprint=NULL,authorized_request_json=NULL,updated_at=?2 WHERE id=?3",
                 params![(snapshot.steps.len()+index) as i64,timestamp,id]).map_err(|_| storage_error())?;
         }
-        tx.execute("INSERT INTO investigation_plan_revisions(id,conversation_id,version,digest,objective_revision_id,content_json,created_at)
-            VALUES(?1,?2,?3,?4,?5,?6,?7)",
-            params![revision_id,conversation_id,version,digest,objective_revision_id,snapshot_json,timestamp])
+        tx.execute("INSERT INTO investigation_plan_revisions(id,investigation_id,conversation_id,version,digest,objective_revision_id,content_json,created_at)
+            VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+            params![revision_id,investigation_id,conversation_id,version,digest,objective_revision_id,snapshot_json,timestamp])
             .map_err(|_| storage_error())?;
         tx.execute("UPDATE investigation_plan_drafts SET status='accepted',decided_at=?1,accepted_revision_id=?2 WHERE id=?3",
             params![timestamp,revision_id,draft_id]).map_err(|_| storage_error())?;
@@ -779,6 +954,8 @@ pub(crate) fn cancel(project: &Path, project_id: &str, conversation_id: &str) ->
         WHERE conversation_id=?2 AND status='proposed'", params![timestamp,conversation_id]).map_err(|_| storage_error())?;
     tx.execute("UPDATE investigations SET status='archived',updated_at=?1 WHERE id=?2",
         params![timestamp,investigation_id]).map_err(|_| storage_error())?;
+    tx.execute("UPDATE investigation_plans SET active=0,ended_at=?1 WHERE investigation_id=?2 AND active=1",
+        params![timestamp,investigation_id]).map_err(|_| storage_error())?;
     tx.commit().map_err(|_| storage_error())?;
     get(project,project_id,conversation_id)
 }
@@ -796,6 +973,9 @@ pub(super) fn require_unmanaged(conn: &Connection, investigation_id: &str) -> Re
 }
 
 pub(crate) fn claim_request(tx: &Connection, conversation_id: &str, turn_id: &str) -> Result<()> {
+    let plan_count: i64 = tx.query_row("SELECT COUNT(*) FROM investigation_plans WHERE conversation_id=?1",
+        [conversation_id], |r| r.get(0)).map_err(|_| storage_error())?;
+    if plan_count > 1 { return Err(error("plan_ambiguous", "This conversation needs explicit investigation authorization.")); }
     let investigation_id: Option<String> = tx.query_row("SELECT p.investigation_id FROM conversations c
         JOIN investigation_plans p ON p.investigation_id=c.investigation_id WHERE c.id=?1",
         [conversation_id], |r| r.get(0)).optional().map_err(|_| storage_error())?;
@@ -828,6 +1008,160 @@ mod tests {
     fn step(key: &str, id: Option<String>, deps: &[&str]) -> DraftStep {
         DraftStep { key:key.into(), step_id:id, title:format!("Study {key}"),
             description:format!("Measure {key}"), depends_on:deps.iter().map(|s| (*s).into()).collect() }
+    }
+
+    fn restore_v27_layout(conn: &Connection) {
+        conn.pragma_update(None,"foreign_keys",false).unwrap();
+        remove_owner_guards_for_legacy_fixture(conn);
+        conn.execute_batch("CREATE TABLE old_plans (
+                conversation_id TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
+                investigation_id TEXT NOT NULL UNIQUE REFERENCES investigations(id), created_at TEXT NOT NULL);
+            INSERT INTO old_plans SELECT conversation_id,investigation_id,created_at FROM investigation_plans;
+            CREATE TABLE old_drafts (
+                id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL REFERENCES investigation_plans(conversation_id) ON DELETE CASCADE,
+                objective_revision_id TEXT NOT NULL REFERENCES investigation_objectives(id),
+                base_digest TEXT, content_json TEXT NOT NULL,
+                status TEXT NOT NULL CHECK(status IN ('proposed','accepted','rejected','cancelled','superseded')),
+                created_at TEXT NOT NULL, decided_at TEXT, accepted_revision_id TEXT,
+                source TEXT NOT NULL DEFAULT 'analyst', origin_turn_id TEXT REFERENCES conversation_turns(id));
+            INSERT INTO old_drafts SELECT id,conversation_id,objective_revision_id,base_digest,content_json,
+                status,created_at,decided_at,accepted_revision_id,source,origin_turn_id FROM investigation_plan_drafts;
+            CREATE TABLE old_revisions (
+                id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL REFERENCES investigation_plans(conversation_id) ON DELETE CASCADE,
+                version INTEGER NOT NULL CHECK(version > 0), digest TEXT NOT NULL,
+                objective_revision_id TEXT NOT NULL REFERENCES investigation_objectives(id),
+                content_json TEXT NOT NULL, created_at TEXT NOT NULL, UNIQUE(conversation_id,version));
+            INSERT INTO old_revisions SELECT id,conversation_id,version,digest,objective_revision_id,content_json,created_at
+                FROM investigation_plan_revisions;
+            DROP TABLE investigation_plan_drafts; DROP TABLE investigation_plan_revisions; DROP TABLE investigation_plans;
+            ALTER TABLE old_plans RENAME TO investigation_plans;
+            ALTER TABLE old_drafts RENAME TO investigation_plan_drafts;
+            ALTER TABLE old_revisions RENAME TO investigation_plan_revisions;
+            PRAGMA user_version=27;").unwrap();
+        conn.pragma_update(None,"foreign_keys",true).unwrap();
+    }
+
+    #[test]
+    fn schema_27_migrates_existing_plan_history_and_request_budget() {
+        let (root,project,pid) = fixture();
+        let plan = create(&project,&pid,"Legacy","Measure totals").unwrap();
+        let proposed = propose(&project,&pid,&plan.conversation_id,input(None,vec![step("a",None,&[])])).unwrap();
+        let accepted = decide(&project,&pid,&plan.conversation_id,&proposed.drafts[0].id,true).unwrap();
+        let old_revision = accepted.revisions[0].id.clone();
+        let old_digest = accepted.revisions[0].digest.clone();
+        let conn = db(&project).unwrap();
+        let turn_id = Uuid::new_v4().to_string();
+        conn.execute("INSERT INTO conversation_turns(id,conversation_id,sequence,status,created_at,updated_at)
+            VALUES(?1,?2,1,'failed',?3,?3)",params![turn_id,plan.conversation_id,now()]).unwrap();
+        claim_request(&conn,&plan.conversation_id,&turn_id).unwrap();
+        let execution_id = Uuid::new_v4().to_string();
+        let evidence_id = Uuid::new_v4().to_string();
+        conn.execute("INSERT INTO executions(id,project_id,dataset_id,source_fingerprint,operation_type,parameters,started_at,status,schema_version)
+            VALUES(?1,?2,'','hash','rows','{}',?3,'succeeded',1)",params![execution_id,pid,now()]).unwrap();
+        conn.execute("INSERT INTO investigation_evidence(id,investigation_id,execution_id,created_at)
+            VALUES(?1,?2,?3,?4)",params![evidence_id,plan.investigation_id,execution_id,now()]).unwrap();
+        restore_v27_layout(&conn);
+        drop(conn);
+        crate::open_project_inner(project.to_str().unwrap()).unwrap();
+        let reopened = get(&project,&pid,&plan.conversation_id).unwrap();
+        assert_eq!(reopened.investigation_id,plan.investigation_id);
+        assert_eq!(reopened.revisions[0].id,old_revision);
+        assert_eq!(reopened.revisions[0].digest,old_digest);
+        assert_eq!(reopened.model_requests_used,1);
+        let conn = db(&project).unwrap();
+        let preserved: (String,String) = conn.query_row("SELECT investigation_id,execution_id FROM investigation_evidence WHERE id=?1",
+            [&evidence_id],|r| Ok((r.get(0)?,r.get(1)?))).unwrap();
+        assert_eq!(preserved,(plan.investigation_id.clone(),execution_id));
+        let owner: (String,i64) = conn.query_row("SELECT investigation_id,active FROM investigation_plans WHERE conversation_id=?1",
+            [&plan.conversation_id], |r| Ok((r.get(0)?,r.get(1)?))).unwrap();
+        assert_eq!(owner,(plan.investigation_id,1));
+        assert_eq!(conn.pragma_query_value::<i64,_>(None,"user_version",|r|r.get(0)).unwrap(),28);
+        drop(conn);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn migration_rejects_ambiguous_ownership_without_advancing_version() {
+        let (root,project,pid) = fixture();
+        let first = create(&project,&pid,"First","A").unwrap();
+        let other = crate::investigation::create(&project,"Other","B").unwrap();
+        let conn = db(&project).unwrap();
+        restore_v27_layout(&conn);
+        conn.execute("UPDATE investigation_plans SET investigation_id=?1 WHERE conversation_id=?2",
+            params![other.summary.id,first.conversation_id]).unwrap();
+        drop(conn);
+        assert_eq!(crate::open_project_inner(project.to_str().unwrap()).unwrap_err().code,"invalid_project");
+        let conn = Connection::open(crate::db_path(&project)).unwrap();
+        assert_eq!(conn.pragma_query_value::<i64,_>(None,"user_version",|r|r.get(0)).unwrap(),27);
+        assert!(conn.prepare("SELECT active FROM investigation_plans").is_err());
+        drop(conn);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn one_active_plan_and_multiple_histories_survive_reopen_without_legacy_authority() {
+        let (root,project,pid) = fixture();
+        let conversation = serde_json::to_value(crate::conversation::create(&project,&pid).unwrap()).unwrap()
+            ["id"].as_str().unwrap().to_owned();
+        let first = create_in_conversation(&project,&pid,&conversation,"First","A").unwrap();
+        assert_eq!(create_in_conversation(&project,&pid,&conversation,"Duplicate","B").unwrap_err().code,
+            "investigation_active");
+        assert_eq!(archive_in_conversation(&project,"wrong-project",&conversation,&first).unwrap_err().code,
+            "plan_missing");
+        archive_in_conversation(&project,&pid,&conversation,&first).unwrap();
+        let second = create_in_conversation(&project,&pid,&conversation,"Second","B").unwrap();
+        archive_in_conversation(&project,&pid,&conversation,&second).unwrap();
+        let third = create_in_conversation(&project,&pid,&conversation,"Third","C").unwrap();
+        let conn = db(&project).unwrap();
+        for investigation_id in [&first,&second] {
+            let objective_revision_id: String = conn.query_row("SELECT id FROM investigation_objectives
+                WHERE investigation_id=?1 ORDER BY version DESC LIMIT 1",[investigation_id],|r|r.get(0)).unwrap();
+            let snapshot = Snapshot { schema_version:1, investigation_id:investigation_id.to_string(),
+                objective_revision_id:objective_revision_id.clone(), steps:vec![AcceptedStep {
+                    step_id:Uuid::new_v4().to_string(), title:"Historical step".into(),
+                    description:"Retained result".into(), depends_on_step_ids:vec![] }] };
+            conn.execute("INSERT INTO investigation_plan_revisions
+                (id,investigation_id,conversation_id,version,digest,objective_revision_id,content_json,created_at)
+                VALUES(?1,?2,?3,1,?4,?5,?6,?7)",params![Uuid::new_v4().to_string(),investigation_id,
+                    conversation,digest(&snapshot).unwrap(),objective_revision_id,
+                    serde_json::to_string(&snapshot).unwrap(),now()]).unwrap();
+        }
+        let count: i64 = conn.query_row("SELECT COUNT(*) FROM investigation_plans WHERE conversation_id=?1",
+            [&conversation], |r| r.get(0)).unwrap();
+        assert_eq!(count,3);
+        let active: String = conn.query_row("SELECT investigation_id FROM investigation_plans
+            WHERE conversation_id=?1 AND active=1", [&conversation], |r| r.get(0)).unwrap();
+        assert_eq!(active,third);
+        let other = crate::investigation::create(&project,"Conflict","D").unwrap();
+        assert!(conn.execute("INSERT INTO investigation_plans(investigation_id,conversation_id,active,created_at)
+            VALUES(?1,?2,1,?3)",params![other.summary.id,conversation,now()]).is_err());
+        let foreign_conversation = serde_json::to_value(crate::conversation::create(&project,&pid).unwrap()).unwrap()
+            ["id"].as_str().unwrap().to_owned();
+        let foreign_plan = create_in_conversation(&project,&pid,&foreign_conversation,"Foreign","D").unwrap();
+        let foreign_objective: String = conn.query_row("SELECT id FROM investigation_objectives
+            WHERE investigation_id=?1", [&foreign_plan], |r| r.get(0)).unwrap();
+        assert!(conn.execute("INSERT INTO investigation_plan_revisions
+            (id,investigation_id,conversation_id,version,digest,objective_revision_id,content_json,created_at)
+            VALUES(?1,?2,?3,1,'wrong',?4,'{}',?5)",
+            params![Uuid::new_v4().to_string(),foreign_plan,conversation,foreign_objective,now()]).is_err());
+        assert_eq!(get(&project,&pid,&conversation).unwrap_err().code,"plan_missing");
+        assert_eq!(claim_request(&conn,&conversation,"unclaimed").unwrap_err().code,"plan_ambiguous");
+        drop(conn);
+        crate::open_project_inner(project.to_str().unwrap()).unwrap();
+        let conn = db(&project).unwrap();
+        let history: Vec<(String,i64)> = conn.prepare("SELECT investigation_id,active FROM investigation_plans
+            WHERE conversation_id=?1 ORDER BY created_at,investigation_id").unwrap()
+            .query_map([&conversation],|r| Ok((r.get(0)?,r.get(1)?))).unwrap()
+            .map(|row| row.unwrap()).collect();
+        assert_eq!(history.len(),3);
+        assert_eq!(history.iter().filter(|(_,active)| *active==1).count(),1);
+        assert!(history.iter().any(|(id,active)| id==&first && *active==0));
+        assert!(history.iter().any(|(id,active)| id==&second && *active==0));
+        let revisions: i64 = conn.query_row("SELECT COUNT(*) FROM investigation_plan_revisions
+            WHERE conversation_id=?1 AND version=1",[&conversation],|r|r.get(0)).unwrap();
+        assert_eq!(revisions,2);
+        drop(conn);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
