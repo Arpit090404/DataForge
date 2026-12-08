@@ -3,6 +3,8 @@
 - Status: Guarded Chat sends are enabled on Windows through the installed Codex CLI's single-shot exec transport. App Server conversation and notification compatibility work is paused. Phases 7.5.1–7.5.5 store typed analytical proposals, persist analyst decisions, execute approved proposals on a separate analyst action, and expose bounded saved results. Phase 7.6 verified a live evidence-grounded model proposal, separately approved typed execution, and cited result follow-up through two authorized turns. Native WebView2 acceptance remains open. Model-facing tools and automatic provider result delivery remain planned.
 - Date: 2026-12-05
 
+Phase 8's proposed multi-step workflow is specified in [ADR 0014](0014-analyst-directed-multi-step-investigations.md) and [the Phase 8 specification](../MULTI_STEP_INVESTIGATIONS.md). It reuses guarded single-turn Codex exec and Phase 7 typed proposals without adding automatic turns, tools, or execution. Ask/Analyze behavior remains the implemented baseline; the Phase 8 plan and request-purpose records are not implemented.
+
 ## Decision
 
 Use project-owned, durable conversations linked to existing investigations. The Rust host owns messages, turns, grants, approved analytical requests, evidence links, and publication. An authorized Chat turn uses the same guarded `codex exec --json` launch and managed subprocess as Analytical Audit. Chat passes ordinary text through the shared terminal reader. Analytical Audit continues to require its advisory output schema and evidence validation under ADRs 0003 and 0012.
