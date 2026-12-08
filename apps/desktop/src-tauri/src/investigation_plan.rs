@@ -108,8 +108,10 @@ pub(crate) struct PlanState {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct RequestBinding {
+    pub investigation_id: String,
     pub objective: String,
     pub objective_revision_id: String,
+    pub plan_revision_id: Option<String>,
     pub plan_digest: Option<String>,
     pub accepted_steps_json: Option<String>,
 }
@@ -174,13 +176,19 @@ pub(crate) fn progress_binding(conn: &Connection, project_id: &str, conversation
 
 pub(crate) fn check_progress_binding(conn: &Connection, project_id: &str, conversation_id: &str) -> Result<ProgressBinding> {
     let investigation_id = owner(conn,project_id,conversation_id)?;
+    check_progress_binding_for(conn,project_id,conversation_id,&investigation_id)
+}
+
+pub(crate) fn check_progress_binding_for(conn: &Connection, project_id: &str, conversation_id: &str,
+    investigation_id: &str) -> Result<ProgressBinding> {
+    require_active_owner(conn,project_id,conversation_id,investigation_id)?;
     let status: String = conn.query_row("SELECT status FROM investigations WHERE id=?1", [&investigation_id], |r| r.get(0))
         .map_err(|_| storage_error())?;
     if !matches!(status.as_str(), "draft" | "active" | "awaiting_review") {
         return Err(error("investigation_inactive", "This investigation cannot request progression."));
     }
     let (objective,objective_revision_id) = objective(conn,&investigation_id)?;
-    let (revision_id,_,revision_digest,snapshot) = current(conn,conversation_id)?
+    let (revision_id,_,revision_digest,snapshot) = current_for_investigation(conn,investigation_id)?
         .ok_or_else(|| error("plan_missing", "Accept a plan before evaluating progress."))?;
     if snapshot.objective_revision_id != objective_revision_id {
         return Err(error("objective_changed", "Accept a plan for the current objective first."));
@@ -196,14 +204,16 @@ pub(crate) fn check_progress_binding(conn: &Connection, project_id: &str, conver
         if let Some((execution,evidence,result_id)) = result { completed.push((step.step_id.clone(),execution,evidence,result_id)); }
     }
     if completed.is_empty() { return Err(error("plan_progress_empty", "Complete an analytical step before evaluating progress.")); }
-    Ok(ProgressBinding { investigation_id,objective,objective_revision_id,revision_id,revision_digest,
+    Ok(ProgressBinding { investigation_id:investigation_id.into(),objective,objective_revision_id,revision_id,revision_digest,
         steps_json:serde_json::to_string(&snapshot.steps).map_err(|_| storage_error())?,completed })
 }
 
 pub(crate) fn save_recommendation(conn: &Connection, project_id: &str, conversation_id: &str,
     turn_id: &str, expected: &ProgressBinding, kind: RecommendationKind, rationale: &str,
     evidence_ids: &[String], target_step_id: Option<&str>, proposal_id: Option<&str>, draft_id: Option<&str>) -> Result<()> {
-    if check_progress_binding(conn,project_id,conversation_id)? != *expected {
+    require_bound_request(conn,project_id,conversation_id,turn_id,&expected.investigation_id,"progress",
+        Some(&expected.revision_id),Some(&expected.revision_digest))?;
+    if check_progress_binding_for(conn,project_id,conversation_id,&expected.investigation_id)? != *expected {
         return Err(error("plan_changed", "The accepted plan or completed evidence changed. Review a fresh disclosure."));
     }
     if !matches!(kind, RecommendationKind::Continue) && (target_step_id.is_some() || proposal_id.is_some()) ||
@@ -212,10 +222,10 @@ pub(crate) fn save_recommendation(conn: &Connection, project_id: &str, conversat
     }
     if kind == RecommendationKind::Continue {
         let step = target_step_id.ok_or_else(|| error("plan_recommendation_invalid", "Choose an eligible next step."))?;
-        check_step_binding(conn,project_id,conversation_id,step)?;
+        check_step_binding_for(conn,project_id,conversation_id,&expected.investigation_id,step)?;
     }
     if kind == RecommendationKind::Revise {
-        let (_,version,_,_) = current(conn,conversation_id)?.ok_or_else(storage_error)?;
+        let (_,version,_,_) = current_for_investigation(conn,&expected.investigation_id)?.ok_or_else(storage_error)?;
         if version >= MAX_PLAN_REVISIONS {
             return Err(error("plan_revision_limit", "This plan reached its 16-revision limit."));
         }
@@ -253,16 +263,19 @@ pub(crate) fn decide_recommendation(project: &Path, project_id: &str, conversati
     recommendation_id: &str, accept: bool) -> Result<PlanState> {
     let mut conn = db(project)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|_| storage_error())?;
-    let expected: Option<(String,String,String,Option<String>,Option<String>,String,String,Option<String>)> = tx.query_row(
-        "SELECT revision_id,revision_digest,kind,proposal_id,draft_id,turn_id,evidence_ids_json,target_step_id FROM investigation_recommendations
+    let expected: Option<(String,String,String,String,Option<String>,Option<String>,String,String,Option<String>)> = tx.query_row(
+        "SELECT investigation_id,revision_id,revision_digest,kind,proposal_id,draft_id,turn_id,evidence_ids_json,target_step_id FROM investigation_recommendations
          WHERE id=?1 AND conversation_id=?2 AND status='pending'",params![recommendation_id,conversation_id],
-         |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?))).optional().map_err(|_| storage_error())?;
-    let Some((revision,digest,_kind,proposal_id,draft_id,turn_id,evidence_json,target_step)) = expected else {
+         |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?,r.get(8)?))).optional().map_err(|_| storage_error())?;
+    let Some((investigation_id,revision,digest,_kind,proposal_id,draft_id,turn_id,evidence_json,target_step)) = expected else {
         return Err(error("plan_recommendation_decided", "This recommendation is no longer pending in this conversation."));
     };
-    owner(&tx,project_id,conversation_id)?;
+    require_artifact_turn(&tx,project_id,conversation_id,&turn_id,&investigation_id,&revision,&digest)?;
+    if owner(&tx,project_id,conversation_id)? != investigation_id {
+        return Err(error("plan_missing","The recommendation has a different investigation owner."));
+    }
     if accept {
-        let current = check_progress_binding(&tx,project_id,conversation_id)?;
+        let current = check_progress_binding_for(&tx,project_id,conversation_id,&investigation_id)?;
         if revision != current.revision_id || digest != current.revision_digest {
             return Err(error("plan_changed", "The accepted plan changed. Review a new recommendation."));
         }
@@ -270,21 +283,24 @@ pub(crate) fn decide_recommendation(project: &Path, project_id: &str, conversati
         if !crate::conversation::context::current_result_citations(&tx,project_id,conversation_id,&turn_id,&evidence_ids)? {
             return Err(error("plan_progress_evidence", "A cited result changed or is unavailable. Request a fresh recommendation."));
         }
-        if let Some(step) = &target_step { check_step_binding(&tx,project_id,conversation_id,step)?; }
+        if let Some(step) = &target_step { check_step_binding_for(&tx,project_id,conversation_id,&investigation_id,step)?; }
         if let Some(id) = &proposal_id {
-            let status: String = tx.query_row("SELECT status FROM conversation_proposals WHERE id=?1",[id],|r|r.get(0)).map_err(|_| storage_error())?;
+            let status: String = tx.query_row("SELECT status FROM conversation_proposals WHERE id=?1 AND investigation_id=?2",
+                params![id,investigation_id],|r|r.get(0)).map_err(|_| storage_error())?;
             if status != "pending" { return Err(error("plan_recommendation_invalid","The suggested operation changed or was already decided.")); }
         }
         if let Some(id) = &draft_id {
-            let status: String = tx.query_row("SELECT status FROM investigation_plan_drafts WHERE id=?1",[id],|r|r.get(0)).map_err(|_| storage_error())?;
+            let status: String = tx.query_row("SELECT status FROM investigation_plan_drafts WHERE id=?1 AND investigation_id=?2",
+                params![id,investigation_id],|r|r.get(0)).map_err(|_| storage_error())?;
             if status != "proposed" { return Err(error("plan_recommendation_invalid","The proposed revision changed or was already decided.")); }
         }
     }
     if !accept {
-        if let Some(id) = proposal_id { tx.execute("UPDATE conversation_proposals SET status='invalidated' WHERE id=?1 AND status='pending'",[id])
+        if let Some(id) = proposal_id { tx.execute("UPDATE conversation_proposals SET status='invalidated' WHERE id=?1 AND investigation_id=?2 AND status='pending'",
+            params![id,investigation_id])
             .map_err(|_| storage_error())?; }
-        if let Some(id) = draft_id { tx.execute("UPDATE investigation_plan_drafts SET status='rejected',decided_at=?1 WHERE id=?2 AND status='proposed'",
-            params![now(),id]).map_err(|_| storage_error())?; }
+        if let Some(id) = draft_id { tx.execute("UPDATE investigation_plan_drafts SET status='rejected',decided_at=?1 WHERE id=?2 AND investigation_id=?3 AND status='proposed'",
+            params![now(),id,investigation_id]).map_err(|_| storage_error())?; }
     }
     tx.execute("UPDATE investigation_recommendations SET status=?1,decided_at=?2 WHERE id=?3 AND status='pending'",
         params![if accept {"accepted"} else {"rejected"},now(),recommendation_id]).map_err(|_| storage_error())?;
@@ -295,13 +311,14 @@ pub(crate) fn decide_recommendation(project: &Path, project_id: &str, conversati
 pub(crate) fn require_recommendation_for_artifact(conn: &Connection, project_id: &str,
     conversation_id: &str, artifact_column: &str, artifact_id: &str) -> Result<()> {
     let column = match artifact_column { "proposal_id" => "proposal_id", "draft_id" => "draft_id", _ => return Err(storage_error()) };
-    let sql = format!("SELECT status,turn_id,evidence_ids_json,revision_id,revision_digest FROM investigation_recommendations
+    let sql = format!("SELECT status,turn_id,evidence_ids_json,revision_id,revision_digest,investigation_id FROM investigation_recommendations
         WHERE {column}=?1 AND conversation_id=?2");
-    let item: Option<(String,String,String,String,String)> = conn.query_row(&sql,params![artifact_id,conversation_id],
-        |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).optional().map_err(|_| storage_error())?;
-    let Some((status,turn,evidence_json,revision,digest)) = item else { return Ok(()) };
+    let item: Option<(String,String,String,String,String,String)> = conn.query_row(&sql,params![artifact_id,conversation_id],
+        |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).optional().map_err(|_| storage_error())?;
+    let Some((status,turn,evidence_json,revision,digest,investigation_id)) = item else { return Ok(()) };
     if status != "accepted" { return Err(error("plan_recommendation_pending", "Review the progress recommendation before accepting its action.")); }
-    let current = check_progress_binding(conn,project_id,conversation_id)?;
+    require_artifact_turn(conn,project_id,conversation_id,&turn,&investigation_id,&revision,&digest)?;
+    let current = check_progress_binding_for(conn,project_id,conversation_id,&investigation_id)?;
     if revision != current.revision_id || digest != current.revision_digest {
         return Err(error("plan_changed", "The accepted plan changed. Review a new recommendation."));
     }
@@ -336,13 +353,19 @@ pub(crate) fn step_binding(conn: &Connection, project_id: &str, conversation_id:
 
 pub(crate) fn check_step_binding(conn: &Connection, project_id: &str, conversation_id: &str, step_id: &str) -> Result<StepBinding> {
     let investigation_id = owner(conn, project_id, conversation_id)?;
+    check_step_binding_for(conn,project_id,conversation_id,&investigation_id,step_id)
+}
+
+pub(crate) fn check_step_binding_for(conn: &Connection, project_id: &str, conversation_id: &str,
+    investigation_id: &str, step_id: &str) -> Result<StepBinding> {
+    require_active_owner(conn,project_id,conversation_id,investigation_id)?;
     let status: String = conn.query_row("SELECT status FROM investigations WHERE id=?1", [&investigation_id], |r| r.get(0))
         .map_err(|_| storage_error())?;
     if !matches!(status.as_str(), "draft" | "active" | "awaiting_review") {
         return Err(error("investigation_inactive", "This investigation cannot propose another operation."));
     }
     let (objective, objective_revision_id) = objective(conn, &investigation_id)?;
-    let (revision_id, _, revision_digest, snapshot) = current(conn, conversation_id)?
+    let (revision_id, _, revision_digest, snapshot) = current_for_investigation(conn, investigation_id)?
         .ok_or_else(|| error("plan_missing", "Accept an investigation plan before requesting an operation."))?;
     if snapshot.objective_revision_id != objective_revision_id {
         return Err(error("objective_changed", "The objective changed. Accept a revised plan first."));
@@ -366,12 +389,12 @@ pub(crate) fn check_step_binding(conn: &Connection, project_id: &str, conversati
         dependencies.push((prior.clone(),evidence_id));
     }
     Ok(StepBinding { step_id:step_id.into(), title:selected.title.clone(), outcome:selected.description.clone(),
-        investigation_id, objective, objective_revision_id, revision_id, revision_digest, dependencies })
+        investigation_id:investigation_id.into(), objective, objective_revision_id, revision_id, revision_digest, dependencies })
 }
 
 pub(crate) fn require_step_binding(conn: &Connection, project_id: &str, conversation_id: &str,
     expected: &StepBinding) -> Result<()> {
-    if check_step_binding(conn, project_id, conversation_id, &expected.step_id)? != *expected {
+    if check_step_binding_for(conn, project_id, conversation_id, &expected.investigation_id, &expected.step_id)? != *expected {
         return Err(error("plan_changed", "The accepted plan or dependency evidence changed. Review a fresh proposal."));
     }
     Ok(())
@@ -408,10 +431,110 @@ pub(crate) fn request_binding(conn: &Connection, project_id: &str, conversation_
     let used: i64 = conn.query_row("SELECT COUNT(*) FROM investigation_plan_requests WHERE investigation_id=?1", [&investigation_id], |r| r.get(0))
         .map_err(|_| storage_error())?;
     if used >= MAX_MODEL_REQUESTS { return Err(error("plan_request_limit", "This investigation reached its 8-request model limit.")); }
-    let (plan_digest, accepted_steps_json) = if let Some((_,_,digest,snapshot)) = current {
-        (Some(digest), Some(serde_json::to_string(&snapshot.steps).map_err(|_| storage_error())?))
-    } else { (None,None) };
-    Ok(RequestBinding { objective, objective_revision_id, plan_digest, accepted_steps_json })
+    let (plan_revision_id,plan_digest,accepted_steps_json) = if let Some((id,_,digest,snapshot)) = current {
+        (Some(id),Some(digest),Some(serde_json::to_string(&snapshot.steps).map_err(|_| storage_error())?))
+    } else { (None,None,None) };
+    Ok(RequestBinding { investigation_id, objective, objective_revision_id, plan_revision_id, plan_digest, accepted_steps_json })
+}
+
+pub(crate) fn create_request_binding_columns(conn: &Connection) -> Result<()> {
+    let columns = [("purpose","TEXT CHECK(purpose IN ('plan','step_proposal','progress'))"),
+        ("revision_id","TEXT"),("revision_digest","TEXT"),("payload_hash","TEXT")];
+    let existing: Vec<String> = conn.prepare("PRAGMA table_info(investigation_plan_requests)")
+        .map_err(|_| storage_error())?.query_map([],|r|r.get(1)).map_err(|_| storage_error())?
+        .collect::<std::result::Result<_,_>>().map_err(|_| storage_error())?;
+    for (name,definition) in columns {
+        if !existing.iter().any(|column| column==name) {
+            conn.execute_batch(&format!("ALTER TABLE investigation_plan_requests ADD COLUMN {name} {definition}"))
+                .map_err(|_| storage_error())?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn require_active_owner(conn: &Connection, project_id: &str, conversation_id: &str,
+    investigation_id: &str) -> Result<()> {
+    let valid: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM investigation_plans p
+        JOIN conversations c ON c.id=p.conversation_id AND c.project_id=?1
+        JOIN investigations i ON i.id=p.investigation_id AND i.project_id=c.project_id
+        WHERE p.conversation_id=?2 AND p.investigation_id=?3 AND p.active=1
+          AND i.status IN ('draft','active','awaiting_review'))",
+        params![project_id,conversation_id,investigation_id], |r| r.get(0)).map_err(|_| storage_error())?;
+    if !valid { return Err(error("plan_inactive", "This planned investigation is no longer active in the conversation.")); }
+    Ok(())
+}
+
+pub(crate) fn claim_bound_request(conn: &Connection, project_id: &str, conversation_id: &str,
+    turn_id: &str, investigation_id: &str, purpose: &str, revision_id: Option<&str>,
+    revision_digest: Option<&str>, payload_hash: &str) -> Result<()> {
+    if !matches!(purpose,"plan"|"step_proposal"|"progress") || payload_hash.len()!=64 ||
+        !payload_hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(error("plan_binding_invalid", "The planned request binding is invalid."));
+    }
+    require_active_owner(conn,project_id,conversation_id,investigation_id)?;
+    let matching_turn: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM conversation_turns
+        WHERE id=?1 AND conversation_id=?2 AND status='running')",
+        params![turn_id,conversation_id],|r|r.get(0)).map_err(|_| storage_error())?;
+    if !matching_turn { return Err(error("plan_turn_missing", "The planned turn is not active in this conversation.")); }
+    let claimed: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM investigation_plan_requests WHERE turn_id=?1)",
+        [turn_id],|r|r.get(0)).map_err(|_| storage_error())?;
+    if claimed { return Err(error("plan_turn_claimed", "This planned turn already used its request grant.")); }
+    let current = current_for_investigation(conn,investigation_id)?;
+    if current.as_ref().is_some_and(|(_,_,_,snapshot)| snapshot.investigation_id!=investigation_id) ||
+        current.as_ref().map(|(id,_,_,_)| id.as_str())!=revision_id ||
+        current.as_ref().map(|(_,_,digest,_)| digest.as_str())!=revision_digest {
+        return Err(error("plan_changed", "The accepted plan changed. Review a fresh disclosure."));
+    }
+    if purpose!="plan" && current.is_none() { return Err(error("plan_missing", "Accept a plan first.")); }
+    let used: i64 = conn.query_row("SELECT COUNT(*) FROM investigation_plan_requests WHERE investigation_id=?1",
+        [investigation_id],|r|r.get(0)).map_err(|_| storage_error())?;
+    if used>=MAX_MODEL_REQUESTS { return Err(error("plan_request_limit", "This investigation reached its eight-request model limit.")); }
+    conn.execute("INSERT INTO investigation_plan_requests
+        (turn_id,investigation_id,conversation_id,created_at,purpose,revision_id,revision_digest,payload_hash)
+        VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+        params![turn_id,investigation_id,conversation_id,now(),purpose,revision_id,revision_digest,payload_hash])
+        .map_err(|_| storage_error())?;
+    Ok(())
+}
+
+pub(crate) fn require_bound_request(conn: &Connection, project_id: &str, conversation_id: &str,
+    turn_id: &str, investigation_id: &str, purpose: &str, revision_id: Option<&str>,
+    revision_digest: Option<&str>) -> Result<()> {
+    require_active_owner(conn,project_id,conversation_id,investigation_id)?;
+    let matches: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM investigation_plan_requests r
+        JOIN conversation_turns t ON t.id=r.turn_id AND t.conversation_id=r.conversation_id
+        WHERE r.turn_id=?1 AND r.conversation_id=?2 AND r.investigation_id=?3
+          AND r.purpose=?4 AND r.revision_id IS ?5 AND r.revision_digest IS ?6
+          AND r.payload_hash IS NOT NULL AND t.status IN ('running','completed'))",
+        params![turn_id,conversation_id,investigation_id,purpose,revision_id,revision_digest],
+        |r|r.get(0)).map_err(|_| storage_error())?;
+    if !matches { return Err(error("plan_turn_unbound", "This turn does not authorize the selected investigation.")); }
+    let current = current_for_investigation(conn,investigation_id)?;
+    if current.as_ref().map(|(id,_,_,_)| id.as_str())!=revision_id ||
+        current.as_ref().map(|(_,_,digest,_)| digest.as_str())!=revision_digest {
+        return Err(error("plan_changed", "The accepted plan changed."));
+    }
+    Ok(())
+}
+
+pub(crate) fn require_artifact_turn(conn: &Connection, project_id: &str, conversation_id: &str,
+    turn_id: &str, investigation_id: &str, revision_id: &str, revision_digest: &str) -> Result<()> {
+    let purpose: Option<Option<String>> = conn.query_row("SELECT purpose FROM investigation_plan_requests
+        WHERE turn_id=?1 AND conversation_id=?2 AND investigation_id=?3",
+        params![turn_id,conversation_id,investigation_id],|r|r.get(0)).optional().map_err(|_| storage_error())?;
+    match purpose {
+        Some(Some(purpose)) if matches!(purpose.as_str(),"step_proposal"|"progress") =>
+            require_bound_request(conn,project_id,conversation_id,turn_id,investigation_id,&purpose,
+                Some(revision_id),Some(revision_digest)),
+        Some(None) => {
+            require_active_owner(conn,project_id,conversation_id,investigation_id)?;
+            if owner(conn,project_id,conversation_id)?!=investigation_id {
+                return Err(error("plan_turn_unbound","The legacy turn has a different investigation owner."));
+            }
+            Ok(())
+        }
+        _ => Err(error("plan_turn_unbound","This turn does not authorize this planned operation.")),
+    }
 }
 
 pub(crate) fn migrate_v24_to_v25(conn: &Connection) -> Result<()> {
@@ -527,7 +650,14 @@ pub(crate) fn migrate_v27_to_v28(conn: &Connection) -> Result<()> {
         + (SELECT COUNT(*) FROM investigation_plan_revisions r JOIN investigation_plans p ON p.conversation_id=r.conversation_id
             LEFT JOIN investigation_objectives o ON o.id=r.objective_revision_id AND o.investigation_id=p.investigation_id WHERE o.id IS NULL)",
         [], |r| r.get(0)).map_err(|_| storage_error())?;
-    if mismatched + mismatched_recommendations + mismatched_objectives != 0 {
+    let mismatched_turns: i64 = conn.query_row("SELECT
+        (SELECT COUNT(*) FROM investigation_plan_drafts d JOIN conversation_turns t ON t.id=d.origin_turn_id
+            WHERE t.conversation_id<>d.conversation_id)
+        + (SELECT COUNT(*) FROM investigation_plan_requests r JOIN conversation_turns t ON t.id=r.turn_id
+            WHERE t.conversation_id<>r.conversation_id)
+        + (SELECT COUNT(*) FROM investigation_recommendations r JOIN conversation_turns t ON t.id=r.turn_id
+            WHERE t.conversation_id<>r.conversation_id)", [], |r| r.get(0)).map_err(|_| storage_error())?;
+    if mismatched + mismatched_recommendations + mismatched_objectives + mismatched_turns != 0 {
         return Err(error("invalid_project", "A planned investigation artifact has a different owner."));
     }
     conn.execute_batch("CREATE TABLE investigation_plans_new (
@@ -601,8 +731,10 @@ pub(super) fn ensure_editable(conn: &Connection, investigation_id: &str) -> Resu
     let active: bool = conn.query_row("SELECT active FROM investigation_plans WHERE investigation_id=?1",
         [investigation_id], |r| r.get(0)).map_err(|_| storage_error())?;
     if !active { return Err(error("investigation_inactive", "This planned investigation is historical.")); }
-    let active_turns: i64 = conn.query_row("SELECT COUNT(*) FROM conversation_turns t JOIN conversations c ON c.id=t.conversation_id
-        WHERE c.investigation_id=?1 AND t.status IN ('prepared','running','cancel_requested')", [investigation_id], |r| r.get(0))
+        let active_turns: i64 = conn.query_row("SELECT COUNT(*) FROM conversation_turns t JOIN conversations c ON c.id=t.conversation_id
+        LEFT JOIN investigation_plan_requests r ON r.turn_id=t.id
+        WHERE (r.investigation_id=?1 OR (c.investigation_id=?1 AND r.turn_id IS NULL))
+          AND t.status IN ('prepared','running','cancel_requested')", [investigation_id], |r| r.get(0))
         .map_err(|_| storage_error())?;
     if active_turns > 0 { return Err(error("turn_busy", "Finish or cancel the active model turn before editing the plan.")); }
     let active_steps: i64 = conn.query_row("SELECT COUNT(*) FROM plan_steps WHERE investigation_id=?1
@@ -617,6 +749,15 @@ fn current(conn: &Connection, conversation_id: &str) -> Result<Option<(String, i
         WHERE conversation_id=?1 ORDER BY version DESC LIMIT 1", [conversation_id], |r| {
         let body: String = r.get(3)?;
         let snapshot: Snapshot = serde_json::from_str(&body).map_err(|_| rusqlite::Error::InvalidQuery)?;
+        Ok((r.get(0)?,r.get(1)?,r.get(2)?,snapshot))
+    }).optional().map_err(|_| storage_error())
+}
+
+fn current_for_investigation(conn: &Connection, investigation_id: &str) -> Result<Option<(String,i64,String,Snapshot)>> {
+    conn.query_row("SELECT id,version,digest,content_json FROM investigation_plan_revisions
+        WHERE investigation_id=?1 ORDER BY version DESC LIMIT 1",[investigation_id],|r| {
+        let body: String = r.get(3)?;
+        let snapshot = serde_json::from_str(&body).map_err(|_| rusqlite::Error::InvalidQuery)?;
         Ok((r.get(0)?,r.get(1)?,r.get(2)?,snapshot))
     }).optional().map_err(|_| storage_error())
 }
@@ -789,13 +930,23 @@ pub(crate) fn propose(project: &Path, project_id: &str, conversation_id: &str, i
 
 pub(crate) fn propose_model_in_tx(conn: &Connection, project_id: &str, conversation_id: &str,
     turn_id: &str, binding: &RequestBinding, input: DraftInput) -> Result<String> {
-    let investigation_id = owner(conn, project_id, conversation_id)?;
+    let investigation_id = &binding.investigation_id;
+    require_active_owner(conn,project_id,conversation_id,investigation_id)?;
+    let purpose: String = conn.query_row("SELECT purpose FROM investigation_plan_requests WHERE turn_id=?1
+        AND conversation_id=?2 AND investigation_id=?3",params![turn_id,conversation_id,investigation_id],
+        |r|r.get(0)).map_err(|_| error("plan_turn_unbound","The draft has no planned request grant."))?;
+    if !matches!(purpose.as_str(),"plan"|"progress") {
+        return Err(error("plan_turn_unbound","This turn cannot propose a plan."));
+    }
+    require_bound_request(conn,project_id,conversation_id,turn_id,investigation_id,&purpose,
+        binding.plan_revision_id.as_deref(),binding.plan_digest.as_deref())?;
     let (objective_text, objective_revision_id) = objective(conn, &investigation_id)?;
-    let current = current(conn, conversation_id)?;
+    let current = current_for_investigation(conn, investigation_id)?;
     if current.as_ref().is_some_and(|item| item.1 >= MAX_PLAN_REVISIONS) {
         return Err(error("plan_revision_limit", "This plan reached its 16-revision limit."));
     }
     if objective_text != binding.objective || objective_revision_id != binding.objective_revision_id ||
+        current.as_ref().map(|item| item.0.as_str()) != binding.plan_revision_id.as_deref() ||
         current.as_ref().map(|item| item.2.as_str()) != binding.plan_digest.as_deref() ||
         input.expected_plan_digest.as_deref() != binding.plan_digest.as_deref() {
         return Err(error("plan_changed", "The objective or accepted plan changed. Review a fresh disclosure."));
@@ -815,8 +966,8 @@ pub(crate) fn propose_model_in_tx(conn: &Connection, project_id: &str, conversat
         return Err(error("plan_step_limit", "This investigation reached its 12-step lifetime limit."));
     }
     let timestamp = now();
-    conn.execute("UPDATE investigation_plan_drafts SET status='superseded',decided_at=?1 WHERE conversation_id=?2 AND status='proposed'",
-        params![timestamp,conversation_id]).map_err(|_| storage_error())?;
+    conn.execute("UPDATE investigation_plan_drafts SET status='superseded',decided_at=?1 WHERE investigation_id=?2 AND status='proposed'",
+        params![timestamp,investigation_id]).map_err(|_| storage_error())?;
     let body = serde_json::to_string(&input).map_err(|_| storage_error())?;
     let draft_id = Uuid::new_v4().to_string();
     conn.execute("INSERT INTO investigation_plan_drafts(id,investigation_id,conversation_id,objective_revision_id,base_digest,content_json,status,created_at,source,origin_turn_id)
@@ -960,7 +1111,7 @@ pub(crate) fn cancel(project: &Path, project_id: &str, conversation_id: &str) ->
     get(project,project_id,conversation_id)
 }
 
-pub(super) fn is_managed(conn: &Connection, investigation_id: &str) -> Result<bool> {
+pub(crate) fn is_managed(conn: &Connection, investigation_id: &str) -> Result<bool> {
     conn.query_row("SELECT EXISTS(SELECT 1 FROM investigation_plans WHERE investigation_id=?1)",
         [investigation_id], |r| r.get(0)).map_err(|_| storage_error())
 }
@@ -972,6 +1123,7 @@ pub(super) fn require_unmanaged(conn: &Connection, investigation_id: &str) -> Re
     Ok(())
 }
 
+#[cfg(test)]
 pub(crate) fn claim_request(tx: &Connection, conversation_id: &str, turn_id: &str) -> Result<()> {
     let plan_count: i64 = tx.query_row("SELECT COUNT(*) FROM investigation_plans WHERE conversation_id=?1",
         [conversation_id], |r| r.get(0)).map_err(|_| storage_error())?;
@@ -1075,7 +1227,32 @@ mod tests {
         let owner: (String,i64) = conn.query_row("SELECT investigation_id,active FROM investigation_plans WHERE conversation_id=?1",
             [&plan.conversation_id], |r| Ok((r.get(0)?,r.get(1)?))).unwrap();
         assert_eq!(owner,(plan.investigation_id,1));
-        assert_eq!(conn.pragma_query_value::<i64,_>(None,"user_version",|r|r.get(0)).unwrap(),28);
+        assert_eq!(conn.pragma_query_value::<i64,_>(None,"user_version",|r|r.get(0)).unwrap(),29);
+        drop(conn);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn schema_28_adds_request_bindings_without_resetting_history() {
+        let (root,project,pid) = fixture();
+        let plan = create(&project,&pid,"Legacy","A").unwrap();
+        let conn = db(&project).unwrap();
+        let turn = Uuid::new_v4().to_string();
+        conn.execute("INSERT INTO conversation_turns(id,conversation_id,sequence,status,created_at,updated_at)
+            VALUES(?1,?2,1,'failed',?3,?3)",params![turn,plan.conversation_id,now()]).unwrap();
+        claim_request(&conn,&plan.conversation_id,&turn).unwrap();
+        conn.execute_batch("ALTER TABLE investigation_plan_requests DROP COLUMN purpose;
+            ALTER TABLE investigation_plan_requests DROP COLUMN revision_id;
+            ALTER TABLE investigation_plan_requests DROP COLUMN revision_digest;
+            ALTER TABLE investigation_plan_requests DROP COLUMN payload_hash;
+            PRAGMA user_version=28;").unwrap();
+        drop(conn);
+        crate::open_project_inner(project.to_str().unwrap()).unwrap();
+        let conn = db(&project).unwrap();
+        let preserved: (String,Option<String>) = conn.query_row("SELECT investigation_id,purpose
+            FROM investigation_plan_requests WHERE turn_id=?1",[&turn],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
+        assert_eq!(preserved,(plan.investigation_id,None));
+        assert_eq!(conn.pragma_query_value::<i64,_>(None,"user_version",|r|r.get(0)).unwrap(),29);
         drop(conn);
         fs::remove_dir_all(root).unwrap();
     }
@@ -1094,6 +1271,26 @@ mod tests {
         let conn = Connection::open(crate::db_path(&project)).unwrap();
         assert_eq!(conn.pragma_query_value::<i64,_>(None,"user_version",|r|r.get(0)).unwrap(),27);
         assert!(conn.prepare("SELECT active FROM investigation_plans").is_err());
+        drop(conn);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn migration_rejects_a_request_bound_to_another_conversation() {
+        let (root,project,pid) = fixture();
+        let first = create(&project,&pid,"First","A").unwrap();
+        let second = create(&project,&pid,"Second","B").unwrap();
+        let conn = db(&project).unwrap();
+        let turn_id = Uuid::new_v4().to_string();
+        conn.execute("INSERT INTO conversation_turns(id,conversation_id,sequence,status,created_at,updated_at)
+            VALUES(?1,?2,1,'failed',?3,?3)",params![turn_id,second.conversation_id,now()]).unwrap();
+        conn.execute("INSERT INTO investigation_plan_requests(turn_id,investigation_id,conversation_id,created_at)
+            VALUES(?1,?2,?3,?4)",params![turn_id,first.investigation_id,first.conversation_id,now()]).unwrap();
+        restore_v27_layout(&conn);
+        drop(conn);
+        assert_eq!(crate::open_project_inner(project.to_str().unwrap()).unwrap_err().code,"invalid_project");
+        let conn = Connection::open(crate::db_path(&project)).unwrap();
+        assert_eq!(conn.pragma_query_value::<i64,_>(None,"user_version",|r|r.get(0)).unwrap(),27);
         drop(conn);
         fs::remove_dir_all(root).unwrap();
     }
@@ -1161,6 +1358,78 @@ mod tests {
             WHERE conversation_id=?1 AND version=1",[&conversation],|r|r.get(0)).unwrap();
         assert_eq!(revisions,2);
         drop(conn);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn bound_requests_isolate_investigations_revisions_and_ordinary_turns() {
+        let (root,project,pid) = fixture();
+        let conversation = serde_json::to_value(crate::conversation::create(&project,&pid).unwrap()).unwrap()
+            ["id"].as_str().unwrap().to_owned();
+        let other = serde_json::to_value(crate::conversation::create(&project,&pid).unwrap()).unwrap()
+            ["id"].as_str().unwrap().to_owned();
+        let first = create_in_conversation(&project,&pid,&conversation,"First","A").unwrap();
+        let conn = db(&project).unwrap();
+        let insert_turn = |cid: &str, sequence: i64| {
+            let id = Uuid::new_v4().to_string();
+            conn.execute("INSERT INTO conversation_turns(id,conversation_id,sequence,status,created_at,updated_at)
+                VALUES(?1,?2,?3,'running',?4,?4)",params![id,cid,sequence,now()]).unwrap();
+            id
+        };
+        let hash = "a".repeat(64);
+        let first_turn = insert_turn(&conversation,1);
+        claim_bound_request(&conn,&pid,&conversation,&first_turn,&first,"plan",None,None,&hash).unwrap();
+        assert_eq!(claim_bound_request(&conn,&pid,&conversation,&first_turn,&first,"plan",None,None,&hash)
+            .unwrap_err().code,"plan_turn_claimed");
+        assert_eq!(require_bound_request(&conn,&pid,&other,&first_turn,&first,"plan",None,None)
+            .unwrap_err().code,"plan_inactive");
+        let ordinary_turn = insert_turn(&conversation,2);
+        assert_eq!(require_bound_request(&conn,&pid,&conversation,&ordinary_turn,&first,"plan",None,None)
+            .unwrap_err().code,"plan_turn_unbound");
+        let count: i64 = conn.query_row("SELECT COUNT(*) FROM investigation_plan_requests WHERE investigation_id=?1",
+            [&first],|r|r.get(0)).unwrap();
+        assert_eq!(count,1);
+        conn.execute("UPDATE conversation_turns SET status='completed' WHERE id=?1",[&first_turn]).unwrap();
+        archive_in_conversation(&project,&pid,&conversation,&first).unwrap();
+        assert_eq!(require_bound_request(&conn,&pid,&conversation,&first_turn,&first,"plan",None,None)
+            .unwrap_err().code,"plan_inactive");
+        let second = create_in_conversation(&project,&pid,&conversation,"Second","B").unwrap();
+        let objective_revision: String = conn.query_row("SELECT id FROM investigation_objectives
+            WHERE investigation_id=?1 ORDER BY version DESC LIMIT 1",[&second],|r|r.get(0)).unwrap();
+        let snapshot = Snapshot { schema_version:1, investigation_id:second.clone(),
+            objective_revision_id:objective_revision.clone(),steps:vec![] };
+        let revision = Uuid::new_v4().to_string();
+        let revision_digest = digest(&snapshot).unwrap();
+        conn.execute("INSERT INTO investigation_plan_revisions
+            (id,investigation_id,conversation_id,version,digest,objective_revision_id,content_json,created_at)
+            VALUES(?1,?2,?3,1,?4,?5,?6,?7)",params![revision,second,conversation,revision_digest,
+                objective_revision,serde_json::to_string(&snapshot).unwrap(),now()]).unwrap();
+        let second_turn = insert_turn(&conversation,3);
+        assert_eq!(claim_bound_request(&conn,&pid,&conversation,&second_turn,&first,"plan",None,None,&hash)
+            .unwrap_err().code,"plan_inactive");
+        assert_eq!(claim_bound_request(&conn,&pid,&other,&second_turn,&second,"plan",Some(&revision),
+            Some(&revision_digest),&hash).unwrap_err().code,"plan_inactive");
+        assert_eq!(claim_bound_request(&conn,&pid,&conversation,&second_turn,&second,"plan",None,None,&hash)
+            .unwrap_err().code,"plan_changed");
+        claim_bound_request(&conn,&pid,&conversation,&second_turn,&second,"plan",Some(&revision),
+            Some(&revision_digest),&hash).unwrap();
+        require_bound_request(&conn,&pid,&conversation,&second_turn,&second,"plan",Some(&revision),
+            Some(&revision_digest)).unwrap();
+        conn.execute("UPDATE investigation_plan_revisions SET digest='changed' WHERE id=?1",[&revision]).unwrap();
+        assert_eq!(require_bound_request(&conn,&pid,&conversation,&second_turn,&second,"plan",Some(&revision),
+            Some(&revision_digest)).unwrap_err().code,"plan_changed");
+        conn.execute("UPDATE investigation_plan_revisions SET digest=?1 WHERE id=?2",
+            params![revision_digest,revision]).unwrap();
+        conn.execute("UPDATE investigations SET status='completed' WHERE id=?1",[&second]).unwrap();
+        assert_eq!(require_bound_request(&conn,&pid,&conversation,&second_turn,&second,"plan",Some(&revision),
+            Some(&revision_digest)).unwrap_err().code,"plan_inactive");
+        conn.execute("UPDATE investigations SET status='draft' WHERE id=?1",[&second]).unwrap();
+        conn.execute("UPDATE conversation_turns SET status='completed' WHERE id=?1",[&second_turn]).unwrap();
+        archive_in_conversation(&project,&pid,&conversation,&second).unwrap();
+        assert_eq!(require_bound_request(&conn,&pid,&conversation,&second_turn,&second,"plan",Some(&revision),
+            Some(&revision_digest)).unwrap_err().code,"plan_inactive");
+        drop(conn);
+        crate::open_project_inner(project.to_str().unwrap()).unwrap();
         fs::remove_dir_all(root).unwrap();
     }
 

@@ -8,6 +8,7 @@ use std::{
 use rusqlite::Transaction;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use super::*;
 use crate::{
@@ -28,6 +29,13 @@ const PROGRESS_INSTRUCTIONS: &str = "## Investigation progress recommendation\n\
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum ReplyMode { Ask, Analyze, Plan, StepProposal, Progress }
+
+impl ReplyMode {
+    fn planned_purpose(self) -> Option<&'static str> {
+        match self { Self::Plan=>Some("plan"), Self::StepProposal=>Some("step_proposal"),
+            Self::Progress=>Some("progress"), Self::Ask|Self::Analyze=>None }
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -218,6 +226,27 @@ struct Grant {
     progress_binding: Option<crate::investigation::plan::ProgressBinding>,
 }
 
+impl Grant {
+    fn planned_identity(&self) -> Result<Option<(String,Option<String>,Option<String>)>> {
+        let found = match self.mode {
+            ReplyMode::Plan => self.plan_binding.as_ref().map(|b|
+                (b.investigation_id.clone(),b.plan_revision_id.clone(),b.plan_digest.clone())),
+            ReplyMode::StepProposal => self.step_binding.as_ref().map(|b|
+                (b.investigation_id.clone(),Some(b.revision_id.clone()),Some(b.revision_digest.clone()))),
+            ReplyMode::Progress => self.progress_binding.as_ref().map(|b|
+                (b.investigation_id.clone(),Some(b.revision_id.clone()),Some(b.revision_digest.clone()))),
+            ReplyMode::Ask | ReplyMode::Analyze => None,
+        };
+        let count = usize::from(self.plan_binding.is_some()) + usize::from(self.step_binding.is_some())
+            + usize::from(self.progress_binding.is_some());
+        if count != usize::from(self.mode.planned_purpose().is_some()) ||
+            (self.mode.planned_purpose().is_some() && found.is_none()) {
+            return Err(error("plan_binding_invalid", "This turn has an inconsistent investigation binding."));
+        }
+        Ok(found)
+    }
+}
+
 #[derive(Serialize)]
 pub(crate) struct Preview {
     token: Uuid,
@@ -360,19 +389,20 @@ fn conversation_markdown_mode(project: Option<&Path>, conn: &Connection, project
     let latest = section("Latest user message", question);
     let plan_context = if mode == ReplyMode::Plan {
         let binding = crate::investigation::plan::request_binding(conn, project_id, id)?;
-        format!("## Current investigation objective\n\n    {}\n\nObjective revision: {}\nAccepted plan digest: {}\nAccepted steps: {}\n\n",
-            binding.objective.replace('\n', "\n    "), binding.objective_revision_id,
+        format!("## Current investigation objective\n\nInvestigation ID: {}\n    {}\n\nObjective revision: {}\nAccepted plan revision ID: {}\nAccepted plan digest: {}\nAccepted steps: {}\n\n",
+            binding.investigation_id,binding.objective.replace('\n', "\n    "), binding.objective_revision_id,
+            binding.plan_revision_id.as_deref().unwrap_or("null"),
             binding.plan_digest.as_deref().unwrap_or("null"), binding.accepted_steps_json.as_deref().unwrap_or("[]"))
     } else if mode == ReplyMode::Progress {
         let binding = crate::investigation::plan::progress_binding(conn,project_id,id)?;
-        format!("## Accepted investigation progress\n\nObjective: {}\nObjective revision: {}\nPlan revision ID: {}\nPlan digest: {}\nAccepted steps: {}\nCompleted steps (step ID, execution ID, evidence ID, saved result ID): {}\n\n",
-            binding.objective,binding.objective_revision_id,binding.revision_id,binding.revision_digest,
+        format!("## Accepted investigation progress\n\nInvestigation ID: {}\nObjective: {}\nObjective revision: {}\nPlan revision ID: {}\nPlan digest: {}\nAccepted steps: {}\nCompleted steps (step ID, execution ID, evidence ID, saved result ID): {}\n\n",
+            binding.investigation_id,binding.objective,binding.objective_revision_id,binding.revision_id,binding.revision_digest,
             binding.steps_json,serde_json::to_string(&binding.completed).map_err(|_| storage_error())?)
     } else if mode == ReplyMode::StepProposal {
         let binding = crate::investigation::plan::step_binding(conn,project_id,id,
             target_step_id.ok_or_else(|| error("plan_step_missing", "Select an accepted plan step."))?)?;
-        format!("## Accepted investigation step\n\nObjective: {}\nObjective revision: {}\nPlan revision ID: {}\nPlan digest: {}\nStep ID: {}\nStep title: {}\nIntended outcome: {}\nCompleted dependencies (step ID, evidence ID): {}\n\n",
-            binding.objective, binding.objective_revision_id, binding.revision_id, binding.revision_digest,
+        format!("## Accepted investigation step\n\nInvestigation ID: {}\nObjective: {}\nObjective revision: {}\nPlan revision ID: {}\nPlan digest: {}\nStep ID: {}\nStep title: {}\nIntended outcome: {}\nCompleted dependencies (step ID, evidence ID): {}\n\n",
+            binding.investigation_id,binding.objective, binding.objective_revision_id, binding.revision_id, binding.revision_digest,
             binding.step_id, binding.title, binding.outcome,
             serde_json::to_string(&binding.dependencies).map_err(|_| storage_error())?)
     } else { String::new() };
@@ -550,7 +580,11 @@ fn claim(grant: &Grant) -> Result<()> {
          FROM conversation_turns WHERE conversation_id=?2",
         params![turn,id,now()],
     ).map_err(|_| storage_error())?;
-    crate::investigation::plan::claim_request(&tx, id, &turn)?;
+    if let Some((investigation,revision,digest)) = grant.planned_identity()? {
+        let payload_hash = format!("{:x}",Sha256::digest(grant.markdown.as_bytes()));
+        crate::investigation::plan::claim_bound_request(&tx,&grant.project_id,id,&turn,&investigation,
+            grant.mode.planned_purpose().ok_or_else(storage_error)?,revision.as_deref(),digest.as_deref(),&payload_hash)?;
+    }
     context::pin(&tx, &turn, &evidence)?;
     insert_message(&tx, id, &turn, "user", &grant.text)?;
     context::clear_after_pin(&tx, id)?;
@@ -576,6 +610,10 @@ fn finish(grant: &Grant, outcome: Result<String>) -> Result<ConversationDetail> 
         Ok(text) if old == "running" && !text.trim().is_empty() && text.len() <= MAX_ANSWER_BYTES
             && text.chars().all(|ch| !ch.is_control() || matches!(ch, '\r' | '\n' | '\t')) => {
             let publish = (|| -> Result<()> {
+                if let Some((investigation,revision,digest)) = grant.planned_identity()? {
+                    crate::investigation::plan::require_bound_request(&tx,&grant.project_id,id,&turn,&investigation,
+                        grant.mode.planned_purpose().ok_or_else(storage_error)?,revision.as_deref(),digest.as_deref())?;
+                }
                 if grant.mode == ReplyMode::Progress {
                     let binding = grant.progress_binding.as_ref().ok_or_else(storage_error)?;
                     let current = crate::investigation::plan::check_progress_binding(&tx,&grant.project_id,id)?;
@@ -600,7 +638,9 @@ fn finish(grant: &Grant, outcome: Result<String>) -> Result<ConversationDetail> 
                             "schema_version":1,"purpose":"plan","answer":answer,"plan_draft":draft }));
                         let (_,input) = parse_plan_reply(&wrapped,&grant.evidence)?;
                         let plan_binding = crate::investigation::plan::RequestBinding {
+                            investigation_id:binding.investigation_id.clone(),
                             objective:binding.objective.clone(),objective_revision_id:binding.objective_revision_id.clone(),
+                            plan_revision_id:Some(binding.revision_id.clone()),
                             plan_digest:Some(binding.revision_digest.clone()),accepted_steps_json:Some(binding.steps_json.clone()) };
                         draft_id = Some(crate::investigation::plan::propose_model_in_tx(&tx,&grant.project_id,id,&turn,&plan_binding,input)?);
                     }
@@ -1845,6 +1885,22 @@ mod tests {
             identity: ConversationIdentity { harness: "fixture".into(), account: [1; 32] },
             markdown, evidence: context::EvidenceContext::default(), replace: false, mode: ReplyMode::Ask, plan_binding:None, step_binding:None, progress_binding:None,
         })
+    }
+
+    #[test]
+    fn composer_mode_cannot_inherit_a_planned_grant() {
+        let (root,mut grant) = setup();
+        grant.plan_binding = Some(crate::investigation::plan::RequestBinding {
+            investigation_id:Uuid::new_v4().to_string(),objective:"A".into(),
+            objective_revision_id:Uuid::new_v4().to_string(),plan_revision_id:None,
+            plan_digest:None,accepted_steps_json:None,
+        });
+        assert_eq!(grant.planned_identity().unwrap_err().code,"plan_binding_invalid");
+        grant.mode = ReplyMode::Plan;
+        assert!(grant.planned_identity().unwrap().is_some());
+        grant.plan_binding = None;
+        assert_eq!(grant.planned_identity().unwrap_err().code,"plan_binding_invalid");
+        fs::remove_dir_all(root).unwrap();
     }
 
     fn select_context(grant: &mut Grant, selections: Vec<context::Selection>) {

@@ -18,7 +18,7 @@ mod conversation;
 #[cfg(test)]
 mod conversation_rpc;
 
-const SCHEMA_VERSION: i64 = 28;
+const SCHEMA_VERSION: i64 = 29;
 const MAX_SCAN_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_SCAN_ROWS: usize = 20_000;
 const MAX_COLUMNS: usize = 128;
@@ -123,6 +123,7 @@ fn db(project: &Path) -> Result<Connection> {
         if current < 26 { conversation::proposal::create_planned_columns(&conn)?; }
         if current < 27 { investigation::plan::create_recommendations(&conn)?; }
         if (24..28).contains(&current) { investigation::plan::migrate_v27_to_v28(&conn)?; }
+        if current < 29 { investigation::plan::create_request_binding_columns(&conn)?; }
         if (24..28).contains(&current) {
             let damaged: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM pragma_foreign_key_check)",[],|r|r.get(0))
                 .map_err(|_| storage_error())?;
@@ -196,6 +197,7 @@ fn create_project_inner(name: &str, location: &str) -> Result<ProjectState> {
     conversation::chart::create_tables(&conn)?;
     investigation::plan::create_tables(&conn)?;
     investigation::plan::create_recommendations(&conn)?;
+    investigation::plan::create_request_binding_columns(&conn)?;
     conn.pragma_update(None, "user_version", SCHEMA_VERSION).map_err(|_| storage_error())?;
     conn.execute_batch("COMMIT").map_err(|_| storage_error())?;
     conn.execute("INSERT INTO project (id,name,created_at) VALUES (?1,?2,?3)",

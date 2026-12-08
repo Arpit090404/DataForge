@@ -484,7 +484,7 @@ pub(crate) fn claim_proposal_step(conn: &Connection, investigation_id: &str, dat
 pub(crate) fn claim_planned_proposal_step(conn: &Connection, project_id: &str, conversation_id: &str,
     step_id: &str, revision_id: &str, revision_digest: &str, investigation_id: &str,
     dataset_id: &str, fingerprint: &str, request_json: &str) -> Result<AuthorizedLink> {
-    let binding = plan::check_step_binding(conn, project_id, conversation_id, step_id)?;
+    let binding = plan::check_step_binding_for(conn, project_id, conversation_id, investigation_id, step_id)?;
     if binding.investigation_id != investigation_id || binding.revision_id != revision_id ||
         binding.revision_digest != revision_digest {
         return Err(error("plan_changed", "The accepted plan changed. Review a fresh proposal."));
