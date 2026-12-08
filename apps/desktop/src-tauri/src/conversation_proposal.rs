@@ -199,10 +199,14 @@ pub(super) fn propose_bound_in_tx(tx: &rusqlite::Transaction<'_>, project: &Path
     let conversation = summary(tx, project_id, conversation_id)?;
     if let Some(binding) = plan {
         crate::investigation::plan::require_step_binding(tx,project_id,conversation_id,binding)?;
+        crate::investigation::plan::require_artifact_turn(tx,project_id,conversation_id,turn_id,
+            &binding.investigation_id,&binding.revision_id,&binding.revision_digest)?;
         let open: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM conversation_proposals WHERE planned_step_id=?1
             AND (status IN ('pending','approved') OR run_status IN ('claimed','running','cancel_requested','succeeded')))",
             [&binding.step_id], |r| r.get(0)).map_err(|_| storage_error())?;
         if open { return Err(error("plan_step_proposal_exists", "This step already has an active or completed proposal.")); }
+    } else if crate::investigation::plan::is_managed(tx,&conversation.investigation_id)? {
+        return Err(error("plan_authority_required","Ordinary Ask or Analyze cannot create a planned operation."));
     }
     let turn_status: Option<String> = tx.query_row(
         "SELECT status FROM conversation_turns WHERE id=?1 AND conversation_id=?2",
@@ -235,7 +239,8 @@ pub(super) fn propose_bound_in_tx(tx: &rusqlite::Transaction<'_>, project: &Path
     if duplicate { return Err(error("proposal_duplicate", "This turn already proposed that operation.")); }
     let item = Proposal {
         id: Uuid::new_v4().to_string(), conversation_id: conversation_id.into(), turn_id: turn_id.into(),
-        investigation_id: conversation.investigation_id, dataset_id: parsed.dataset_id,
+        investigation_id: plan.map_or(conversation.investigation_id,|binding| binding.investigation_id.clone()),
+        dataset_id: parsed.dataset_id,
         source_fingerprint: dataset.fingerprint, request: parsed.request, created_at: now(),
         status: ProposalStatus::Pending, binding: String::new(), decided_at: None,
         run_status: None, step_id: None,
@@ -310,7 +315,7 @@ pub(crate) fn list(project: &Path, project_id: &str, conversation_id: &str) -> R
                 .is_ok_and(|dataset| dataset.fingerprint == item.source_fingerprint);
             if !current { item.status = ProposalStatus::Invalidated; }
             if let Some(step_id) = &item.planned_step_id {
-                let valid = crate::investigation::plan::check_step_binding(&conn,project_id,conversation_id,step_id)
+                let valid = crate::investigation::plan::check_step_binding_for(&conn,project_id,conversation_id,&item.investigation_id,step_id)
                     .is_ok_and(|binding| item.plan_revision_id.as_deref() == Some(binding.revision_id.as_str())
                         && item.plan_revision_digest.as_deref() == Some(binding.revision_digest.as_str()));
                 if !valid { item.status = ProposalStatus::Invalidated; }
@@ -337,7 +342,10 @@ pub(crate) fn decide(project: &Path, project_id: &str, conversation_id: &str, tu
     }
     if let Some(step_id) = &item.planned_step_id {
         let conn = connected(project,project_id)?;
-        let plan = crate::investigation::plan::check_step_binding(&conn,project_id,conversation_id,step_id)?;
+        crate::investigation::plan::require_artifact_turn(&conn,project_id,conversation_id,turn_id,
+            &item.investigation_id,item.plan_revision_id.as_deref().ok_or_else(storage_error)?,
+            item.plan_revision_digest.as_deref().ok_or_else(storage_error)?)?;
+        let plan = crate::investigation::plan::check_step_binding_for(&conn,project_id,conversation_id,&item.investigation_id,step_id)?;
         if item.plan_revision_id.as_deref() != Some(plan.revision_id.as_str()) ||
             item.plan_revision_digest.as_deref() != Some(plan.revision_digest.as_str()) {
             return Err(error("plan_changed", "The accepted plan changed. Review a fresh proposal."));
@@ -366,7 +374,10 @@ pub(crate) fn decide(project: &Path, project_id: &str, conversation_id: &str, tu
         return Err(error("proposal_changed", "The proposal changed. Review it again before deciding."));
     }
     if let Some(step_id) = &planned_step {
-        let current = crate::investigation::plan::check_step_binding(&tx,project_id,conversation_id,step_id)?;
+        crate::investigation::plan::require_artifact_turn(&tx,project_id,conversation_id,turn_id,
+            &investigation,revision.as_deref().ok_or_else(storage_error)?,
+            digest.as_deref().ok_or_else(storage_error)?)?;
+        let current = crate::investigation::plan::check_step_binding_for(&tx,project_id,conversation_id,&investigation,step_id)?;
         if revision.as_deref() != Some(current.revision_id.as_str()) || digest.as_deref() != Some(current.revision_digest.as_str()) {
             return Err(error("plan_changed", "The accepted plan changed. Review a fresh proposal."));
         }
@@ -435,7 +446,8 @@ pub(crate) fn run(project: &Path, project_id: &str, conversation_id: &str, turn_
     let Some((investigation,dataset_id,fingerprint,stored_request,approved_binding,planned_step,revision,digest)) = stored else {
         return Err(error("proposal_not_runnable", "This proposal was already claimed or is no longer approved."));
     };
-    if investigation != conversation.investigation_id || dataset_id != item.dataset_id ||
+    if (planned_step.is_none() && investigation != conversation.investigation_id) ||
+        (planned_step.is_some() && investigation != item.investigation_id) || dataset_id != item.dataset_id ||
         fingerprint != item.source_fingerprint || stored_request != request_json ||
         approved_binding != expected_binding ||
         binding(proposal_id,conversation_id,turn_id,&investigation,&dataset_id,&fingerprint,&stored_request,
@@ -445,10 +457,16 @@ pub(crate) fn run(project: &Path, project_id: &str, conversation_id: &str, turn_
         return Err(error("proposal_changed", "The approved proposal or pinned source revision changed."));
     }
     let link = if let Some(step_id) = planned_step.as_deref() {
+        crate::investigation::plan::require_artifact_turn(&tx,project_id,conversation_id,turn_id,
+            &investigation,revision.as_deref().ok_or_else(storage_error)?,
+            digest.as_deref().ok_or_else(storage_error)?)?;
         investigation::claim_planned_proposal_step(&tx,project_id,conversation_id,step_id,
             revision.as_deref().ok_or_else(storage_error)?,digest.as_deref().ok_or_else(storage_error)?,
             &investigation,&dataset_id,&fingerprint,&stored_request)?
     } else {
+        if crate::investigation::plan::is_managed(&tx,&investigation)? {
+            return Err(error("plan_authority_required","Ordinary analysis cannot run as a planned investigation step."));
+        }
         investigation::claim_proposal_step(&tx,&investigation,&dataset_id,&fingerprint,&stored_request,
             "Conversation analytical operation")?
     };

@@ -1,6 +1,6 @@
 # ADR 0014: Analyst-directed multi-step investigations
 
-- Status: Accepted for Phase 8; hybrid conversation amendment accepted on 2026-12-08. Phases 8.2–8.4.3 use the original dedicated-conversation interaction. Phase 8.5.1 implements host-only persistence; planned-turn authorization and UI remain unimplemented. Native and live Phase 8 acceptance remain open.
+- Status: Accepted for Phase 8; hybrid conversation amendment accepted on 2026-12-08. Phases 8.2–8.4.3 use the original dedicated-conversation interaction. Phase 8.5.1 implements host-only persistence and 8.5.2 implements host-only planned request and artifact authorization. Inline UI remains unimplemented. Native and live Phase 8 acceptance remain open.
 - Date: 2026-12-08
 
 ## Decision
