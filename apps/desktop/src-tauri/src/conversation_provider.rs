@@ -22,9 +22,39 @@ const PROPOSAL_INSTRUCTIONS: &str = "## Optional analytical proposals\n\nOnly pr
 const ANALYZE_INSTRUCTIONS: &str = "## Analyst-requested typed analysis\n\nThe analyst selected Analyze. For a supported calculation, return one or more valid typed proposals instead of directions for how the analyst could perform it. Use only a selected current dataset and its exact cached_schema column names and dataset_id. For revenue by a category, group by the category column and sum the numeric revenue column. Do not invent columns, SQL, Python, or numeric results. A proposal does not execute; the analyst separately approves and runs it. Return only a fenced dataforge-response JSON object with schema_version 1, a concise Markdown answer, and a nonempty proposals array. Each proposal has schema_version 1, dataset_id, and request. The request uses kind group or rows, filters (or null), sort, group_by, aggregations, limit, and offset (or null). Group aggregations support count, sum, average, min, max, and distinct_count. Example: {\"schema_version\":1,\"answer\":\"I prepared a grouped revenue summary for your approval.\",\"proposals\":[{\"schema_version\":1,\"dataset_id\":\"<selected dataset_id>\",\"request\":{\"kind\":\"group\",\"filters\":null,\"sort\":[],\"group_by\":[\"<exact category column>\"],\"aggregations\":[{\"op\":\"sum\",\"column\":\"<exact numeric revenue column>\",\"alias\":\"total_revenue\"}],\"limit\":50,\"offset\":0}}]}. Cite selected evidence IDs for claims about the source.\n\n";
 const PLAN_INSTRUCTIONS: &str = "## Investigation plan request\n\nPropose an inert, ordered analytical plan for the objective below. Use only explicitly selected evidence. Current selected dataset records include exact cached_schema columns. Supported step capabilities are rows, group, and evidence_review. rows and group require the exact dataset_id of a selected current dataset with cached_schema. evidence_review needs no dataset_id. Do not claim an operation ran, invent results, or emit SQL or Python. Dependencies may refer only to earlier step keys. Return only a fenced dataforge-investigation JSON object with schema_version 1, purpose \"plan\", answer (concise Markdown), and plan_draft. plan_draft has schema_version 1, expected_plan_digest (exact value below or null), reason, and 1–12 steps. Each step has key, step_id (null for a new plan), title, intended_outcome, depends_on (earlier keys), capability (rows, group, or evidence_review), and dataset_id (exact selected ID for rows/group, null for evidence_review). This proposes a draft only; the analyst separately reviews and accepts it. Cite selected evidence IDs for claims about the source.\n\n";
 
+const STEP_INSTRUCTIONS: &str = "## Investigation step operation request\n\nSuggest one typed rows or group analytical operation for the accepted plan step below. Use only a current selected dataset and exact cached_schema column names. Do not emit SQL, Python, numeric results, or execution claims. Earlier dependency evidence IDs identify completed steps but their result data is not disclosed unless explicitly selected below. Return only a fenced dataforge-investigation JSON object with schema_version 1, purpose \"step_proposal\", the exact plan_revision_id and step_id below, answer (concise Markdown), and proposals (exactly one version 1 dataset_id/request object). A request has kind rows or group, filters (or null), sort, group_by, aggregations, limit, and offset. Filters support eq, ne, gt, lt, ge, le, contains, is_null, is_not_null, and/or; sorting supports asc/desc and nulls first/last; group aggregations support count, sum, average, min, max, distinct_count. Example JSON body: {\"schema_version\":1,\"purpose\":\"step_proposal\",\"plan_revision_id\":\"<exact revision ID>\",\"step_id\":\"<exact step ID>\",\"answer\":\"I prepared a grouped summary for review.\",\"proposals\":[{\"schema_version\":1,\"dataset_id\":\"<selected dataset ID>\",\"request\":{\"kind\":\"group\",\"filters\":null,\"sort\":[],\"group_by\":[\"<exact category column>\"],\"aggregations\":[{\"op\":\"sum\",\"column\":\"<exact numeric column>\",\"alias\":\"total\"}],\"limit\":50,\"offset\":0}}]}. Replace all placeholders with disclosed IDs and column names. Approval and Run are separate analyst actions. Cite only selected evidence IDs for source claims.\n\n";
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum ReplyMode { Ask, Analyze, Plan }
+pub(crate) enum ReplyMode { Ask, Analyze, Plan, StepProposal }
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StepReply {
+    schema_version: u32,
+    purpose: String,
+    plan_revision_id: String,
+    step_id: String,
+    answer: String,
+    proposals: Vec<Value>,
+}
+
+fn parse_step_reply(raw: &str, evidence: &context::EvidenceContext,
+    binding: &crate::investigation::plan::StepBinding) -> Result<(String, Value)> {
+    let normalized = raw.replace("\r\n", "\n");
+    let body = normalized.trim().strip_prefix("```dataforge-investigation\n")
+        .and_then(|body| body.strip_suffix("\n```"))
+        .ok_or_else(|| error("conversation_step_response", "The model returned advice without a typed step proposal."))?;
+    let reply: StepReply = serde_json::from_str(body)
+        .map_err(|_| error("conversation_step_response", "The model returned a malformed step proposal."))?;
+    if reply.schema_version != 1 || reply.purpose != "step_proposal" ||
+        reply.plan_revision_id != binding.revision_id || reply.step_id != binding.step_id ||
+        reply.answer.trim().is_empty() || reply.proposals.len() != 1 ||
+        !evidence.citations_are_selected(&reply.answer) {
+        return Err(error("conversation_step_response", "The model returned a mismatched, unsupported, or ungrounded step proposal."));
+    }
+    Ok((reply.answer, reply.proposals.into_iter().next().ok_or_else(storage_error)?))
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -139,6 +169,7 @@ struct Grant {
     replace: bool,
     mode: ReplyMode,
     plan_binding: Option<crate::investigation::plan::RequestBinding>,
+    step_binding: Option<crate::investigation::plan::StepBinding>,
 }
 
 #[derive(Serialize)]
@@ -260,11 +291,11 @@ impl Drop for Scratch {
 fn conversation_markdown(conn: &Connection, project_id: &str, id: &str, question: &str, omit_history: bool)
     -> Result<(String, bool, context::EvidenceContext)>
 {
-    conversation_markdown_mode(None, conn, project_id, id, question, omit_history, ReplyMode::Ask)
+    conversation_markdown_mode(None, conn, project_id, id, question, omit_history, ReplyMode::Ask, None)
 }
 
 fn conversation_markdown_mode(project: Option<&Path>, conn: &Connection, project_id: &str, id: &str,
-    question: &str, omit_history: bool, mode: ReplyMode)
+    question: &str, omit_history: bool, mode: ReplyMode, target_step_id: Option<&str>)
     -> Result<(String, bool, context::EvidenceContext)>
 {
     const INTRO: &str = "# DataForge conversation\nReply to the latest user message. Earlier messages are conversation context. Do not use tools.\n\n";
@@ -286,9 +317,17 @@ fn conversation_markdown_mode(project: Option<&Path>, conn: &Connection, project
         format!("## Current investigation objective\n\n    {}\n\nObjective revision: {}\nAccepted plan digest: {}\nAccepted steps: {}\n\n",
             binding.objective.replace('\n', "\n    "), binding.objective_revision_id,
             binding.plan_digest.as_deref().unwrap_or("null"), binding.accepted_steps_json.as_deref().unwrap_or("[]"))
+    } else if mode == ReplyMode::StepProposal {
+        let binding = crate::investigation::plan::step_binding(conn,project_id,id,
+            target_step_id.ok_or_else(|| error("plan_step_missing", "Select an accepted plan step."))?)?;
+        format!("## Accepted investigation step\n\nObjective: {}\nObjective revision: {}\nPlan revision ID: {}\nPlan digest: {}\nStep ID: {}\nStep title: {}\nIntended outcome: {}\nCompleted dependencies (step ID, evidence ID): {}\n\n",
+            binding.objective, binding.objective_revision_id, binding.revision_id, binding.revision_digest,
+            binding.step_id, binding.title, binding.outcome,
+            serde_json::to_string(&binding.dependencies).map_err(|_| storage_error())?)
     } else { String::new() };
     let instructions = match mode { ReplyMode::Ask => PROPOSAL_INSTRUCTIONS,
-        ReplyMode::Analyze => ANALYZE_INSTRUCTIONS, ReplyMode::Plan => PLAN_INSTRUCTIONS };
+        ReplyMode::Analyze => ANALYZE_INSTRUCTIONS, ReplyMode::Plan => PLAN_INSTRUCTIONS,
+        ReplyMode::StepProposal => STEP_INSTRUCTIONS };
     let mut size = INTRO.len() + instructions.len() + plan_context.len() + latest.len();
     if size > CONTEXT_BYTES {
         return Err(error("conversation_context_limit", "The message exceeds the Codex disclosure limit."));
@@ -296,7 +335,7 @@ fn conversation_markdown_mode(project: Option<&Path>, conn: &Connection, project
     let history_notice_bytes = if omit_history { 0 } else { HISTORY_LIMITATION.len() };
     let available = (CONTEXT_BYTES - size).saturating_sub(history_notice_bytes);
     let evidence = match mode {
-        ReplyMode::Analyze => context::assemble_for_analysis(conn, project.ok_or_else(storage_error)?, project_id, id, available)?,
+        ReplyMode::Analyze | ReplyMode::StepProposal => context::assemble_for_analysis(conn, project.ok_or_else(storage_error)?, project_id, id, available)?,
         ReplyMode::Plan => context::assemble_for_plan(conn, project.ok_or_else(storage_error)?, project_id, id, available)?,
         ReplyMode::Ask => context::assemble(conn, project_id, id, available)?,
     };
@@ -339,22 +378,22 @@ pub(crate) fn clear_grant() -> Result<()> {
 
 pub(crate) fn prepare(
     active_project: impl FnOnce() -> Result<PathBuf>, project_id: &str, id: &str,
-    text: String, model: String, replace: bool, mode: ReplyMode,
+    text: String, model: String, replace: bool, mode: ReplyMode, target_step_id: Option<String>,
 ) -> Result<Preview> {
     production_gate()?;
-    prepare_guarded_mode(active_project, project_id, id, text, model, replace, mode)
+    prepare_guarded_mode(active_project, project_id, id, text, model, replace, mode, target_step_id)
 }
 
 fn prepare_guarded(
     active_project: impl FnOnce() -> Result<PathBuf>, project_id: &str, id: &str,
     text: String, model: String, replace: bool,
 ) -> Result<Preview> {
-    prepare_guarded_mode(active_project, project_id, id, text, model, replace, ReplyMode::Ask)
+    prepare_guarded_mode(active_project, project_id, id, text, model, replace, ReplyMode::Ask, None)
 }
 
 fn prepare_guarded_mode(
     active_project: impl FnOnce() -> Result<PathBuf>, project_id: &str, id: &str,
-    text: String, model: String, replace: bool, mode: ReplyMode,
+    text: String, model: String, replace: bool, mode: ReplyMode, target_step_id: Option<String>,
 ) -> Result<Preview> {
     let _slot = advisory::acquire_provider()?;
     let project = active_project()?;
@@ -366,8 +405,14 @@ fn prepare_guarded_mode(
     let tx = conn.transaction().map_err(|_| storage_error())?;
     summary(&tx, project_id, id)?;
     ensure_capacity(&tx, id)?;
+    if (mode == ReplyMode::StepProposal) != target_step_id.is_some() {
+        return Err(error("plan_step_missing", "Select an accepted plan step for an operation request."));
+    }
     let plan_binding = if mode == ReplyMode::Plan { Some(crate::investigation::plan::request_binding(&tx, project_id, id)?) } else { None };
-    let (markdown, includes_history, evidence) = conversation_markdown_mode(Some(&project), &tx, project_id, id, &text, replace, mode)?;
+    let step_binding = if mode == ReplyMode::StepProposal { Some(crate::investigation::plan::step_binding(&tx, project_id, id,
+        target_step_id.as_deref().ok_or_else(storage_error)?)?) } else { None };
+    let (markdown, includes_history, evidence) = conversation_markdown_mode(Some(&project), &tx, project_id, id, &text,
+        replace, mode, target_step_id.as_deref())?;
     tx.commit().map_err(|_| storage_error())?;
     let identity = codex::chat_admission(&advisory::probe()?, &model)?;
     let token = Uuid::new_v4();
@@ -376,7 +421,8 @@ fn prepare_guarded_mode(
     let mut state = CONTROL.lock().map_err(|_| storage_error())?;
     if state.closing { return Err(provider_error()); }
     state.grant = Some(Grant { token, project, project_id: project_id.into(), conversation_id: id.into(),
-        expires: Instant::now() + GRANT_TTL, text, model, identity, markdown, evidence, replace, mode, plan_binding });
+        expires: Instant::now() + GRANT_TTL, text, model, identity, markdown, evidence, replace, mode,
+        plan_binding, step_binding });
     Ok(preview)
 }
 
@@ -415,12 +461,15 @@ fn claim(grant: &Grant) -> Result<()> {
     let id = &grant.conversation_id;
     summary(&tx, &grant.project_id, id)?;
     let (markdown, _, evidence) = conversation_markdown_mode(Some(&grant.project), &tx, &grant.project_id, id,
-        &grant.text, grant.replace, grant.mode)?;
+        &grant.text, grant.replace, grant.mode, grant.step_binding.as_ref().map(|step| step.step_id.as_str()))?;
     if markdown != grant.markdown || evidence != grant.evidence {
         return Err(consent_required());
     }
     if let Some(binding) = &grant.plan_binding {
         if crate::investigation::plan::request_binding(&tx, &grant.project_id, id)? != *binding { return Err(consent_required()); }
+    }
+    if let Some(binding) = &grant.step_binding {
+        if crate::investigation::plan::step_binding(&tx, &grant.project_id, id, &binding.step_id)? != *binding { return Err(consent_required()); }
     }
     if Instant::now() >= grant.expires { return Err(consent_required()); }
     ensure_capacity(&tx, id)?;
@@ -460,6 +509,10 @@ fn finish(grant: &Grant, outcome: Result<String>) -> Result<ConversationDetail> 
                 let (answer, proposals, draft) = if grant.mode == ReplyMode::Plan {
                     let (answer, draft) = parse_plan_reply(&text, &grant.evidence)?;
                     (answer, Vec::new(), Some(draft))
+                } else if grant.mode == ReplyMode::StepProposal {
+                    let (answer, proposal) = parse_step_reply(&text, &grant.evidence,
+                        grant.step_binding.as_ref().ok_or_else(storage_error)?)?;
+                    (answer, vec![proposal], None)
                 } else {
                     let (answer, proposals) = parse_reply(&text, grant.mode)?;
                     (answer, proposals, None)
@@ -472,8 +525,9 @@ fn finish(grant: &Grant, outcome: Result<String>) -> Result<ConversationDetail> 
                 }
                 for proposal in proposals {
                     let response = proposal.to_string();
-                    if let Err(cause) = proposal::propose_in_tx(&tx, &grant.project, &grant.project_id, id, &turn, &response) {
-                        if grant.mode == ReplyMode::Analyze || cause.code == "storage_error" { return Err(cause); }
+                    if let Err(cause) = proposal::propose_bound_in_tx(&tx, &grant.project, &grant.project_id,
+                        id, &turn, &response, grant.step_binding.as_ref()) {
+                        if grant.mode != ReplyMode::Ask || cause.code == "storage_error" { return Err(cause); }
                     }
                 }
                 insert_message(&tx, id, &turn, "assistant", &answer)?;
@@ -643,7 +697,7 @@ mod tests {
         let conn = connected(&grant.project, &grant.project_id).unwrap();
         grant.plan_binding = Some(crate::investigation::plan::request_binding(&conn, &grant.project_id, &grant.conversation_id).unwrap());
         (grant.markdown, _, grant.evidence) = conversation_markdown_mode(Some(&grant.project), &conn,
-            &grant.project_id, &grant.conversation_id, &grant.text, false, ReplyMode::Plan).unwrap();
+            &grant.project_id, &grant.conversation_id, &grant.text, false, ReplyMode::Plan, None).unwrap();
         (root, grant, dataset_id)
     }
 
@@ -703,6 +757,157 @@ mod tests {
         let id = serde_json::to_value(state).unwrap()["investigation_id"].as_str().unwrap().to_owned();
         crate::investigation::revise_objective(&grant.project, &id, "A different objective").unwrap();
         assert_eq!(claim(&grant).err().unwrap().code, "conversation_consent_required");
+    }
+
+    fn synthetic_step() -> (PathBuf, Grant, String, String) {
+        let (root, mut grant) = setup();
+        let state = crate::investigation::plan::create(&grant.project,&grant.project_id,
+            "Synthetic steps","Summarize amounts by category").unwrap();
+        grant.conversation_id = state.conversation_id;
+        let draft: crate::investigation::plan::DraftInput = serde_json::from_value(json!({
+            "schema_version":1,"expected_plan_digest":null,"reason":"Synthetic fixture","steps":[
+                {"key":"totals","step_id":null,"title":"Category totals","intended_outcome":"Total amount by category","depends_on":[]},
+                {"key":"review","step_id":null,"title":"Review totals","intended_outcome":"Check grouped result","depends_on":["totals"]}]})).unwrap();
+        let state = crate::investigation::plan::propose(&grant.project,&grant.project_id,&grant.conversation_id,draft).unwrap();
+        let draft_id = serde_json::to_value(state).unwrap()["drafts"][0]["id"].as_str().unwrap().to_owned();
+        let state = crate::investigation::plan::decide(&grant.project,&grant.project_id,&grant.conversation_id,&draft_id,true).unwrap();
+        let value = serde_json::to_value(state).unwrap();
+        let revision_id = value["revisions"][0]["id"].as_str().unwrap().to_owned();
+        let step_id = value["revisions"][0]["steps"][0]["step_id"].as_str().unwrap().to_owned();
+        let source = root.join("Synthetic.csv");
+        fs::write(&source,"Category,Amount\nA,7\nA,11\nB,2\n").unwrap();
+        let dataset = crate::register_csv_inner(&grant.project,source.to_str().unwrap()).unwrap();
+        context::set(&grant.project,&grant.project_id,&grant.conversation_id,
+            vec![context::Selection::Dataset { id:dataset.id.clone() }]).unwrap();
+        grant.mode = ReplyMode::StepProposal;
+        grant.text = "Propose grouped totals for this step.".into();
+        let conn = connected(&grant.project,&grant.project_id).unwrap();
+        grant.step_binding = Some(crate::investigation::plan::step_binding(&conn,&grant.project_id,
+            &grant.conversation_id,&step_id).unwrap());
+        (grant.markdown,_,grant.evidence) = conversation_markdown_mode(Some(&grant.project),&conn,
+            &grant.project_id,&grant.conversation_id,&grant.text,false,ReplyMode::StepProposal,Some(&step_id)).unwrap();
+        (root,grant,dataset.id,revision_id)
+    }
+
+    fn step_response(grant: &Grant, dataset_id: &str, revision_id: &str) -> String {
+        format!("```dataforge-investigation\n{}\n```",json!({"schema_version":1,"purpose":"step_proposal",
+            "plan_revision_id":revision_id,"step_id":grant.step_binding.as_ref().unwrap().step_id,
+            "answer":"I prepared a grouped summary for approval.","proposals":[{"schema_version":1,"dataset_id":dataset_id,
+                "request":{"kind":"group","filters":null,"sort":[],"group_by":["Category"],
+                    "aggregations":[{"op":"sum","column":"Amount","alias":"total"}],"limit":10,"offset":0}}]}))
+    }
+
+    #[test]
+    fn synthetic_step_proposal_uses_accepted_step_and_unlocks_dependency_after_result() {
+        let (_,grant,dataset_id,revision_id) = synthetic_step();
+        assert!(grant.markdown.contains("Category totals"));
+        assert!(grant.markdown.contains("cached_schema"));
+        claim(&grant).unwrap();
+        finish(&grant,Ok(step_response(&grant,&dataset_id,&revision_id))).unwrap();
+        let proposals = proposal::list(&grant.project,&grant.project_id,&grant.conversation_id).unwrap();
+        let first = serde_json::to_value(&proposals[0]).unwrap();
+        let proposal_id = first["id"].as_str().unwrap();
+        let binding = first["binding"].as_str().unwrap();
+        assert_eq!(first["planned_step_id"],grant.step_binding.as_ref().unwrap().step_id);
+        assert_eq!(first["plan_revision_id"],revision_id);
+        let conn = connected(&grant.project,&grant.project_id).unwrap();
+        let dependent: String = conn.query_row("SELECT id FROM plan_steps WHERE investigation_id=?1 AND position=1",
+            [&grant.step_binding.as_ref().unwrap().investigation_id], |r| r.get(0)).unwrap();
+        assert_eq!(crate::investigation::plan::check_step_binding(&conn,&grant.project_id,
+            &grant.conversation_id,&dependent).err().unwrap().code,"plan_dependency_unmet");
+        drop(conn);
+        let other = create(&grant.project,&grant.project_id).unwrap();
+        assert!(proposal::decide(&grant.project,&grant.project_id,&other.summary.id,&grant.token.to_string(),
+            proposal_id,binding,true).is_err());
+        proposal::decide(&grant.project,&grant.project_id,&grant.conversation_id,&grant.token.to_string(),
+            proposal_id,binding,true).unwrap();
+        let result = proposal::run(&grant.project,&grant.project_id,&grant.conversation_id,&grant.token.to_string(),
+            proposal_id,binding,&crate::analytics::AnalyticsControl::default()).unwrap();
+        let result = serde_json::to_value(result).unwrap();
+        assert_eq!(result["step_id"],grant.step_binding.as_ref().unwrap().step_id);
+        assert_eq!(result["run_status"],"succeeded");
+        assert_eq!(result["preview"]["rows"][0][1].as_str().unwrap().parse::<f64>().unwrap(),18.0);
+        assert!(result["evidence_id"].as_str().is_some());
+        let conn = connected(&grant.project,&grant.project_id).unwrap();
+        let statuses: Vec<String> = conn.prepare("SELECT COALESCE(run_status,status) FROM plan_steps WHERE investigation_id=?1 ORDER BY position")
+            .unwrap().query_map([&grant.step_binding.as_ref().unwrap().investigation_id],|r| r.get(0))
+            .unwrap().map(|r| r.unwrap()).collect();
+        assert_eq!(statuses,vec!["succeeded","awaiting_review"]);
+        assert!(crate::investigation::plan::check_step_binding(&conn,&grant.project_id,
+            &grant.conversation_id,&dependent).is_ok());
+        assert!(proposal::run(&grant.project,&grant.project_id,&grant.conversation_id,&grant.token.to_string(),
+            proposal_id,binding,&crate::analytics::AnalyticsControl::default()).is_err());
+    }
+
+    #[test]
+    fn step_response_rejects_advice_wrong_revision_and_unselected_source() {
+        for response_kind in [0,1,2] {
+            let (_,grant,dataset_id,revision_id) = synthetic_step();
+            claim(&grant).unwrap();
+            let response = match response_kind {
+                0 => "Advice only".to_owned(),
+                1 => step_response(&grant,&dataset_id,"wrong-revision"),
+                _ => step_response(&grant,"00000000-0000-4000-8000-000000000000",&revision_id),
+            };
+            assert!(finish(&grant,Ok(response)).is_err());
+            assert!(proposal::list(&grant.project,&grant.project_id,&grant.conversation_id).unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn accepted_plan_revision_invalidates_unused_step_approval() {
+        let (_,grant,dataset_id,revision_id) = synthetic_step();
+        claim(&grant).unwrap();
+        finish(&grant,Ok(step_response(&grant,&dataset_id,&revision_id))).unwrap();
+        let item = serde_json::to_value(&proposal::list(&grant.project,&grant.project_id,&grant.conversation_id).unwrap()[0]).unwrap();
+        let proposal_id = item["id"].as_str().unwrap();
+        let binding = item["binding"].as_str().unwrap();
+        proposal::decide(&grant.project,&grant.project_id,&grant.conversation_id,&grant.token.to_string(),
+            proposal_id,binding,true).unwrap();
+        let state = crate::investigation::plan::get(&grant.project,&grant.project_id,&grant.conversation_id).unwrap();
+        let current = serde_json::to_value(state).unwrap();
+        let steps = &current["revisions"][0]["steps"];
+        let draft: crate::investigation::plan::DraftInput = serde_json::from_value(json!({
+            "schema_version":1,"expected_plan_digest":current["revisions"][0]["digest"],
+            "reason":"Revised objective approach","steps":[
+                {"key":"totals","step_id":steps[0]["step_id"],"title":"Category totals revised","intended_outcome":"Total amount by category","depends_on":[]},
+                {"key":"review","step_id":steps[1]["step_id"],"title":"Review totals","intended_outcome":"Check grouped result","depends_on":["totals"]}]})).unwrap();
+        let proposed = crate::investigation::plan::propose(&grant.project,&grant.project_id,&grant.conversation_id,draft).unwrap();
+        let draft_id = serde_json::to_value(proposed).unwrap()["drafts"].as_array().unwrap().last().unwrap()["id"].as_str().unwrap().to_owned();
+        crate::investigation::plan::decide(&grant.project,&grant.project_id,&grant.conversation_id,&draft_id,true).unwrap();
+        let stale = serde_json::to_value(&proposal::list(&grant.project,&grant.project_id,&grant.conversation_id).unwrap()[0]).unwrap();
+        assert_eq!(stale["status"],"invalidated");
+        assert!(proposal::run(&grant.project,&grant.project_id,&grant.conversation_id,&grant.token.to_string(),
+            proposal_id,binding,&crate::analytics::AnalyticsControl::default()).is_err());
+    }
+
+    #[test]
+    fn planned_step_cancellation_keeps_result_absent_and_allows_fresh_proposal() {
+        use std::sync::{Arc, Barrier};
+        let (_,grant,dataset_id,revision_id) = synthetic_step();
+        claim(&grant).unwrap();
+        finish(&grant,Ok(step_response(&grant,&dataset_id,&revision_id))).unwrap();
+        let item = serde_json::to_value(&proposal::list(&grant.project,&grant.project_id,&grant.conversation_id).unwrap()[0]).unwrap();
+        let id = item["id"].as_str().unwrap().to_owned();
+        let binding = item["binding"].as_str().unwrap().to_owned();
+        proposal::decide(&grant.project,&grant.project_id,&grant.conversation_id,&grant.token.to_string(),&id,&binding,true).unwrap();
+        let control = crate::analytics::AnalyticsControl::default();
+        let ready = Arc::new(Barrier::new(2));
+        let release = Arc::new(Barrier::new(2));
+        control.pause_after_record(ready.clone(),release.clone());
+        let (project,project_id,conversation_id,turn,run_id,run_binding,run_control) =
+            (grant.project.clone(),grant.project_id.clone(),grant.conversation_id.clone(),grant.token.to_string(),id.clone(),binding.clone(),control.clone());
+        let worker = std::thread::spawn(move || proposal::run(&project,&project_id,&conversation_id,&turn,&run_id,&run_binding,&run_control));
+        ready.wait();
+        proposal::cancel(&grant.project,&grant.project_id,&grant.conversation_id,&grant.token.to_string(),&id,&control).unwrap();
+        release.wait();
+        assert_eq!(worker.join().unwrap().unwrap_err().code,"cancelled");
+        let saved = serde_json::to_value(&proposal::list(&grant.project,&grant.project_id,&grant.conversation_id).unwrap()[0]).unwrap();
+        assert_eq!(saved["run_status"],"cancelled");
+        assert!(saved["evidence_id"].is_null());
+        let conn = connected(&grant.project,&grant.project_id).unwrap();
+        assert!(crate::investigation::plan::check_step_binding(&conn,&grant.project_id,
+            &grant.conversation_id,&grant.step_binding.as_ref().unwrap().step_id).is_ok());
     }
 
     fn framed(answer: &str, proposals: Vec<Value>) -> String {
@@ -793,7 +998,7 @@ mod tests {
         let follow_up = Grant { token:Uuid::new_v4(), text:"Interpret the two grouped totals and their combined amount.".into(),
             markdown, evidence:context, replace:false, expires:Instant::now()+GRANT_TTL,
             project:grant.project.clone(), project_id:grant.project_id.clone(), conversation_id:grant.conversation_id.clone(),
-            model:grant.model.clone(), identity:grant.identity.clone(), mode:ReplyMode::Ask, plan_binding:None };
+            model:grant.model.clone(), identity:grant.identity.clone(), mode:ReplyMode::Ask, plan_binding:None, step_binding:None };
         claim(&follow_up).unwrap();
         let interpretation = format!("Category A totals 18 and B totals 2; combined amount 20 [{citation}].");
         let saved = finish(&follow_up,Ok(interpretation.clone())).unwrap();
@@ -831,7 +1036,7 @@ mod tests {
             vec![context::Selection::Dataset { id: dataset.id.clone() }]).unwrap();
         let conn = connected(&grant.project, &grant.project_id).unwrap();
         (grant.markdown, _, grant.evidence) = conversation_markdown_mode(Some(&grant.project), &conn,
-            &grant.project_id, &grant.conversation_id, &grant.text, false, grant.mode).unwrap();
+            &grant.project_id, &grant.conversation_id, &grant.text, false, grant.mode, None).unwrap();
         assert!(grant.markdown.contains("Item_Type") && grant.markdown.contains("Item_Outlet_Sales"));
         assert!(grant.markdown.contains("## Latest user message\n\n    analyse revenue per item type\n"));
         assert!(!grant.markdown.contains("analyse revenue per item type\n\nUsing"));
@@ -909,7 +1114,7 @@ mod tests {
         let (root, grant) = setup();
         let conn = connected(&grant.project, &grant.project_id).unwrap();
         assert_eq!(conversation_markdown_mode(Some(&grant.project), &conn, &grant.project_id,
-            &grant.conversation_id, "analyse revenue per item type", false, ReplyMode::Analyze)
+            &grant.conversation_id, "analyse revenue per item type", false, ReplyMode::Analyze, None)
             .unwrap_err().code, "conversation_analyze_context");
         drop(conn);
         let source = root.join("BigMart_Sales.csv");
@@ -920,7 +1125,7 @@ mod tests {
         fs::write(&source, "Item_Type,Item_Outlet_Sales\nDairy,1000\n").unwrap();
         let conn = connected(&grant.project, &grant.project_id).unwrap();
         assert_eq!(conversation_markdown_mode(Some(&grant.project), &conn, &grant.project_id,
-            &grant.conversation_id, "analyse revenue per item type", false, ReplyMode::Analyze)
+            &grant.conversation_id, "analyse revenue per item type", false, ReplyMode::Analyze, None)
             .unwrap_err().code, "conversation_analyze_context");
     }
 
@@ -940,7 +1145,7 @@ mod tests {
                 vec![context::Selection::Dataset { id: dataset.id.clone() }]).unwrap();
             let conn = connected(&grant.project, &grant.project_id).unwrap();
             (grant.markdown, _, grant.evidence) = conversation_markdown_mode(Some(&grant.project), &conn,
-                &grant.project_id, &grant.conversation_id, &grant.text, false, grant.mode).unwrap();
+                &grant.project_id, &grant.conversation_id, &grant.text, false, grant.mode, None).unwrap();
             drop(conn);
             claim(&grant).unwrap();
             let response = response.replace("selected", &dataset.id);
@@ -1350,7 +1555,7 @@ mod tests {
             conversation_id: chat.summary.id, expires: Instant::now() + GRANT_TTL,
             text, model: "synthetic".into(),
             identity: ConversationIdentity { harness: "fixture".into(), account: [1; 32] },
-            markdown, evidence: context::EvidenceContext::default(), replace: false, mode: ReplyMode::Ask, plan_binding:None,
+            markdown, evidence: context::EvidenceContext::default(), replace: false, mode: ReplyMode::Ask, plan_binding:None, step_binding:None,
         })
     }
 

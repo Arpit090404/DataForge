@@ -165,7 +165,7 @@ export function ChatWorkspace({ chat, datasets, onAddSource, onNavigateEvidence,
   const context = useChatContext(active?.project_id, active?.id);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [contextError, setContextError] = useState<string>();
-  const [disclosure, setDisclosure] = useState<{ id: string; question: string; mode: 'ask' | 'analyze' | 'plan'; regenerateFrom?: string; originalDraft?: string } | null>(null);
+  const [disclosure, setDisclosure] = useState<{ id: string; question: string; mode: 'ask' | 'analyze' | 'plan' | 'step_proposal'; targetStepId?: string; regenerateFrom?: string; originalDraft?: string } | null>(null);
   const [mode, setMode] = useState<'ask' | 'analyze' | 'investigate'>('ask');
   const [atBottom, setAtBottom] = useState(true);
   const [model, setModel] = useState<{ id: string; label: string }>();
@@ -356,7 +356,7 @@ export function ChatWorkspace({ chat, datasets, onAddSource, onNavigateEvidence,
           <MessageScrollerViewport ref={viewport} className="chat-transcript" tabIndex={0} aria-label="Conversation messages">
             <MessageScrollerContent ref={thread} className="chat-thread">
               {plan.state && <MessageScrollerItem messageId={`plan-${plan.state.investigation_id}`}>
-                <InvestigationPlan plan={plan} resultStepIds={proposals.items.filter(item => item.run_status === 'succeeded' && item.preview && item.step_id).map(item => item.step_id!)} onGenerate={plan.state && !reply && !chat.pending ? () => setDisclosure({ id: active.id, question: chat.draft.trim() ? chat.draft : 'Propose an ordered plan for the current investigation objective.', originalDraft: chat.draft, mode: 'plan' }) : undefined} onViewResult={stepId => {
+                <InvestigationPlan plan={plan} resultStepIds={proposals.items.filter(item => item.run_status === 'succeeded' && item.preview && item.step_id).map(item => item.step_id!)} onGenerate={plan.state && !reply && !chat.pending ? () => setDisclosure({ id: active.id, question: chat.draft.trim() ? chat.draft : 'Propose an ordered plan for the current investigation objective.', originalDraft: chat.draft, mode: 'plan' }) : undefined} onSuggestStep={plan.state && !reply && !chat.pending ? (stepId, title) => setDisclosure({ id: active.id, question: chat.draft.trim() ? chat.draft : `Suggest a typed analytical operation for “${title}”.`, originalDraft: chat.draft, mode: 'step_proposal', targetStepId: stepId }) : undefined} onViewResult={stepId => {
                   document.querySelector(`[data-plan-step-id="${stepId}"]`)?.scrollIntoView({ behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth', block: 'center' });
                 }}/>
               </MessageScrollerItem>}
@@ -378,7 +378,7 @@ export function ChatWorkspace({ chat, datasets, onAddSource, onNavigateEvidence,
                         onEdit={() => { chat.setDraft(message.text); composer.current?.focus(); }}
                         onRegenerate={() => regenerate(message.id, message.turn_id)}/>
                       {!user && proposals.items.filter(item => item.turn_id === message.turn_id).map(item =>
-                        <ChatProposal key={item.id} proposal={item} projectId={active.project_id} datasetName={datasets.find(dataset => dataset.id === item.dataset_id)?.name ?? item.dataset_id}
+                        <ChatProposal key={item.id} proposal={item} projectId={active.project_id} datasetName={datasets.find(dataset => dataset.id === item.dataset_id)?.name ?? item.dataset_id} planStepTitle={plan.state?.revisions.at(-1)?.steps.find(step => step.step_id === item.planned_step_id)?.title}
                           arrival={arriving.current.proposals.has(item.id)} resultArrival={arriving.current.results.has(item.id)}
                           busy={proposals.busy} starting={proposals.runningId === item.id} cancelling={proposals.cancellingId === item.id}
                           onDecide={(proposal, approve) => void proposals.decide(proposal, approve)}
@@ -500,7 +500,7 @@ export function ChatWorkspace({ chat, datasets, onAddSource, onNavigateEvidence,
       error={contextError || context.error} onRetry={context.error ? context.refresh : undefined} onToggle={toggleContext}
       returnFocus={promptActions} onClose={() => setPickerOpen(false)}/>}
     {disclosure?.id === active.id && <ConversationDisclosureDialog projectId={active.project_id} id={active.id}
-      question={disclosure.question} mode={disclosure.mode} regeneration={!!disclosure.regenerateFrom} preferredModel={model?.id}
+      question={disclosure.question} mode={disclosure.mode} targetStepId={disclosure.targetStepId} regeneration={!!disclosure.regenerateFrom} preferredModel={model?.id}
       onModelSelected={(id, label) => setModel({ id, label })}
       contextItems={context.value?.selected ?? []}
       onClose={() => setDisclosure(null)}

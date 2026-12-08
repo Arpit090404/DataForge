@@ -113,6 +113,92 @@ pub(crate) struct RequestBinding {
     pub accepted_steps_json: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct StepBinding {
+    pub step_id: String,
+    pub title: String,
+    pub outcome: String,
+    pub investigation_id: String,
+    pub objective: String,
+    pub objective_revision_id: String,
+    pub revision_id: String,
+    pub revision_digest: String,
+    pub dependencies: Vec<(String, String)>,
+}
+
+pub(crate) fn step_binding(conn: &Connection, project_id: &str, conversation_id: &str, step_id: &str) -> Result<StepBinding> {
+    let investigation_id = owner(conn, project_id, conversation_id)?;
+    ensure_editable(conn, &investigation_id)?;
+    let used: i64 = conn.query_row("SELECT COUNT(*) FROM investigation_plan_requests WHERE investigation_id=?1", [&investigation_id], |r| r.get(0))
+        .map_err(|_| storage_error())?;
+    if used >= MAX_MODEL_REQUESTS { return Err(error("plan_request_limit", "This investigation reached its 8-request model limit.")); }
+    check_step_binding(conn, project_id, conversation_id, step_id)
+}
+
+pub(crate) fn check_step_binding(conn: &Connection, project_id: &str, conversation_id: &str, step_id: &str) -> Result<StepBinding> {
+    let investigation_id = owner(conn, project_id, conversation_id)?;
+    let status: String = conn.query_row("SELECT status FROM investigations WHERE id=?1", [&investigation_id], |r| r.get(0))
+        .map_err(|_| storage_error())?;
+    if !matches!(status.as_str(), "draft" | "active" | "awaiting_review") {
+        return Err(error("investigation_inactive", "This investigation cannot propose another operation."));
+    }
+    let (objective, objective_revision_id) = objective(conn, &investigation_id)?;
+    let (revision_id, _, revision_digest, snapshot) = current(conn, conversation_id)?
+        .ok_or_else(|| error("plan_missing", "Accept an investigation plan before requesting an operation."))?;
+    if snapshot.objective_revision_id != objective_revision_id {
+        return Err(error("objective_changed", "The objective changed. Accept a revised plan first."));
+    }
+    let selected = snapshot.steps.iter().find(|step| step.step_id == step_id)
+        .ok_or_else(|| error("plan_step_missing", "This step is not in the accepted plan."))?;
+    let step_status: (String, Option<String>) = conn.query_row("SELECT status,run_status FROM plan_steps WHERE id=?1 AND investigation_id=?2",
+        params![step_id,investigation_id], |r| Ok((r.get(0)?,r.get(1)?))).map_err(|_| storage_error())?;
+    if step_status.0 == "cancelled" || matches!(step_status.1.as_deref(), Some("authorized" | "running" | "cancel_requested" | "succeeded")) {
+        return Err(error("plan_step_busy", "This plan step is already running, complete, or retired."));
+    }
+    let mut dependencies = Vec::new();
+    for prior in &selected.depends_on_step_ids {
+        let evidence: Option<String> = conn.query_row("SELECT p.evidence_id FROM conversation_proposals p
+            JOIN investigation_evidence e ON e.id=p.evidence_id AND e.investigation_id=?1
+            JOIN plan_steps s ON s.id=p.planned_step_id AND s.investigation_id=?1
+            WHERE p.conversation_id=?2 AND p.planned_step_id=?3 AND p.run_status='succeeded' AND s.run_status='succeeded'
+            ORDER BY p.created_at DESC LIMIT 1", params![investigation_id,conversation_id,prior], |r| r.get(0))
+            .optional().map_err(|_| storage_error())?;
+        let Some(evidence_id) = evidence else { return Err(error("plan_dependency_unmet", "Complete and retain evidence for earlier steps first.")); };
+        dependencies.push((prior.clone(),evidence_id));
+    }
+    Ok(StepBinding { step_id:step_id.into(), title:selected.title.clone(), outcome:selected.description.clone(),
+        investigation_id, objective, objective_revision_id, revision_id, revision_digest, dependencies })
+}
+
+pub(crate) fn require_step_binding(conn: &Connection, project_id: &str, conversation_id: &str,
+    expected: &StepBinding) -> Result<()> {
+    if check_step_binding(conn, project_id, conversation_id, &expected.step_id)? != *expected {
+        return Err(error("plan_changed", "The accepted plan or dependency evidence changed. Review a fresh proposal."));
+    }
+    Ok(())
+}
+
+pub(crate) fn update_ready_steps(conn: &Connection, project_id: &str, conversation_id: &str) -> Result<()> {
+    let investigation_id = owner(conn,project_id,conversation_id)?;
+    let Some((_,_,_,snapshot)) = current(conn,conversation_id)? else { return Ok(()) };
+    for step in snapshot.steps {
+        let mut ready = true;
+        for id in &step.depends_on_step_ids {
+            let satisfied: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM conversation_proposals p JOIN investigation_evidence e
+                ON e.id=p.evidence_id AND e.investigation_id=?1 JOIN plan_steps s ON s.id=p.planned_step_id
+                WHERE p.conversation_id=?2 AND p.planned_step_id=?3 AND p.run_status='succeeded' AND s.run_status='succeeded')",
+                params![investigation_id,conversation_id,id], |r| r.get(0)).map_err(|_| storage_error())?;
+            if !satisfied { ready = false; break }
+        }
+        if ready {
+            conn.execute("UPDATE plan_steps SET status='awaiting_review',updated_at=?1 WHERE id=?2 AND investigation_id=?3
+                AND status='proposed' AND run_status IS NULL", params![now(),step.step_id,investigation_id])
+                .map_err(|_| storage_error())?;
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn request_binding(conn: &Connection, project_id: &str, conversation_id: &str) -> Result<RequestBinding> {
     let investigation_id = owner(conn, project_id, conversation_id)?;
     ensure_editable(conn, &investigation_id)?;
@@ -459,6 +545,7 @@ pub(crate) fn decide(project: &Path, project_id: &str, conversation_id: &str, dr
             .map_err(|_| storage_error())?;
         tx.execute("UPDATE investigation_plan_drafts SET status='accepted',decided_at=?1,accepted_revision_id=?2 WHERE id=?3",
             params![timestamp,revision_id,draft_id]).map_err(|_| storage_error())?;
+        update_ready_steps(&tx,project_id,conversation_id)?;
         touch(&tx,&investigation_id,&timestamp)?;
     }
     tx.commit().map_err(|_| storage_error())?;

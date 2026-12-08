@@ -18,7 +18,7 @@ mod conversation;
 #[cfg(test)]
 mod conversation_rpc;
 
-const SCHEMA_VERSION: i64 = 25;
+const SCHEMA_VERSION: i64 = 26;
 const MAX_SCAN_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_SCAN_ROWS: usize = 20_000;
 const MAX_COLUMNS: usize = 128;
@@ -117,6 +117,7 @@ fn db(project: &Path) -> Result<Connection> {
         if current < 23 { conversation::chart::create_tables(&conn)?; }
         if current < 24 { investigation::plan::create_tables(&conn)?; }
         if current == 24 { investigation::plan::migrate_v24_to_v25(&conn)?; }
+        if current < 26 { conversation::proposal::create_planned_columns(&conn)?; }
         conn.pragma_update(None, "user_version", SCHEMA_VERSION).map_err(|_| storage_error())?;
         conn.execute_batch("COMMIT").map_err(|_| storage_error())?;
     } else if version != SCHEMA_VERSION {
@@ -178,6 +179,7 @@ fn create_project_inner(name: &str, location: &str) -> Result<ProjectState> {
     conversation::proposal::create_decision_columns(&conn)?;
     conversation::proposal::create_execution_columns(&conn)?;
     conversation::proposal::create_delivery_columns(&conn)?;
+    conversation::proposal::create_planned_columns(&conn)?;
     conversation::chart::create_tables(&conn)?;
     investigation::plan::create_tables(&conn)?;
     conn.pragma_update(None, "user_version", SCHEMA_VERSION).map_err(|_| storage_error())?;
@@ -714,12 +716,12 @@ async fn get_conversation_turn_evidence_v1(project_id: String, id: String, turn_
 #[tauri::command]
 async fn prepare_conversation_turn_v1(
     project_id: String, id: String, text: String, model: String, replace_thread: bool,
-    mode: conversation::provider::ReplyMode,
+    mode: conversation::provider::ReplyMode, target_step_id: Option<String>,
     state: State<'_, ActiveProject>,
 ) -> Result<conversation::provider::Preview> {
     let active_project = state.0.clone();
     tauri::async_runtime::spawn_blocking(move || conversation::provider::prepare(
-        || active_path(&active_project), &project_id, &id, text, model, replace_thread, mode,
+        || active_path(&active_project), &project_id, &id, text, model, replace_thread, mode, target_step_id,
     )).await.map_err(|_| storage_error())?
 }
 

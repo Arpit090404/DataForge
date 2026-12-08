@@ -481,6 +481,32 @@ pub(crate) fn claim_proposal_step(conn: &Connection, investigation_id: &str, dat
     Ok(link)
 }
 
+pub(crate) fn claim_planned_proposal_step(conn: &Connection, project_id: &str, conversation_id: &str,
+    step_id: &str, revision_id: &str, revision_digest: &str, investigation_id: &str,
+    dataset_id: &str, fingerprint: &str, request_json: &str) -> Result<AuthorizedLink> {
+    let binding = plan::check_step_binding(conn, project_id, conversation_id, step_id)?;
+    if binding.investigation_id != investigation_id || binding.revision_id != revision_id ||
+        binding.revision_digest != revision_digest {
+        return Err(error("plan_changed", "The accepted plan changed. Review a fresh proposal."));
+    }
+    let status: String = conn.query_row("SELECT status FROM investigations WHERE id=?1", [investigation_id], |r| r.get(0))
+        .map_err(|_| crate::storage_error())?;
+    if status == "draft" {
+        conn.execute("UPDATE investigations SET status='active',updated_at=?1 WHERE id=?2",
+            params![now(),investigation_id]).map_err(|_| crate::storage_error())?;
+    }
+    let link = AuthorizedLink { step_id: step_id.into(), authorization_id: uuid::Uuid::new_v4().to_string() };
+    let timestamp = now();
+    let changed = conn.execute("UPDATE plan_steps SET run_status='authorized',authorized_dataset_id=?1,
+        authorized_fingerprint=?2,authorized_request_json=?3,authorization_id=?4,active_execution_id=NULL,updated_at=?5
+        WHERE id=?6 AND investigation_id=?7 AND (run_status IS NULL OR run_status IN ('failed','cancelled','interrupted'))",
+        params![dataset_id,fingerprint,request_json,link.authorization_id,timestamp,step_id,investigation_id])
+        .map_err(|_| crate::storage_error())?;
+    if changed != 1 { return Err(error("plan_step_busy", "This step is no longer available to run.")); }
+    touch(conn,investigation_id,&timestamp)?;
+    Ok(link)
+}
+
 pub(super) fn authorize_step(project: &Path, id: &str, dataset_id: &str, request: AnalyticsRequest) -> Result<Investigation> {
     let dataset = analytics::preflight_typed_request(project, dataset_id, &request)?;
     let request_json = serde_json::to_string(&request).map_err(|_| crate::storage_error())?;

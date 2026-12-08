@@ -3,6 +3,21 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 
+let vite;
+async function ensureFixtureServer() {
+  const url = 'http://127.0.0.1:1420/tests/conversation-provider-preview.html';
+  try { if ((await fetch(url)).ok) return; } catch { /* Start the local fixture server. */ }
+  vite = spawn(process.execPath, [path.join(path.dirname(require.resolve('vite/package.json')), 'bin/vite.js'), '--host', '127.0.0.1',
+    '--port', '1420', '--strictPort', '--configLoader', 'runner'],
+  { cwd: path.resolve(__dirname, '..'), stdio: 'ignore', windowsHide: true });
+  for (let attempt = 0; attempt < 150; attempt++) {
+    if (vite.exitCode !== null) break;
+    try { if ((await fetch(url)).ok) return; } catch { /* Wait for Vite. */ }
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  throw Error('The local Chat fixture server did not become ready on 127.0.0.1:1420');
+}
+
 const chromePath = process.env.PROGRAMFILES + '/Google/Chrome/Application/chrome.exe';
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'dataforge-chat-'));
 const chrome = spawn(chromePath, [
@@ -13,6 +28,7 @@ const chrome = spawn(chromePath, [
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 async function inspect() {
+  await ensureFixtureServer();
   let port;
   for (let attempt = 0; attempt < 80; attempt++) {
     const activePort = path.join(profile, 'DevToolsActivePort');
@@ -50,7 +66,7 @@ async function inspect() {
   });
   await call('Page.enable');
 
-  for (const mode of (process.env.CHAT_FIXTURE_MODE ? [process.env.CHAT_FIXTURE_MODE] : ['empty', 'analyze', 'bigmart', 'analyze-invalid', 'citations', 'attachment-wrap', 'attachments&actions-menu', 'attachments&tile', 'attachments', 'sent-attachment', 'blocked', 'disclosure', 'replace', 'cancel', 'failed', 'preflight', 'long', 'proposals', 'proposal-run', 'proposal-cancel', 'proposal-fail', 'proposal-reopen', 'result-delivery', 'result-historical', 'result-partial', 'chart-result', 'chart-time', 'message-actions', 'plan', 'plan-create'])) {
+  for (const mode of (process.env.CHAT_FIXTURE_MODE ? [process.env.CHAT_FIXTURE_MODE] : ['empty', 'analyze', 'bigmart', 'analyze-invalid', 'citations', 'attachment-wrap', 'attachments&actions-menu', 'attachments&tile', 'attachments', 'sent-attachment', 'blocked', 'disclosure', 'replace', 'cancel', 'failed', 'preflight', 'long', 'proposals', 'proposal-run', 'proposal-cancel', 'proposal-fail', 'proposal-reopen', 'result-delivery', 'result-historical', 'result-partial', 'chart-result', 'chart-time', 'message-actions', 'plan', 'plan-step', 'plan-create'])) {
     const url = `http://127.0.0.1:1420/tests/conversation-provider-preview.html?${mode}&verify${process.env.CHAT_INSPECT_INITIAL ? '&inspect-initial' : ''}${process.env.CHAT_INSPECT_EDITOR ? '&inspect-editor' : ''}`;
     await call('Page.navigate', { url });
     let result;
@@ -68,7 +84,7 @@ async function inspect() {
       throw Error(`${mode}: ${result?.failure ?? 'timed out'}\n${detail.result?.result?.value ?? ''}`);
     }
     process.stdout.write(`${mode}: passed\n`);
-    if (mode === 'bigmart' || mode === 'proposal-run' || mode === 'proposal-fail' || mode === 'proposal-reopen' || mode === 'result-delivery' || mode === 'chart-result' || mode === 'chart-time' || mode === 'message-actions' || mode === 'plan') {
+    if (mode === 'bigmart' || mode === 'proposal-run' || mode === 'proposal-fail' || mode === 'proposal-reopen' || mode === 'result-delivery' || mode === 'chart-result' || mode === 'chart-time' || mode === 'message-actions' || mode === 'plan' || mode === 'plan-step') {
       if (mode === 'plan') {
         await call('Runtime.evaluate', { expression: '(() => { const viewport = document.querySelector(".chat-transcript"); viewport.dispatchEvent(new WheelEvent("wheel", { bubbles: true })); viewport.scrollTop = 0; })()' });
         await pause(300);
@@ -259,4 +275,4 @@ async function inspect() {
 inspect().catch(error => {
   process.stderr.write(`${error}\n`);
   process.exitCode = 1;
-}).finally(() => chrome.kill());
+}).finally(() => { chrome.kill(); vite?.kill(); });
