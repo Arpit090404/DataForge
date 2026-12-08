@@ -12,7 +12,7 @@ import { conversationError, conversationErrorCode } from './conversations';
 type PlanStep = { step_id: string; title: string; intended_outcome: string; depends_on_step_ids: string[] };
 type DraftStep = { key: string; step_id: string | null; title: string; intended_outcome: string; depends_on: string[] };
 type DraftInput = { schema_version: 1; expected_plan_digest: string | null; reason: string; steps: DraftStep[] };
-type PlanDraft = { id: string; status: 'proposed' | 'accepted' | 'rejected' | 'cancelled' | 'superseded'; input: DraftInput; created_at: string };
+type PlanDraft = { id: string; source: 'analyst' | 'model'; origin_turn_id: string | null; status: 'proposed' | 'accepted' | 'rejected' | 'cancelled' | 'superseded'; input: DraftInput; created_at: string };
 type PlanRevision = { id: string; version: number; digest: string; status: 'accepted' | 'superseded'; steps: PlanStep[]; created_at: string };
 export type PlanState = {
   schema_version: 1; conversation_id: string; investigation_id: string;
@@ -124,7 +124,7 @@ function PlanEditor({ state, busy, onClose, onSave }: { state: PlanState; busy: 
   </DialogContent></Dialog>;
 }
 
-export function InvestigationPlan({ plan, resultStepIds, onViewResult }: { plan: ReturnType<typeof useInvestigationPlan>; resultStepIds: string[]; onViewResult: (stepId: string) => void }) {
+export function InvestigationPlan({ plan, resultStepIds, onViewResult, onGenerate }: { plan: ReturnType<typeof useInvestigationPlan>; resultStepIds: string[]; onViewResult: (stepId: string) => void; onGenerate?: () => void }) {
   const { state, investigation, busy, error, mutate } = plan;
   const [editing, setEditing] = useState(false);
   const [objectiveEdit, setObjectiveEdit] = useState(false);
@@ -145,10 +145,12 @@ export function InvestigationPlan({ plan, resultStepIds, onViewResult }: { plan:
       status: historical ? 'historical' : investigation?.plan_steps.find(item => item.id === step.step_id)?.status ?? 'proposed' }));
   const done = steps.filter(step => step.status === 'succeeded').length;
   const inactive = state.investigation_status === 'archived' || state.investigation_status === 'completed';
+  const canGenerate = !!onGenerate && !inactive && !busy && state.model_requests_used < state.model_requests_limit && state.revisions.length < state.revisions_limit;
   return <section className="investigation-plan" aria-label="Investigation plan" data-slot="investigation-plan">
     <div className="investigation-plan-topline"><span className="investigation-plan-eyebrow">Investigation</span>
       <DropdownMenu><DropdownMenuTrigger render={<Button type="button" variant="ghost" size="xs" aria-label="Plan actions"/>}><Ellipsis/></DropdownMenuTrigger>
         <DropdownMenuContent align="end">
+          {canGenerate && <DropdownMenuItem onClick={onGenerate}>Suggest plan with Codex</DropdownMenuItem>}
           {!inactive && <DropdownMenuItem onClick={() => setEditing(true)}><Pencil/> {current ? 'Revise plan' : 'Draft plan'}</DropdownMenuItem>}
           {!inactive && <DropdownMenuItem onClick={() => { setObjectiveText(state.objective); setObjectiveEdit(true); }}><Pencil/> Edit objective</DropdownMenuItem>}
           {draft && !inactive && <DropdownMenuItem onClick={() => void mutate('cancel_investigation_plan_draft_v1', { draftId: draft.id })}>Discard draft</DropdownMenuItem>}
@@ -163,7 +165,7 @@ export function InvestigationPlan({ plan, resultStepIds, onViewResult }: { plan:
     <Trace className="investigation-plan-trace"><TraceCollapsible defaultOpen key={draft?.id ?? displayed?.id ?? 'empty'}>
       <TraceCollapsibleTrigger><TraceLine status={draftVisible ? 'pending' : undefined}>
         <TraceIcon><Route/></TraceIcon><TraceTitle>{historical ? `Plan revision ${historical.version}` : draftVisible ? 'Proposed plan' : current ? 'Plan' : 'No plan yet'}</TraceTitle>
-        <TraceDescription>{historical ? 'Saved revision' : draftVisible ? 'Review needed' : displayed ? `${done} of ${steps.length} done` : 'Draft steps to begin'}</TraceDescription>
+        <TraceDescription>{historical ? 'Saved revision' : draftVisible ? draft?.source === 'model' ? 'Codex suggestion · Review needed' : 'Review needed' : displayed ? `${done} of ${steps.length} done` : 'Draft steps to begin'}</TraceDescription>
       </TraceLine></TraceCollapsibleTrigger>
       <TraceCollapsibleContent><Trace className="investigation-plan-steps">
         {steps.map((step, index) => <div key={step.id} className="investigation-plan-step">
@@ -186,6 +188,7 @@ export function InvestigationPlan({ plan, resultStepIds, onViewResult }: { plan:
       <Button type="button" size="small" variant="secondary" disabled={busy} onClick={() => void mutate('decide_investigation_plan_v1', { draftId: draft!.id, accept: true })}><Check/> Accept plan</Button>
     </div>}
     {!draftVisible && !current && !inactive && <Button type="button" size="small" variant="ghost" onClick={() => setEditing(true)}><Plus/> Draft plan</Button>}
+    {!draftVisible && !current && canGenerate && <Button type="button" size="small" variant="secondary" onClick={onGenerate}>Suggest plan</Button>}
     <p className="investigation-plan-limits">{state.steps_used}/{state.steps_limit} steps · {state.revisions.length}/{state.revisions_limit} revisions · {state.model_requests_used}/{state.model_requests_limit} model requests{inactive ? ' · Archived' : ''}</p>
     {error && <p className="inline-error" role="alert">{error}</p>}
     {editing && <PlanEditor key={draft?.id ?? current?.id ?? 'new'} state={state} busy={busy} onClose={() => setEditing(false)}

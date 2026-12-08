@@ -86,6 +86,22 @@ pub(super) struct EvidenceContext {
 }
 
 impl EvidenceContext {
+    pub(super) fn citations_are_selected(&self, text: &str) -> bool {
+        let mut remaining = text;
+        while let Some(start) = remaining.find("[EV-chat-") {
+            remaining = &remaining[start + 1..];
+            let Some(end) = remaining.find(']') else { return false };
+            let candidate = &remaining[..end];
+            if !self.pins.iter().any(|pin| pin.evidence_id == candidate) { return false }
+            remaining = &remaining[end + 1..];
+        }
+        true
+    }
+
+    pub(super) fn has_plan_dataset(&self, id: &str) -> bool {
+        self.pins.iter().any(|pin| matches!(&pin.selection, Selection::Dataset { id: selected } if selected == id)
+            && pin.snapshot["status"] == "current" && pin.snapshot["cached_schema"]["columns"].is_array())
+    }
     pub(super) fn notices(&self) -> Vec<EvidenceNotice> {
         self.pins.iter().map(|pin| EvidenceNotice::from_snapshot(pin.selection.clone(), &pin.snapshot)).collect()
     }
@@ -157,20 +173,25 @@ impl Pin {
 }
 
 pub(super) fn assemble(conn: &Connection, project_id: &str, id: &str, available: usize) -> Result<EvidenceContext> {
-    assemble_inner(conn, None, project_id, id, available)
+    assemble_inner(conn, None, project_id, id, available, false)
 }
 
 pub(super) fn assemble_for_analysis(conn: &Connection, project: &Path, project_id: &str, id: &str,
     available: usize) -> Result<EvidenceContext> {
-    assemble_inner(conn, Some(project), project_id, id, available)
+    assemble_inner(conn, Some(project), project_id, id, available, true)
+}
+
+pub(super) fn assemble_for_plan(conn: &Connection, project: &Path, project_id: &str, id: &str,
+    available: usize) -> Result<EvidenceContext> {
+    assemble_inner(conn, Some(project), project_id, id, available, false)
 }
 
 fn assemble_inner(conn: &Connection, analysis_project: Option<&Path>, project_id: &str, id: &str,
-    available: usize) -> Result<EvidenceContext> {
+    available: usize, require_dataset: bool) -> Result<EvidenceContext> {
     let (revision, selected) = read(conn, id)?;
     let mut evidence = EvidenceContext { revision, ..EvidenceContext::default() };
     if selected.is_empty() {
-        return if analysis_project.is_some() {
+        return if require_dataset {
             Err(error("conversation_analyze_context", "Attach a current dataset before requesting a typed analysis."))
         } else { Ok(evidence) };
     }
@@ -219,7 +240,7 @@ fn assemble_inner(conn: &Connection, analysis_project: Option<&Path>, project_id
         evidence.markdown.push_str(&block);
         evidence.pins.push(pin);
     }
-    if analysis_project.is_some() && eligible_datasets == 0 {
+    if require_dataset && eligible_datasets == 0 {
         return Err(error("conversation_analyze_context", "Attach a current dataset before requesting a typed analysis."));
     }
     Ok(evidence)

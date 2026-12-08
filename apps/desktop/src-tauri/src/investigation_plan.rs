@@ -67,6 +67,8 @@ fn draft_status(value: &str) -> rusqlite::Result<DraftStatus> {
 #[derive(Debug, Serialize)]
 pub(super) struct PlanDraft {
     id: String,
+    source: String,
+    origin_turn_id: Option<String>,
     status: DraftStatus,
     objective_revision_id: String,
     input: DraftInput,
@@ -88,7 +90,7 @@ pub(super) struct PlanRevision {
 #[derive(Debug, Serialize)]
 pub(crate) struct PlanState {
     schema_version: u32,
-    conversation_id: String,
+    pub(crate) conversation_id: String,
     investigation_id: String,
     investigation_status: InvestigationStatus,
     objective: String,
@@ -103,6 +105,36 @@ pub(crate) struct PlanState {
     revisions: Vec<PlanRevision>,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct RequestBinding {
+    pub objective: String,
+    pub objective_revision_id: String,
+    pub plan_digest: Option<String>,
+    pub accepted_steps_json: Option<String>,
+}
+
+pub(crate) fn request_binding(conn: &Connection, project_id: &str, conversation_id: &str) -> Result<RequestBinding> {
+    let investigation_id = owner(conn, project_id, conversation_id)?;
+    ensure_editable(conn, &investigation_id)?;
+    let (objective, objective_revision_id) = objective(conn, &investigation_id)?;
+    let current = current(conn, conversation_id)?;
+    let revisions = current.as_ref().map_or(0, |item| item.1);
+    if revisions >= MAX_PLAN_REVISIONS { return Err(error("plan_revision_limit", "This plan reached its 16-revision limit.")); }
+    let used: i64 = conn.query_row("SELECT COUNT(*) FROM investigation_plan_requests WHERE investigation_id=?1", [&investigation_id], |r| r.get(0))
+        .map_err(|_| storage_error())?;
+    if used >= MAX_MODEL_REQUESTS { return Err(error("plan_request_limit", "This investigation reached its 8-request model limit.")); }
+    let (plan_digest, accepted_steps_json) = if let Some((_,_,digest,snapshot)) = current {
+        (Some(digest), Some(serde_json::to_string(&snapshot.steps).map_err(|_| storage_error())?))
+    } else { (None,None) };
+    Ok(RequestBinding { objective, objective_revision_id, plan_digest, accepted_steps_json })
+}
+
+pub(crate) fn migrate_v24_to_v25(conn: &Connection) -> Result<()> {
+    conn.execute_batch("ALTER TABLE investigation_plan_drafts ADD COLUMN source TEXT NOT NULL DEFAULT 'analyst';
+        ALTER TABLE investigation_plan_drafts ADD COLUMN origin_turn_id TEXT REFERENCES conversation_turns(id);")
+        .map_err(|_| storage_error())
+}
+
 pub(crate) fn create_tables(conn: &Connection) -> Result<()> {
     conn.execute_batch("CREATE TABLE IF NOT EXISTS investigation_plans (
             conversation_id TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
@@ -113,7 +145,8 @@ pub(crate) fn create_tables(conn: &Connection) -> Result<()> {
             objective_revision_id TEXT NOT NULL REFERENCES investigation_objectives(id),
             base_digest TEXT, content_json TEXT NOT NULL,
             status TEXT NOT NULL CHECK(status IN ('proposed','accepted','rejected','cancelled','superseded')),
-            created_at TEXT NOT NULL, decided_at TEXT, accepted_revision_id TEXT);
+            created_at TEXT NOT NULL, decided_at TEXT, accepted_revision_id TEXT,
+            source TEXT NOT NULL DEFAULT 'analyst', origin_turn_id TEXT REFERENCES conversation_turns(id));
         CREATE INDEX IF NOT EXISTS investigation_plan_drafts_order ON investigation_plan_drafts(conversation_id,created_at,id);
         CREATE TABLE IF NOT EXISTS investigation_plan_revisions (
             id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL REFERENCES investigation_plans(conversation_id) ON DELETE CASCADE,
@@ -241,13 +274,13 @@ pub(crate) fn get(project: &Path, project_id: &str, conversation_id: &str) -> Re
     let investigation_status: InvestigationStatus = serde_json::from_str(&format!("\"{investigation_status}\""))
         .map_err(|_| storage_error())?;
     let (objective,objective_revision_id) = objective(&conn,&investigation_id)?;
-    let mut drafts = conn.prepare("SELECT id,status,objective_revision_id,content_json,created_at,decided_at
+    let mut drafts = conn.prepare("SELECT id,status,objective_revision_id,content_json,created_at,decided_at,source,origin_turn_id
         FROM investigation_plan_drafts WHERE conversation_id=?1 ORDER BY created_at,id")
         .map_err(|_| storage_error())?;
     let drafts = drafts.query_map([conversation_id], |r| {
         let body: String = r.get(3)?;
         let status: String = r.get(1)?;
-        Ok(PlanDraft { id:r.get(0)?, status:draft_status(&status)?, objective_revision_id:r.get(2)?,
+        Ok(PlanDraft { id:r.get(0)?, source:r.get(6)?, origin_turn_id:r.get(7)?, status:draft_status(&status)?, objective_revision_id:r.get(2)?,
             input:serde_json::from_str(&body).map_err(|_| rusqlite::Error::InvalidQuery)?,
             created_at:r.get(4)?, decided_at:r.get(5)? })
     }).map_err(|_| storage_error())?.collect::<rusqlite::Result<Vec<_>>>().map_err(|_| storage_error())?;
@@ -294,6 +327,41 @@ pub(crate) fn propose(project: &Path, project_id: &str, conversation_id: &str, i
         .map_err(|_| storage_error())?;
     tx.commit().map_err(|_| storage_error())?;
     get(project,project_id,conversation_id)
+}
+
+pub(crate) fn propose_model_in_tx(conn: &Connection, project_id: &str, conversation_id: &str,
+    turn_id: &str, binding: &RequestBinding, input: DraftInput) -> Result<()> {
+    let investigation_id = owner(conn, project_id, conversation_id)?;
+    let (objective_text, objective_revision_id) = objective(conn, &investigation_id)?;
+    let current = current(conn, conversation_id)?;
+    if objective_text != binding.objective || objective_revision_id != binding.objective_revision_id ||
+        current.as_ref().map(|item| item.2.as_str()) != binding.plan_digest.as_deref() ||
+        input.expected_plan_digest.as_deref() != binding.plan_digest.as_deref() {
+        return Err(error("plan_changed", "The objective or accepted plan changed. Review a fresh disclosure."));
+    }
+    let status: String = conn.query_row("SELECT status FROM investigations WHERE id=?1", [&investigation_id], |r| r.get(0))
+        .map_err(|_| storage_error())?;
+    if !matches!(status.as_str(), "draft" | "active" | "awaiting_review") {
+        return Err(error("investigation_inactive", "This investigation can no longer receive plan drafts."));
+    }
+    let active_steps: i64 = conn.query_row("SELECT COUNT(*) FROM plan_steps WHERE investigation_id=?1 AND run_status IN ('authorized','running','cancel_requested')",
+        [&investigation_id], |r| r.get(0)).map_err(|_| storage_error())?;
+    if active_steps > 0 { return Err(error("step_busy", "Finish active analysis before proposing a new plan.")); }
+    validate_input(&input, current.as_ref().map(|item| &item.3))?;
+    let used: i64 = conn.query_row("SELECT COUNT(*) FROM plan_steps WHERE investigation_id=?1", [&investigation_id], |r| r.get(0))
+        .map_err(|_| storage_error())?;
+    if used + input.steps.iter().filter(|step| step.step_id.is_none()).count() as i64 > MAX_PLAN_STEPS as i64 {
+        return Err(error("plan_step_limit", "This investigation reached its 12-step lifetime limit."));
+    }
+    let timestamp = now();
+    conn.execute("UPDATE investigation_plan_drafts SET status='superseded',decided_at=?1 WHERE conversation_id=?2 AND status='proposed'",
+        params![timestamp,conversation_id]).map_err(|_| storage_error())?;
+    let body = serde_json::to_string(&input).map_err(|_| storage_error())?;
+    conn.execute("INSERT INTO investigation_plan_drafts(id,conversation_id,objective_revision_id,base_digest,content_json,status,created_at,source,origin_turn_id)
+        VALUES(?1,?2,?3,?4,?5,'proposed',?6,'model',?7)",
+        params![Uuid::new_v4().to_string(),conversation_id,objective_revision_id,input.expected_plan_digest,body,timestamp,turn_id])
+        .map_err(|_| storage_error())?;
+    Ok(())
 }
 
 pub(crate) fn decide(project: &Path, project_id: &str, conversation_id: &str, draft_id: &str, accept: bool) -> Result<PlanState> {
@@ -471,6 +539,23 @@ mod tests {
     }
 
     #[test]
+    fn schema_24_drafts_migrate_with_analyst_provenance() {
+        let (root,project,pid) = fixture();
+        let plan = create(&project,&pid,"Study","Find totals").unwrap();
+        propose(&project,&pid,&plan.conversation_id,input(None,vec![step("a",None,&[])])).unwrap();
+        let conn = db(&project).unwrap();
+        conn.execute_batch("ALTER TABLE investigation_plan_drafts DROP COLUMN origin_turn_id;
+            ALTER TABLE investigation_plan_drafts DROP COLUMN source;
+            PRAGMA user_version=24;").unwrap();
+        drop(conn);
+        crate::open_project_inner(project.to_str().unwrap()).unwrap();
+        let state = get(&project,&pid,&plan.conversation_id).unwrap();
+        assert_eq!(state.drafts[0].source,"analyst");
+        assert!(state.drafts[0].origin_turn_id.is_none());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn plan_acceptance_is_durable_inert_and_conversation_scoped() {
         let (root,project,pid) = fixture();
         let first = create(&project,&pid,"Study","Find totals").unwrap();
@@ -614,7 +699,7 @@ mod tests {
         let count: i64 = conn.query_row("SELECT COUNT(*) FROM investigation_plans",[],|r|r.get(0)).unwrap();
         assert_eq!(count,0);
         let version: i64 = conn.pragma_query_value(None,"user_version",|r|r.get(0)).unwrap();
-        assert_eq!(version,24);
+        assert_eq!(version,crate::SCHEMA_VERSION);
         drop(conn);
         fs::remove_dir_all(root).unwrap();
     }
