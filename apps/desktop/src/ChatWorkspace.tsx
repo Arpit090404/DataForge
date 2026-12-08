@@ -165,7 +165,7 @@ export function ChatWorkspace({ chat, datasets, onAddSource, onNavigateEvidence,
   const context = useChatContext(active?.project_id, active?.id);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [contextError, setContextError] = useState<string>();
-  const [disclosure, setDisclosure] = useState<{ id: string; question: string; mode: 'ask' | 'analyze'; regenerateFrom?: string } | null>(null);
+  const [disclosure, setDisclosure] = useState<{ id: string; question: string; mode: 'ask' | 'analyze' | 'plan'; regenerateFrom?: string; originalDraft?: string } | null>(null);
   const [mode, setMode] = useState<'ask' | 'analyze' | 'investigate'>('ask');
   const [atBottom, setAtBottom] = useState(true);
   const [model, setModel] = useState<{ id: string; label: string }>();
@@ -356,7 +356,7 @@ export function ChatWorkspace({ chat, datasets, onAddSource, onNavigateEvidence,
           <MessageScrollerViewport ref={viewport} className="chat-transcript" tabIndex={0} aria-label="Conversation messages">
             <MessageScrollerContent ref={thread} className="chat-thread">
               {plan.state && <MessageScrollerItem messageId={`plan-${plan.state.investigation_id}`}>
-                <InvestigationPlan plan={plan} resultStepIds={proposals.items.filter(item => item.run_status === 'succeeded' && item.preview && item.step_id).map(item => item.step_id!)} onViewResult={stepId => {
+                <InvestigationPlan plan={plan} resultStepIds={proposals.items.filter(item => item.run_status === 'succeeded' && item.preview && item.step_id).map(item => item.step_id!)} onGenerate={plan.state && !reply && !chat.pending ? () => setDisclosure({ id: active.id, question: chat.draft.trim() ? chat.draft : 'Propose an ordered plan for the current investigation objective.', originalDraft: chat.draft, mode: 'plan' }) : undefined} onViewResult={stepId => {
                   document.querySelector(`[data-plan-step-id="${stepId}"]`)?.scrollIntoView({ behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth', block: 'center' });
                 }}/>
               </MessageScrollerItem>}
@@ -425,7 +425,7 @@ export function ChatWorkspace({ chat, datasets, onAddSource, onNavigateEvidence,
       <form className="chat-composer" onSubmit={event => {
         event.preventDefault();
         if (mode === 'investigate' && canSave) {
-          if (plan.state) save();
+          if (plan.state) setDisclosure({ id: active.id, question: chat.draft, mode: 'plan' });
           else chat.createPlan(chat.draft, () => chat.setDraft(''), cause => setContextError(conversationError(cause)));
         } else if (canSend) {
           setDisclosure({ id: active.id, question: chat.draft, mode });
@@ -439,7 +439,7 @@ export function ChatWorkspace({ chat, datasets, onAddSource, onNavigateEvidence,
           ? 'Analyze requests a typed rows or grouped summary proposal. You approve and run it separately.'
           : 'Attach a dataset as selected context to request a typed analytical proposal.'}</p>}
         {mode === 'investigate' && <p className="chat-mode-hint">{plan.state
-          ? 'Plan changes stay local. Use the plan actions above to edit or review steps; notes are saved in this conversation.'
+          ? 'Ask Codex to suggest an inert plan from the objective and selected context. Review the exact disclosure before sending.'
           : draftAttachments.length ? 'Describe an objective to start a local investigation. Current attachments stay in this conversation.'
             : 'Describe an objective to start a local investigation. No model request or analysis will run.'}</p>}
         <InputGroup>
@@ -450,7 +450,7 @@ export function ChatWorkspace({ chat, datasets, onAddSource, onNavigateEvidence,
             }}/>
           </InputGroupAddon>}
           <InputGroupTextarea ref={composer} aria-label="Message" className="p-3" maxLength={mode === 'investigate' && !plan.state ? 4000 : 16384} value={chat.draft}
-            readOnly={chat.pending} placeholder={mode === 'investigate' ? plan.state ? 'Write a local investigation note…' : 'Describe your investigation objective…' : mode === 'analyze' ? 'Ask for a typed analysis using selected context…' : 'Ask a question or write a note…'}
+            readOnly={chat.pending} placeholder={mode === 'investigate' ? plan.state ? 'Ask for an investigation plan…' : 'Describe your investigation objective…' : mode === 'analyze' ? 'Ask for a typed analysis using selected context…' : 'Ask a question or write a note…'}
             onChange={event => chat.setDraft(event.target.value)}
             onKeyDown={event => {
               if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return;
@@ -488,8 +488,8 @@ export function ChatWorkspace({ chat, datasets, onAddSource, onNavigateEvidence,
             {reply ? <InputGroupButton ref={stopButton} size="icon-sm" className="rounded-full" variant="default" aria-label={reply.stopping ? 'Stopping…' : 'Stop reply'}
               title="Stop reply" disabled={!reply.ready || reply.stopping} onClick={() => void chat.stopReply()}>
               <Square aria-hidden="true"/>
-            </InputGroupButton> : <InputGroupButton size="icon-sm" className="rounded-full" type="submit" variant="default" aria-label={mode === 'investigate' ? plan.state ? 'Save investigation note' : 'Start investigation' : 'Send to Codex'}
-              title={mode === 'investigate' ? plan.state ? 'Save note locally' : 'Start local investigation' : 'Review and send to Codex'} disabled={mode === 'investigate' ? !canSave : !canSend}>
+            </InputGroupButton> : <InputGroupButton size="icon-sm" className="rounded-full" type="submit" variant="default" aria-label={mode === 'investigate' ? plan.state ? 'Review plan disclosure' : 'Start investigation' : 'Send to Codex'}
+              title={mode === 'investigate' ? plan.state ? 'Review plan disclosure' : 'Start local investigation' : 'Review and send to Codex'} disabled={mode === 'investigate' ? !canSave || !!plan.state && (plan.state.model_requests_used >= plan.state.model_requests_limit || plan.state.revisions.length >= plan.state.revisions_limit) : !canSend}>
               <ArrowUp aria-hidden="true"/>
             </InputGroupButton>}
           </InputGroupAddon>
@@ -507,7 +507,7 @@ export function ChatWorkspace({ chat, datasets, onAddSource, onNavigateEvidence,
       onAuthorize={(grant, reloadOff) => {
         if (chat.startReply(active.id, disclosure.question, grant, reloadOff,
           (grant.evidence ?? []).map(evidence => context.value?.selected.find(item => contextKey(item.selection) === contextKey(evidence.selection))?.label ?? evidence.selection.kind),
-          disclosure.regenerateFrom ? '' : disclosure.question, context.refresh)) {
+          disclosure.originalDraft ?? (disclosure.regenerateFrom ? '' : disclosure.question), context.refresh)) {
           followBottom.current = true;
           setHiddenDraftToken(grant.token);
           setDisclosure(null);

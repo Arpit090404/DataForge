@@ -1,6 +1,6 @@
 # ADR 0014: Analyst-directed multi-step investigations
 
-- Status: Accepted for Phase 8; host-only Phase 8.2 plan persistence implemented. Later model and UI contracts remain planned.
+- Status: Accepted for Phase 8; Phase 8.2 persistence, Phase 8.3 planning UI, and Phase 8.4.1 guarded model plan drafts implemented. Planned-step execution remains planned.
 - Date: 2026-12-08
 
 ## Decision
@@ -9,7 +9,9 @@ Phase 8.2 creates a dedicated investigation and conversation together. Ordinary 
 
 Extend the existing project-owned investigation and its linked conversation with versioned, analyst-accepted plans and checked earlier-step dependencies. Codex exec may suggest a plan, a typed `rows`/`group` operation, a revision, or a final interpretation, but it cannot accept a plan, approve or run an operation, request the next model turn, or complete an investigation. Every provider turn receives its own exact disclosure and fresh ADR 0003 admission; every operation retains the separate Phase 7.5 approval and Run path. The Rust host owns revisions, limits, transitions, citations, and recovery. [Phase 8 specification](../MULTI_STEP_INVESTIGATIONS.md) defines the contract and gates.
 
-This makes the investigation's durable plan and evidence authoritative rather than provider chat history or an autonomous loop. Existing `plan_steps`, objective revisions, typed DuckDB executions, stable evidence, and saved result views supply the operational record. Schema 24 adds immutable whole-plan revision identity and checked dependencies; binding proposal claim to an existing plan step remains for Phase 8.3. Ordinary Ask/Analyze keeps its current create-on-Run path. Step and provider-request budgets apply to the dedicated planned investigation and its conversation; other investigations retain their current limits and behavior.
+This makes the investigation's durable plan and evidence authoritative rather than provider chat history or an autonomous loop. Existing `plan_steps`, objective revisions, typed DuckDB executions, stable evidence, and saved result views supply the operational record. Schema 24 adds immutable whole-plan revision identity and checked dependencies; binding proposal claim to an existing plan step remains for a later Phase 8 operation milestone. Ordinary Ask/Analyze keeps its current create-on-Run path. Step and provider-request budgets apply to the dedicated planned investigation and its conversation; other investigations retain their current limits and behavior.
+
+Phase 8.4.1 adds schema 25 draft provenance (`source` and originating turn) and a strict `plan` provider response. The provider can suggest only inert draft steps; the host validates selected current dataset capabilities, ordered dependencies, objective and plan identity, and lifetime limits before saving. Plan acceptance remains separate and grants no operation authority.
 
 ## Considered options
 

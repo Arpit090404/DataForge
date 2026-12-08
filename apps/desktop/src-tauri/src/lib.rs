@@ -18,7 +18,7 @@ mod conversation;
 #[cfg(test)]
 mod conversation_rpc;
 
-const SCHEMA_VERSION: i64 = 24;
+const SCHEMA_VERSION: i64 = 25;
 const MAX_SCAN_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_SCAN_ROWS: usize = 20_000;
 const MAX_COLUMNS: usize = 128;
@@ -116,6 +116,7 @@ fn db(project: &Path) -> Result<Connection> {
         if current < 22 { conversation::proposal::create_delivery_columns(&conn)?; }
         if current < 23 { conversation::chart::create_tables(&conn)?; }
         if current < 24 { investigation::plan::create_tables(&conn)?; }
+        if current == 24 { investigation::plan::migrate_v24_to_v25(&conn)?; }
         conn.pragma_update(None, "user_version", SCHEMA_VERSION).map_err(|_| storage_error())?;
         conn.execute_batch("COMMIT").map_err(|_| storage_error())?;
     } else if version != SCHEMA_VERSION {
