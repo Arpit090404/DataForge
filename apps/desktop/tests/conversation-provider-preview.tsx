@@ -11,7 +11,8 @@ import { useConversations, type ConversationMessage, type ConversationTurn } fro
 const fixtureMode = new URLSearchParams(location.search);
 const bigmartMode = fixtureMode.has('bigmart') || fixtureMode.has('analyze-invalid');
 const planStepMode = fixtureMode.has('plan-step');
-const planMode = fixtureMode.has('plan') || planStepMode;
+const planProgressMode = fixtureMode.has('plan-progress');
+const planMode = fixtureMode.has('plan') || planStepMode || planProgressMode;
 const planCreateMode = fixtureMode.has('plan-create');
 const plannedId = 'planned-conversation';
 let planCreated = false;
@@ -29,6 +30,7 @@ const attachments: ContextOption[] = [
 ];
 const savedContext = new Map<string, ContextSelection[]>();
 if (fixtureMode.has('sent-attachment')) savedContext.set(id, [{ kind: 'notebook_cell', id: 'cell' }]);
+if (planProgressMode) savedContext.set(id, [{ kind: 'analytical_result', id: 'result' }]);
 if (fixtureMode.has('preflight')) savedContext.set(id, [{ kind: 'notebook_cell', id: 'cell' }]);
 if (fixtureMode.has('attachment-wrap')) savedContext.set(id, attachments.map(item => item.selection));
 if (fixtureMode.has('analyze')) savedContext.set(id, [{ kind: 'dataset', id: 'dataset' }]);
@@ -49,7 +51,7 @@ if (fixtureMode.has('citations')) {
       { evidence_id: unsupportedId, verified: false, selection: null, label: null, status: null },
     ] }];
 }
-const proposalMode = ['proposals', 'proposal-run', 'proposal-cancel', 'proposal-fail', 'proposal-reopen', 'result-delivery', 'result-historical', 'result-partial', 'chart-result', 'chart-time', 'message-actions', 'plan', 'plan-step'].some(mode => fixtureMode.has(mode));
+const proposalMode = ['proposals', 'proposal-run', 'proposal-cancel', 'proposal-fail', 'proposal-reopen', 'result-delivery', 'result-historical', 'result-partial', 'chart-result', 'chart-time', 'message-actions', 'plan', 'plan-step', 'plan-progress'].some(mode => fixtureMode.has(mode));
 if (proposalMode) {
   turns = [{ id: 'proposal-turn', conversation_id: id, status: 'completed', sequence: 1, schema_version: 1, created_at: now, updated_at: now }];
   messages = [{ id: 'proposal-answer', conversation_id: id, turn_id: 'proposal-turn', role: 'assistant', status: 'saved', sequence: 1,
@@ -120,6 +122,11 @@ let planState: PlanState = {
     steps: [{ step_id: 'step-1', title: 'Group revenue', intended_outcome: 'Sum sales by category.', depends_on_step_ids: [] },
       { step_id: 'step-2', title: 'Inspect leaders', intended_outcome: 'Compare the largest categories.', depends_on_step_ids: ['step-1'] }] }],
 };
+if (planProgressMode) planState = { ...planState, recommendations: [{ id: 'recommendation-1', turn_id: 'proposal-turn', revision_id: 'revision-1',
+  kind: 'continue', rationale: `The saved totals support inspecting category leaders [${evidenceId}].`,
+  evidence_ids: [evidenceId], target_step_id: 'step-2', proposal_id: null, draft_id: null, status: 'pending', created_at: now }] };
+if (planProgressMode) messages = messages.map(message => ({ ...message, citations: [{ evidence_id: evidenceId,
+  verified: true, selection: { kind: 'analytical_result' as const, id: 'result' }, label: 'Regional totals', status: 'current' }] }));
 Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (value: string) => { clipboardText = value; } } });
 
 function persistUser(text: string, status: ConversationTurn['status'], turnId = 'turn-' + turns.length) {
@@ -139,7 +146,7 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
   unregisterCallback: (handle: number) => callbacks.delete(handle),
   invoke: async (command: string, args?: Record<string, unknown>) => {
     const localResultCommand = ['get_execution_result', 'publish_investigation_evidence_result_v1', 'attach_investigation_evidence_v1'].includes(command);
-    const planCommand = command.includes('investigation_plan') || command === 'get_investigation_v1' || command === 'revise_investigation_objective_v1';
+    const planCommand = command.includes('investigation_plan') || command === 'decide_investigation_recommendation_v1' || command === 'get_investigation_v1' || command === 'revise_investigation_objective_v1';
     if (command !== 'probe_audit_codex_v1' && !localResultCommand && !planCommand && args?.projectId !== projectId) throw Error('Wrong fixture project');
     if (command !== 'probe_audit_codex_v1' && command !== 'list_conversations_v1' && !localResultCommand && !planCommand && args?.id !== id && args?.id !== other.id && args?.id !== plannedId) throw Error('Wrong fixture conversation');
     switch (command) {
@@ -175,6 +182,13 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
         planState = { ...planState, drafts: planState.drafts.map(item => item.id === draft.id ? { ...item, status: accepted ? 'accepted' as const : 'rejected' as const } : item),
           revisions: next ? [...planState.revisions.map(item => ({ ...item, status: 'superseded' as const })), next] : planState.revisions,
           objective_stale: accepted ? false : planState.objective_stale };
+        return planState;
+      }
+      case 'decide_investigation_recommendation_v1': {
+        if (!planProgressMode || args?.conversationId !== id || args?.recommendationId !== 'recommendation-1' ||
+          planState.recommendations?.[0]?.status !== 'pending') throw Error('Wrong recommendation decision');
+        planState = { ...planState, recommendations: planState.recommendations?.map(item => ({ ...item,
+          status: args?.accept ? 'accepted' as const : 'rejected' as const })) };
         return planState;
       }
       case 'cancel_investigation_plan_draft_v1':
@@ -262,7 +276,10 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
         return { result_id: proposals[0].result_id, notebooks: [{ notebook_id: 'notebook-1', block_id: 'block-1' }] };
       }
       case 'get_conversation_context_state_v1': return { selected: selectedContext(String(args?.id)), limit: 8 };
-      case 'get_conversation_turn_evidence_v1': return bigmartMode ? [{ evidence_id: evidenceId,
+      case 'get_conversation_turn_evidence_v1': return planProgressMode ? [{ evidence_id: evidenceId,
+        selection: { kind: 'analytical_result', id: 'result' }, current_status: 'current',
+        snapshot: { status: 'current', name: 'Regional totals', limitations: [], table: resultPreview } }]
+        : bigmartMode ? [{ evidence_id: evidenceId,
         selection: { kind: 'dataset', id: 'dataset' }, current_status: 'current',
         snapshot: { status: 'current', name: 'BigMart_Sales.csv', limitations: [],
           cached_schema: { columns: [{ name: 'Item_Type', data_type: 'text' }, { name: 'Item_Outlet_Sales', data_type: 'decimal' }] } } }]
@@ -454,6 +471,22 @@ if (fixtureMode.has('verify')) {
   }
 
   void (async () => {
+    if (planProgressMode) {
+      await waitFor('saved progress recommendation', () => document.querySelector('[data-slot="investigation-recommendation"]'));
+      check(document.body.textContent?.includes('The saved totals support inspecting category leaders') &&
+        !!button('Accept recommendation') && !!button('Regional totals, Session result citation') && dispatches === 0,
+        'Recommendation or its linked result citation was not rendered inertly');
+      if (fixtureMode.has('inspect-initial')) return;
+      button('Accept recommendation')?.click();
+      await waitFor('accepted progress recommendation', () => planState.recommendations?.[0]?.status === 'accepted' &&
+        document.querySelector('[data-slot="investigation-recommendation"]')?.textContent?.includes('accepted'));
+      check(planState.revisions.length === 1 && dispatches === 0, 'Recommendation acceptance changed the plan or sent inference');
+      button('Plan actions')?.click();
+      (await waitFor('evaluate progress action', () => menuItem('Evaluate progress with Codex'))).click();
+      await waitFor('progress disclosure', () => document.querySelector('pre[aria-label="Message to send"]')?.textContent?.includes('Evaluate the completed investigation steps'));
+      check(button('Authorize and send')?.disabled && dispatches === 0, 'Progress request bypassed exact disclosure consent');
+      return;
+    }
     if (planStepMode) {
       await waitFor('eligible plan step', () => button('Suggest operation'));
       check(dispatches === 0 && proposals.length === 1, 'Plan step sent inference automatically');

@@ -14,7 +14,7 @@ export function ConversationDisclosureDialog({ projectId, id, question, mode, ta
   projectId: string;
   id: string;
   question: string;
-  mode: 'ask' | 'analyze' | 'plan' | 'step_proposal';
+  mode: 'ask' | 'analyze' | 'plan' | 'step_proposal' | 'progress';
   targetStepId?: string;
   regeneration?: boolean;
   contextItems: ContextOption[];

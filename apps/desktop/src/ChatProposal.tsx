@@ -47,9 +47,10 @@ function detail(label: string, value: string, muted = false) {
   </div>;
 }
 
-export function ChatProposal({ proposal, projectId, datasetName, planStepTitle, busy, starting, cancelling, arrival, resultArrival, onDecide, onRun, onCancel,
+export function ChatProposal({ proposal, projectId, datasetName, planStepTitle, recommendationStatus, busy, starting, cancelling, arrival, resultArrival, onDecide, onRun, onCancel,
   onDiscuss, onPublished, onNotebook, onOpenSessionResult, onPreviewLoaded }: {
-  proposal: AnalyticalProposal; projectId: string; datasetName: string; planStepTitle?: string; busy: boolean; starting: boolean; cancelling: boolean;
+  proposal: AnalyticalProposal; projectId: string; datasetName: string; planStepTitle?: string;
+  recommendationStatus?: 'pending' | 'accepted' | 'rejected' | 'invalidated'; busy: boolean; starting: boolean; cancelling: boolean;
   arrival?: boolean; resultArrival?: boolean;
   onDecide: (proposal: AnalyticalProposal, approve: boolean) => void;
   onRun: (proposal: AnalyticalProposal) => void; onCancel: (proposal: AnalyticalProposal) => void;
@@ -70,7 +71,7 @@ export function ChatProposal({ proposal, projectId, datasetName, planStepTitle, 
     <ItemMedia variant="icon"><ClipboardCheck aria-hidden="true"/></ItemMedia>
     <ItemContent className="min-w-0 basis-64">
       <ItemTitle className="flex-wrap">{label} <span className="chat-proposal-status" role="status" aria-live="polite">{status}</span></ItemTitle>
-      {!completed && <ItemDescription className="line-clamp-none">{planStepTitle ? `Plan step: ${planStepTitle}. ` : ''}Analytical proposal · analysis runs only when you select Run.</ItemDescription>}
+      {!completed && <ItemDescription className="line-clamp-none">{planStepTitle ? `Plan step: ${planStepTitle}. ` : ''}{recommendationStatus === 'pending' ? 'Review the progress recommendation first. ' : ''}Analytical proposal · analysis runs only when you select Run.</ItemDescription>}
       <Collapsible key={completed ? 'completed' : 'open'} defaultOpen={!completed} className="chat-operation-details">
         {completed && <CollapsibleTrigger render={<Button variant="ghost" size="xs" className="chat-operation-trigger" />}>
           Operation details <ChevronDown aria-hidden="true"/>
@@ -90,7 +91,7 @@ export function ChatProposal({ proposal, projectId, datasetName, planStepTitle, 
       </Collapsible>
       {proposal.status === 'pending' && <ItemActions className="mt-3 flex-wrap">
         <Button size="small" variant="secondary" disabled={busy} onClick={() => onDecide(proposal, false)}>Reject</Button>
-        <Button size="small" variant="primary" disabled={busy} onClick={() => onDecide(proposal, true)}>Approve</Button>
+        <Button size="small" variant="primary" disabled={busy || (recommendationStatus !== undefined && recommendationStatus !== 'accepted')} onClick={() => onDecide(proposal, true)}>Approve</Button>
       </ItemActions>}
       {proposal.status === 'approved' && !proposal.run_status && <ItemActions className="mt-3 flex-wrap">
         <Button size="small" variant="primary" disabled={busy || starting} onClick={() => onRun(proposal)}>Run analysis</Button>

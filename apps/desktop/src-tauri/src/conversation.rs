@@ -468,7 +468,7 @@ mod tests {
         let old = investigation::create(&fixture.path, "Existing investigation", "Compare samples").unwrap();
         let conn = db(&fixture.path).unwrap();
         conn.execute_batch(
-            "DROP TABLE conversation_proposals;
+            "DROP TABLE investigation_recommendations; DROP TABLE conversation_proposals;
              DROP TABLE investigation_plan_requests; DROP TABLE investigation_plan_revisions;
              DROP TABLE investigation_plan_drafts; DROP TABLE investigation_plans;
              DROP TABLE conversation_messages; DROP TABLE conversation_turns;

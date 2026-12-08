@@ -24,7 +24,7 @@ struct ProposalResponse {
 
 #[derive(Debug, Serialize)]
 pub(crate) struct Proposal {
-    id: String,
+    pub(crate) id: String,
     conversation_id: String,
     turn_id: String,
     investigation_id: String,
@@ -371,6 +371,7 @@ pub(crate) fn decide(project: &Path, project_id: &str, conversation_id: &str, tu
             return Err(error("plan_changed", "The accepted plan changed. Review a fresh proposal."));
         }
     }
+    if approve { crate::investigation::plan::require_recommendation_for_artifact(&tx,project_id,conversation_id,"proposal_id",proposal_id)?; }
     let timestamp = now();
     let changed = tx.execute("UPDATE conversation_proposals SET status=?1,decision_binding=?2,decided_at=?3
         WHERE id=?4 AND conversation_id=?5 AND turn_id=?6 AND status='pending'",
@@ -423,6 +424,7 @@ pub(crate) fn run(project: &Path, project_id: &str, conversation_id: &str, turn_
     let mut conn = connected(project,project_id)?;
     let conversation = summary(&conn,project_id,conversation_id)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|_| storage_error())?;
+    crate::investigation::plan::require_recommendation_for_artifact(&tx,project_id,conversation_id,"proposal_id",proposal_id)?;
     let stored: Option<(String,String,String,String,String,Option<String>,Option<String>,Option<String>)> = tx.query_row(
         "SELECT investigation_id,dataset_id,source_fingerprint,request_json,decision_binding,
          planned_step_id,plan_revision_id,plan_revision_digest
