@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { ArrowDown, ArrowUp, ChevronDown, CircleCheck, Ellipsis, MessageSquare, Pencil, Plus, Square, Trash2 } from 'lucide-react';
+import { ArrowDown, ArrowUp, Check, ChevronDown, CircleCheck, Copy, Ellipsis, MessageSquare, Pencil, Plus, RotateCcw, Square, Trash2 } from 'lucide-react';
 import { ChatContextAttachments, ChatContextPicker } from './ChatContextPicker';
 import { CitedMarkdown, type NavigateEvidence } from './ChatCitation';
 import { ChatProposal, useChatProposals, type AnalyticalProposal } from './ChatProposal';
@@ -19,13 +20,56 @@ import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTi
 import { Input } from './components/ui/input';
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from './components/ui/prompt-input/input-group';
 import { Bubble, BubbleContent } from './components/ui/bubble';
-import { Message, MessageContent, MessageHeader } from './components/ui/message';
+import { Message, MessageContent, MessageFooter } from './components/ui/message';
+import { Tooltip, TooltipContent, TooltipTrigger } from './components/ui/tooltip';
 import { MessageScroller, MessageScrollerContent, MessageScrollerItem, MessageScrollerProvider, MessageScrollerViewport } from './components/ui/message-scroller';
 import { SidebarMenuButton, SidebarMenuItem, SidebarMenuSub, SidebarMenuSubItem } from './components/ui/sidebar';
 import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceDescription, TraceIcon, TraceLine, TraceTitle } from './components/ui/trace';
 
 type ChatActions = Conversations & { start: () => void };
 type Edit = { kind: 'rename' | 'delete'; item: ConversationSummary };
+
+function MessageAction({ label, disabled, onClick, children }: {
+  label: string; disabled?: boolean; onClick: () => void; children: ReactNode;
+}) {
+  const button = <Button type="button" variant="ghost" size="xs" className="chat-message-action" aria-label={label}
+    disabled={disabled} onClick={onClick}>{children}</Button>;
+  return <Tooltip>{disabled ? <TooltipTrigger render={<span className="chat-message-action-wrap"/>}>{button}</TooltipTrigger>
+    : <TooltipTrigger render={button}/>}<TooltipContent>{label}</TooltipContent></Tooltip>;
+}
+
+function MessageActions({ text, createdAt, user, canEdit, canRegenerate, onEdit, onRegenerate }: {
+  text: string; createdAt: string; user: boolean; canEdit: boolean; canRegenerate: boolean;
+  onEdit: () => void; onRegenerate: () => void;
+}) {
+  const [copied, setCopied] = useState(false);
+  const [copyFailed, setCopyFailed] = useState(false);
+  const timer = useRef<number | null>(null);
+  useEffect(() => () => { if (timer.current !== null) window.clearTimeout(timer.current); }, []);
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true); setCopyFailed(false);
+    } catch { setCopied(false); setCopyFailed(true); }
+    if (timer.current !== null) window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => { setCopied(false); setCopyFailed(false); }, 2000);
+  }
+  return <MessageFooter className="chat-message-footer">
+    <time dateTime={createdAt} title={new Date(createdAt).toLocaleString()}>
+      {new Date(createdAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}
+    </time>
+    <span className="chat-message-actions">
+      <MessageAction label={copyFailed ? 'Copy failed' : copied ? 'Copied' : 'Copy message'} onClick={() => void copy()}>
+        {copied ? <Check aria-hidden="true"/> : <Copy aria-hidden="true"/>}
+      </MessageAction>
+      {user ? <MessageAction label={canEdit ? 'Edit message in composer' : 'Finish the current draft to edit'}
+        disabled={!canEdit} onClick={onEdit}><Pencil aria-hidden="true"/></MessageAction>
+        : <MessageAction label={canRegenerate ? 'Regenerate as a new turn' : 'Finish the current draft to regenerate'}
+          disabled={!canRegenerate} onClick={onRegenerate}><RotateCcw aria-hidden="true"/></MessageAction>}
+    </span>
+    <span className="sr-only" role="status">{copied ? 'Copied to clipboard' : copyFailed ? 'Copy failed' : ''}</span>
+  </MessageFooter>;
+}
 
 export function ChatSidebar({ chat, enabled, visible, onOpen, errorMessage }: {
   chat: ChatActions;
@@ -118,7 +162,7 @@ export function ChatWorkspace({ chat, datasets, onAddSource, onNavigateEvidence,
   const context = useChatContext(active?.project_id, active?.id);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [contextError, setContextError] = useState<string>();
-  const [disclosure, setDisclosure] = useState<{ id: string; question: string; mode: 'ask' | 'analyze' } | null>(null);
+  const [disclosure, setDisclosure] = useState<{ id: string; question: string; mode: 'ask' | 'analyze'; regenerateFrom?: string } | null>(null);
   const [mode, setMode] = useState<'ask' | 'analyze'>('ask');
   const [atBottom, setAtBottom] = useState(true);
   const [model, setModel] = useState<{ id: string; label: string }>();
@@ -284,6 +328,14 @@ export function ChatWorkspace({ chat, datasets, onAddSource, onNavigateEvidence,
       cause => setContextError(conversationError(cause)));
   }
 
+  function regenerate(messageId: string, turnId: string) {
+    if (!active || chat.pending || reply || chat.draft || !context.ready) return;
+    const source = active.messages.find(item => item.role === 'user' && item.turn_id === turnId);
+    const response = active.messages.find(item => item.id === messageId && item.role === 'assistant' && item.turn_id === turnId);
+    if (!source || !response) return;
+    setDisclosure({ id: active.id, question: source.text, mode: 'ask', regenerateFrom: messageId });
+  }
+
   const canSave = !chat.pending && !reply && !!chat.draft.trim();
   const hasDatasetContext = !!context.value?.selected.some(item => item.selection.kind === 'dataset');
   const canSend = canSave && context.ready && (mode === 'ask' || hasDatasetContext);
@@ -304,19 +356,17 @@ export function ChatWorkspace({ chat, datasets, onAddSource, onNavigateEvidence,
                 return <MessageScrollerItem key={message.id} messageId={message.id}>
                   <Message align={user ? 'end' : 'start'} className="chat-message" data-role={message.role} data-arrival={arriving.current.responses.has(message.id) ? 'response' : undefined}>
                     <MessageContent>
-                      <MessageHeader className="chat-message-meta">
-                        <time dateTime={message.created_at} title={new Date(message.created_at).toLocaleString()}>
-                          {new Date(message.created_at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}
-                        </time>
-                      </MessageHeader>
                       {user && turn && <ChatTurnContext projectId={active.project_id} conversationId={active.id}
                         turnId={turn.id} pendingLabels={reply?.token === turn.id ? reply.attachments : []}/>}
                       {!user && turn && <TurnActivityTrace turn={turn}/>}
                       {user ? <Bubble align="end" variant="muted" className="chat-user-bubble">
                         <BubbleContent className="chat-message-body">{message.text}</BubbleContent>
                       </Bubble> : <div className="chat-response"><CitedMarkdown message={message} projectId={active.project_id} conversationId={active.id} onNavigate={onNavigateEvidence}/></div>}
-                      {user && turn && ['failed', 'interrupted', 'outcome_unknown'].includes(turn.status) && !reply &&
-                        <Button size="xs" variant="ghost" disabled={!!chat.draft} onClick={() => { chat.setDraft(message.text); composer.current?.focus(); }}>Copy to composer</Button>}
+                      <MessageActions text={message.text} createdAt={message.created_at} user={user}
+                        canEdit={!chat.pending && !reply && !chat.draft} canRegenerate={!chat.pending && !reply && !chat.draft && context.ready &&
+                          !!active.messages.find(item => item.role === 'user' && item.turn_id === message.turn_id)}
+                        onEdit={() => { chat.setDraft(message.text); composer.current?.focus(); }}
+                        onRegenerate={() => regenerate(message.id, message.turn_id)}/>
                       {!user && proposals.items.filter(item => item.turn_id === message.turn_id).map(item =>
                         <ChatProposal key={item.id} proposal={item} projectId={active.project_id} datasetName={datasets.find(dataset => dataset.id === item.dataset_id)?.name ?? item.dataset_id}
                           arrival={arriving.current.proposals.has(item.id)} resultArrival={arriving.current.results.has(item.id)}
@@ -339,6 +389,9 @@ export function ChatWorkspace({ chat, datasets, onAddSource, onNavigateEvidence,
                   {reply.attachments.length > 0 && <ChatTurnContext projectId={active.project_id} conversationId={active.id}
                     turnId={reply.token} pendingLabels={reply.attachments} pendingOnly/>}
                   <Bubble align="end" variant="muted" className="chat-user-bubble"><BubbleContent className="chat-message-body">{reply.question}</BubbleContent></Bubble>
+                  <MessageFooter className="chat-message-footer"><time dateTime={new Date(reply.startedAt).toISOString()}>
+                    {new Date(reply.startedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}
+                  </time></MessageFooter>
                 </MessageContent></Message>
                 <Message align="start" className="chat-message chat-activity-message" data-role="activity"><MessageContent>
                   <TurnActivityTrace reply={reply}/>
@@ -429,14 +482,14 @@ export function ChatWorkspace({ chat, datasets, onAddSource, onNavigateEvidence,
       error={contextError || context.error} onRetry={context.error ? context.refresh : undefined} onToggle={toggleContext}
       returnFocus={promptActions} onClose={() => setPickerOpen(false)}/>}
     {disclosure?.id === active.id && <ConversationDisclosureDialog projectId={active.project_id} id={active.id}
-      question={disclosure.question} mode={disclosure.mode} preferredModel={model?.id}
+      question={disclosure.question} mode={disclosure.mode} regeneration={!!disclosure.regenerateFrom} preferredModel={model?.id}
       onModelSelected={(id, label) => setModel({ id, label })}
       contextItems={context.value?.selected ?? []}
       onClose={() => setDisclosure(null)}
       onAuthorize={(grant, reloadOff) => {
         if (chat.startReply(active.id, disclosure.question, grant, reloadOff,
           (grant.evidence ?? []).map(evidence => context.value?.selected.find(item => contextKey(item.selection) === contextKey(evidence.selection))?.label ?? evidence.selection.kind),
-          disclosure.question, context.refresh)) {
+          disclosure.regenerateFrom ? '' : disclosure.question, context.refresh)) {
           followBottom.current = true;
           setHiddenDraftToken(grant.token);
           setDisclosure(null);
