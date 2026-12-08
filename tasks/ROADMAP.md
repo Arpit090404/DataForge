@@ -36,18 +36,21 @@ Advance each phase only after migrations, negative permission tests, interruptio
 
 Chat now offers Table/Chart switching for actual saved analytical previews. The shared typed renderer supports bar, line, area, and donut with schema-based recommendations, compact column/axis/legend controls, and partial-data notices. Project schema 23 stores validated configuration against conversation-scoped evidence, execution, source fingerprint, and preview hash. Notebook and Dashboard use of the renderer remains future work. Native WebView2 inspection remains open.
 
-## Phase 8 — analyst-directed multi-step investigations (design only)
+## Phase 8 — analyst-directed multi-step investigations
 
-[The Phase 8 specification](../spec/MULTI_STEP_INVESTIGATIONS.md) and [ADR 0014](../spec/DECISIONS/0014-analyst-directed-multi-step-investigations.md) define an explicit opt-in workflow on the existing investigation and linked conversation. The analyst owns an editable, versioned objective and ordered plan with checked earlier-step dependencies. Codex exec can suggest inert plan revisions, typed operations, evidence-driven continuations, and a final synthesis. Each model request has fresh exact disclosure and subscription admission; each operation still needs individual approval and an explicit Run. Saved results are staged for follow-up only by an analyst action. Existing Ask/Analyze outside opted-in investigations remains unchanged. Nothing in this section is implemented.
+Phase 8.2 host-only durable plan persistence is implemented in schema 24. A planned investigation gets a dedicated conversation and investigation, inert drafts, accepted immutable revisions, checked earlier-step dependencies, and Rust-enforced limits. Ordinary Ask/Analyze remains on the existing path. The plan editor, model-generated drafts, planned-step execution, and autonomous progression are not implemented.
 
-1. **8.1 — host records:** Add opt-in, immutable accepted plan revision identity, dependency validation, request purpose, and transactionally enforced limits. Gate on migration/reopen, stale revision, bounds across linked entry paths, and ownership tests.
-2. **8.2 — plan review:** Add offline objective and plan editing plus validated inert model plan drafts. Gate on accept/reject/revise, synthetic replies, and rendered Plan/Task/Trace states.
-3. **8.3 — planned operations:** Bind an existing typed proposal and its exact approval to an accepted plan step; claim through the current DuckDB path. Gate on dependencies, source changes, duplicates, cancellation, failure, and recovery.
-4. **8.4 — continuation:** Stage pinned result evidence for a fresh disclosed follow-up and accept or reject evidence-driven plan revisions. Gate on citation scope, stale/released evidence, and no automatic inference.
-5. **8.5 — synthesis:** Store an evidence-cited advisory draft; require analyst review before completion. Gate on numerical accuracy, provenance, unresolved gaps, and reopening.
-6. **8.6 — acceptance:** Verify a multi-step synthetic investigation end to end, then complete manual native inspection and separately authorized live turns if necessary. No autonomous retry or execution.
+[The Phase 8 specification](../spec/MULTI_STEP_INVESTIGATIONS.md) and [ADR 0014](../spec/DECISIONS/0014-analyst-directed-multi-step-investigations.md) define analyst authority over an objective and ordered plan. Later phases may add inert model suggestions, typed planned operations, evidence-driven continuation, and final synthesis. Each future model request still needs fresh exact disclosure and subscription admission; each operation needs individual approval and explicit Run.
 
-Phase 8 starts after the outstanding native Phase 7 Chat acceptance gate. Its initial operating budget is 12 lifetime steps, 16 accepted plan revisions, and 8 claimed provider requests per opted-in investigation; all linked Chat entry paths share those limits. These are design targets awaiting implementation and tests, not current host enforcement.
+1. **8.1 — design:** Define authority, contracts, lifecycle, bounds, and gates. Complete.
+2. **8.2 — durable plan records:** Host-only objectives, inert draft proposal/acceptance/rejection/cancellation, ordered immutable snapshots, dependency checks, recovery, conversation scope, and transactional budgets. Acceptance grants no operation authority. Implemented; focused host lifecycle tests are the gate.
+3. **8.2 follow-up — plan experience:** Add offline analyst plan editing and validated model plan drafts with rendered Plan/Task/Trace states and synthetic provider replies.
+4. **8.3 — planned operations:** Bind an existing typed proposal and its exact approval to an accepted plan step; claim through the current DuckDB path. Gate on dependencies, source changes, duplicates, cancellation, failure, and recovery.
+5. **8.4 — continuation:** Stage pinned result evidence for a fresh disclosed follow-up and accept or reject evidence-driven plan revisions. Gate on citation scope, stale/released evidence, and no automatic inference.
+6. **8.5 — synthesis:** Store an evidence-cited advisory draft; require analyst review before completion. Gate on numerical accuracy, provenance, unresolved gaps, and reopening.
+7. **8.6 — acceptance:** Verify a multi-step synthetic investigation end to end, then complete manual native inspection and separately authorized live turns if necessary. No autonomous retry or execution.
+
+Phase 8 UI and live acceptance remain after the outstanding native Phase 7 Chat gate. The host now enforces 12 lifetime steps, 16 accepted plan revisions, and 8 claimed provider requests for each dedicated planned investigation; ordinary conversations retain their existing behavior.
 
 ## Advancement gates
 
