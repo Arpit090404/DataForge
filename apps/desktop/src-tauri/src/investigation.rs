@@ -706,6 +706,7 @@ mod tests {
     fn migration_from_seven_preserves_project_and_old_records() {
         let (root, project) = fixture();
         let conn = db(&project).unwrap();
+        plan::remove_owner_guards_for_legacy_fixture(&conn);
         conn.execute_batch("DROP TABLE finding_citations; DROP TABLE investigation_findings; DROP TABLE evidence_notebooks;
             DROP TABLE investigation_evidence; DROP TABLE investigation_interventions; DROP TABLE plan_step_revisions; DROP TABLE plan_steps;
             DROP TABLE investigation_objectives; DROP TABLE investigations;

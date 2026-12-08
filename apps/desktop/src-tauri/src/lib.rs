@@ -18,7 +18,7 @@ mod conversation;
 #[cfg(test)]
 mod conversation_rpc;
 
-const SCHEMA_VERSION: i64 = 27;
+const SCHEMA_VERSION: i64 = 28;
 const MAX_SCAN_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_SCAN_ROWS: usize = 20_000;
 const MAX_COLUMNS: usize = 128;
@@ -92,6 +92,9 @@ fn db(project: &Path) -> Result<Connection> {
     let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))
         .map_err(|_| error("invalid_project", "Project metadata is damaged or unreadable."))?;
     if (1..SCHEMA_VERSION).contains(&version) {
+        if (24..28).contains(&version) {
+            conn.pragma_update(None,"foreign_keys",false).map_err(|_| storage_error())?;
+        }
         conn.execute_batch("BEGIN IMMEDIATE").map_err(|_| storage_error())?;
         let current: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0)).map_err(|_| storage_error())?;
         if current == 1 { create_analytics_tables(&conn)?; }
@@ -119,8 +122,17 @@ fn db(project: &Path) -> Result<Connection> {
         if current == 24 { investigation::plan::migrate_v24_to_v25(&conn)?; }
         if current < 26 { conversation::proposal::create_planned_columns(&conn)?; }
         if current < 27 { investigation::plan::create_recommendations(&conn)?; }
+        if (24..28).contains(&current) { investigation::plan::migrate_v27_to_v28(&conn)?; }
+        if (24..28).contains(&current) {
+            let damaged: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM pragma_foreign_key_check)",[],|r|r.get(0))
+                .map_err(|_| storage_error())?;
+            if damaged { return Err(error("invalid_project", "The upgraded project has inconsistent references.")); }
+        }
         conn.pragma_update(None, "user_version", SCHEMA_VERSION).map_err(|_| storage_error())?;
         conn.execute_batch("COMMIT").map_err(|_| storage_error())?;
+        if (24..28).contains(&current) {
+            conn.pragma_update(None,"foreign_keys",true).map_err(|_| storage_error())?;
+        }
     } else if version != SCHEMA_VERSION {
         return Err(error("unsupported_project", "This project uses an unsupported metadata version."));
     }
@@ -1067,6 +1079,7 @@ mod tests {
     use super::*;
     fn fixture() -> PathBuf { let p = std::env::temp_dir().join(format!("dataforge-test-{}", uuid::Uuid::new_v4())); fs::create_dir(&p).unwrap(); p }
     fn remove_investigation_v8(conn: &Connection) {
+        investigation::plan::remove_owner_guards_for_legacy_fixture(conn);
         conn.execute_batch("DROP TABLE finding_citations; DROP TABLE investigation_findings;
             DROP TABLE evidence_notebooks; DROP TABLE investigation_evidence;
             DROP TABLE investigation_interventions; DROP TABLE plan_step_revisions;
