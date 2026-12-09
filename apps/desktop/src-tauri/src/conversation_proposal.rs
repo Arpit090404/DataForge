@@ -199,7 +199,7 @@ pub(super) fn propose_bound_in_tx(tx: &rusqlite::Transaction<'_>, project: &Path
     let conversation = summary(tx, project_id, conversation_id)?;
     if let Some(binding) = plan {
         crate::investigation::plan::require_step_binding(tx,project_id,conversation_id,binding)?;
-        crate::investigation::plan::require_artifact_turn(tx,project_id,conversation_id,turn_id,
+        crate::investigation::plan::require_new_artifact_turn(tx,project_id,conversation_id,turn_id,
             &binding.investigation_id,&binding.revision_id,&binding.revision_digest)?;
         let open: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM conversation_proposals WHERE planned_step_id=?1
             AND (status IN ('pending','approved') OR run_status IN ('claimed','running','cancel_requested','succeeded')))",

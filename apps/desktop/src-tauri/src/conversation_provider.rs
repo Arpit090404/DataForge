@@ -613,6 +613,12 @@ fn finish(grant: &Grant, outcome: Result<String>) -> Result<ConversationDetail> 
                 if let Some((investigation,revision,digest)) = grant.planned_identity()? {
                     crate::investigation::plan::require_bound_request(&tx,&grant.project_id,id,&turn,&investigation,
                         grant.mode.planned_purpose().ok_or_else(storage_error)?,revision.as_deref(),digest.as_deref())?;
+                    let claimed_hash: String = tx.query_row("SELECT payload_hash FROM investigation_plan_requests
+                        WHERE turn_id=?1 AND investigation_id=?2",params![turn,investigation],|r|r.get(0))
+                        .map_err(|_| storage_error())?;
+                    if claimed_hash != format!("{:x}",Sha256::digest(grant.markdown.as_bytes())) {
+                        return Err(error("plan_turn_unbound","The disclosed planned request payload changed."));
+                    }
                 }
                 if grant.mode == ReplyMode::Progress {
                     let binding = grant.progress_binding.as_ref().ok_or_else(storage_error)?;
@@ -875,6 +881,42 @@ mod tests {
         let counts: (i64,i64) = conn.query_row("SELECT (SELECT COUNT(*) FROM plan_steps),(SELECT COUNT(*) FROM executions)", [],
             |r| Ok((r.get(0)?,r.get(1)?))).unwrap();
         assert_eq!(counts, (0,0));
+    }
+
+    #[test]
+    fn changed_claimed_disclosure_cannot_publish_a_planned_reply() {
+        let (_, grant, dataset_id) = synthetic_plan(true);
+        claim(&grant).unwrap();
+        let conn = connected(&grant.project,&grant.project_id).unwrap();
+        conn.execute("UPDATE investigation_plan_requests SET payload_hash=?1 WHERE turn_id=?2",
+            params!["0".repeat(64),grant.token.to_string()]).unwrap();
+        drop(conn);
+        assert_eq!(finish(&grant,Ok(plan_response(dataset_id.as_deref()))).unwrap_err().code,
+            "plan_turn_unbound");
+        let state = crate::investigation::plan::get(&grant.project,&grant.project_id,&grant.conversation_id).unwrap();
+        assert!(serde_json::to_value(state).unwrap()["drafts"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn ordinary_follow_up_in_planned_conversation_does_not_spend_plan_budget() {
+        let (_,mut grant,_) = synthetic_plan(false);
+        claim(&grant).unwrap();
+        finish(&grant,Ok(plan_response(None))).unwrap();
+        grant.token = Uuid::new_v4();
+        grant.mode = ReplyMode::Ask;
+        grant.plan_binding = None;
+        grant.text = "A local follow-up question".into();
+        let conn = connected(&grant.project,&grant.project_id).unwrap();
+        (grant.markdown,_,grant.evidence) = conversation_markdown_mode(Some(&grant.project),&conn,
+            &grant.project_id,&grant.conversation_id,&grant.text,false,ReplyMode::Ask,None).unwrap();
+        drop(conn);
+        claim(&grant).unwrap();
+        finish(&grant,Ok("Ordinary answer.".into())).unwrap();
+        let conn = connected(&grant.project,&grant.project_id).unwrap();
+        let used: i64 = conn.query_row("SELECT COUNT(*) FROM investigation_plan_requests r
+            JOIN investigation_plans p ON p.investigation_id=r.investigation_id
+            WHERE p.conversation_id=?1",[&grant.conversation_id],|r|r.get(0)).unwrap();
+        assert_eq!(used,1);
     }
 
     #[test]

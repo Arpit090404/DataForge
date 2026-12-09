@@ -531,10 +531,33 @@ pub(crate) fn require_artifact_turn(conn: &Connection, project_id: &str, convers
             if owner(conn,project_id,conversation_id)?!=investigation_id {
                 return Err(error("plan_turn_unbound","The legacy turn has a different investigation owner."));
             }
+            let existing: bool = conn.query_row("SELECT EXISTS(
+                SELECT 1 FROM conversation_proposals WHERE conversation_id=?1 AND turn_id=?2
+                  AND investigation_id=?3 AND plan_revision_id=?4 AND plan_revision_digest=?5
+                  AND planned_step_id IS NOT NULL
+                UNION ALL
+                SELECT 1 FROM investigation_recommendations WHERE conversation_id=?1 AND turn_id=?2
+                  AND investigation_id=?3 AND revision_id=?4 AND revision_digest=?5)",
+                params![conversation_id,turn_id,investigation_id,revision_id,revision_digest],
+                |r|r.get(0)).map_err(|_| storage_error())?;
+            if !existing { return Err(error("plan_turn_unbound","The legacy turn has no matching planned artifact.")); }
             Ok(())
         }
         _ => Err(error("plan_turn_unbound","This turn does not authorize this planned operation.")),
     }
+}
+
+pub(crate) fn require_new_artifact_turn(conn: &Connection, project_id: &str, conversation_id: &str,
+    turn_id: &str, investigation_id: &str, revision_id: &str, revision_digest: &str) -> Result<()> {
+    let purpose: Option<String> = conn.query_row("SELECT purpose FROM investigation_plan_requests
+        WHERE turn_id=?1 AND conversation_id=?2 AND investigation_id=?3",
+        params![turn_id,conversation_id,investigation_id],|r|r.get(0))
+        .optional().map_err(|_| storage_error())?.flatten();
+    if !matches!(purpose.as_deref(),Some("step_proposal" | "progress")) {
+        return Err(error("plan_turn_unbound","A new planned artifact needs a purpose-bound turn."));
+    }
+    require_bound_request(conn,project_id,conversation_id,turn_id,investigation_id,
+        purpose.as_deref().ok_or_else(storage_error)?,Some(revision_id),Some(revision_digest))
 }
 
 pub(crate) fn migrate_v24_to_v25(conn: &Connection) -> Result<()> {
@@ -1252,6 +1275,10 @@ mod tests {
         let preserved: (String,Option<String>) = conn.query_row("SELECT investigation_id,purpose
             FROM investigation_plan_requests WHERE turn_id=?1",[&turn],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
         assert_eq!(preserved,(plan.investigation_id,None));
+        assert_eq!(require_artifact_turn(&conn,&pid,&plan.conversation_id,&turn,&preserved.0,
+            "revision","digest").unwrap_err().code,"plan_turn_unbound");
+        assert_eq!(require_new_artifact_turn(&conn,&pid,&plan.conversation_id,&turn,&preserved.0,
+            "revision","digest").unwrap_err().code,"plan_turn_unbound");
         assert_eq!(conn.pragma_query_value::<i64,_>(None,"user_version",|r|r.get(0)).unwrap(),29);
         drop(conn);
         fs::remove_dir_all(root).unwrap();
