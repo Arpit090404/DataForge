@@ -740,6 +740,18 @@ async fn prepare_conversation_turn_v1(
         || active_path(&active_project), &project_id, &id, text, model, replace_thread, mode, target_step_id,
     )).await.map_err(|_| storage_error())?
 }
+#[tauri::command]
+async fn prepare_conversation_turn_v2(
+    project_id: String, id: String, investigation_id: String, text: String, model: String,
+    replace_thread: bool, mode: conversation::provider::ReplyMode, target_step_id: Option<String>,
+    state: State<'_, ActiveProject>,
+) -> Result<conversation::provider::Preview> {
+    let active_project = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || conversation::provider::prepare_for(
+        || active_path(&active_project),&project_id,&id,investigation_id,text,model,
+        replace_thread,mode,target_step_id,
+    )).await.map_err(|_| storage_error())?
+}
 
 #[tauri::command]
 async fn start_conversation_turn_v1(
@@ -773,6 +785,70 @@ async fn create_investigation_v1(title: String, objective: String, state: State<
 async fn create_investigation_plan_v1(project_id: String, title: String, objective: String, state: State<'_, ActiveProject>) -> Result<investigation::plan::PlanState> {
     let project = active(&state)?;
     tauri::async_runtime::spawn_blocking(move || investigation::plan::create(&project, &project_id, &title, &objective)).await.map_err(|_| storage_error())?
+}
+#[tauri::command]
+async fn create_investigation_plan_v2(project_id: String, conversation_id: String, title: String,
+    objective: String, state: State<'_, ActiveProject>) -> Result<investigation::plan::PlanState> {
+    let project = active(&state)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let investigation_id = investigation::plan::create_in_conversation(
+            &project,&project_id,&conversation_id,&title,&objective)?;
+        investigation::plan::get_for(&project,&project_id,&conversation_id,&investigation_id)
+    }).await.map_err(|_| storage_error())?
+}
+#[tauri::command]
+async fn get_investigation_plan_v2(project_id: String, conversation_id: String,
+    investigation_id: String, state: State<'_, ActiveProject>) -> Result<investigation::plan::PlanState> {
+    let project = active(&state)?;
+    tauri::async_runtime::spawn_blocking(move || investigation::plan::get_for(
+        &project,&project_id,&conversation_id,&investigation_id)).await.map_err(|_| storage_error())?
+}
+#[tauri::command]
+async fn list_investigation_plans_v2(project_id: String, conversation_id: String,
+    state: State<'_, ActiveProject>) -> Result<Vec<investigation::plan::PlanHeader>> {
+    let project = active(&state)?;
+    tauri::async_runtime::spawn_blocking(move || investigation::plan::list_for_conversation(
+        &project,&project_id,&conversation_id)).await.map_err(|_| storage_error())?
+}
+#[tauri::command]
+async fn propose_investigation_plan_v2(project_id: String, conversation_id: String,
+    investigation_id: String, input: investigation::plan::DraftInput,
+    state: State<'_, ActiveProject>) -> Result<investigation::plan::PlanState> {
+    let project = active(&state)?;
+    tauri::async_runtime::spawn_blocking(move || investigation::plan::propose_for(
+        &project,&project_id,&conversation_id,&investigation_id,input)).await.map_err(|_| storage_error())?
+}
+#[tauri::command]
+async fn decide_investigation_plan_v2(project_id: String, conversation_id: String,
+    investigation_id: String, draft_id: String, accept: bool,
+    state: State<'_, ActiveProject>) -> Result<investigation::plan::PlanState> {
+    let project = active(&state)?;
+    tauri::async_runtime::spawn_blocking(move || investigation::plan::decide_for(
+        &project,&project_id,&conversation_id,&investigation_id,&draft_id,accept)).await.map_err(|_| storage_error())?
+}
+#[tauri::command]
+async fn decide_investigation_recommendation_v2(project_id: String, conversation_id: String,
+    investigation_id: String, recommendation_id: String, accept: bool,
+    state: State<'_, ActiveProject>) -> Result<investigation::plan::PlanState> {
+    let project = active(&state)?;
+    tauri::async_runtime::spawn_blocking(move || investigation::plan::decide_recommendation_for(
+        &project,&project_id,&conversation_id,&investigation_id,&recommendation_id,accept))
+        .await.map_err(|_| storage_error())?
+}
+#[tauri::command]
+async fn cancel_investigation_plan_draft_v2(project_id: String, conversation_id: String,
+    investigation_id: String, draft_id: String,
+    state: State<'_, ActiveProject>) -> Result<investigation::plan::PlanState> {
+    let project = active(&state)?;
+    tauri::async_runtime::spawn_blocking(move || investigation::plan::cancel_draft_for(
+        &project,&project_id,&conversation_id,&investigation_id,&draft_id)).await.map_err(|_| storage_error())?
+}
+#[tauri::command]
+async fn cancel_investigation_plan_v2(project_id: String, conversation_id: String,
+    investigation_id: String, state: State<'_, ActiveProject>) -> Result<investigation::plan::PlanState> {
+    let project = active(&state)?;
+    tauri::async_runtime::spawn_blocking(move || investigation::plan::cancel_for(
+        &project,&project_id,&conversation_id,&investigation_id)).await.map_err(|_| storage_error())?
 }
 #[tauri::command]
 async fn get_investigation_plan_v1(project_id: String, conversation_id: String, state: State<'_, ActiveProject>) -> Result<investigation::plan::PlanState> {
@@ -1036,7 +1112,8 @@ pub fn run() {
             decide_conversation_proposal_v1,
             run_conversation_proposal_v1, cancel_conversation_proposal_v1,
             rename_conversation_v1, delete_conversation_v1, save_conversation_message_v1,
-            prepare_conversation_turn_v1, start_conversation_turn_v1, stop_conversation_turn_v1,
+            prepare_conversation_turn_v1, prepare_conversation_turn_v2,
+            start_conversation_turn_v1, stop_conversation_turn_v1,
             get_conversation_context_v1, set_conversation_context_v1, get_conversation_turn_evidence_v1,
             pin_conversation_result_preview_v1,
             list_conversation_context_options_v1, get_conversation_context_state_v1,
@@ -1044,6 +1121,10 @@ pub fn run() {
             create_investigation_plan_v1, get_investigation_plan_v1, propose_investigation_plan_v1,
             decide_investigation_plan_v1, decide_investigation_recommendation_v1,
             cancel_investigation_plan_draft_v1, cancel_investigation_plan_v1,
+            create_investigation_plan_v2, get_investigation_plan_v2, list_investigation_plans_v2,
+            propose_investigation_plan_v2,
+            decide_investigation_plan_v2, decide_investigation_recommendation_v2,
+            cancel_investigation_plan_draft_v2, cancel_investigation_plan_v2,
             transition_investigation_v1, add_investigation_step_v1, update_investigation_step_v1, move_investigation_step_v1,
             transition_investigation_step_v1, record_investigation_intervention_v1,
             authorize_investigation_step_v1, run_investigation_step_v1, cancel_investigation_execution_v1,
