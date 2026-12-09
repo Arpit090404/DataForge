@@ -509,7 +509,7 @@ pub(crate) fn run(project: &Path, project_id: &str, conversation_id: &str, turn_
                 WHERE id=?3 AND execution_id=?4 AND run_status IN ('running','cancel_requested')",
                 params![evidence_id,bounded_preview(output),proposal_id,execution_id]).map_err(|_| storage_error())?;
             if planned_step.is_some() {
-                crate::investigation::plan::update_ready_steps(&conn,project_id,conversation_id)?;
+                crate::investigation::plan::update_ready_steps_for(&conn,project_id,conversation_id,&investigation)?;
             }
         }
         Err(ref failure) => {
@@ -625,7 +625,7 @@ pub(crate) fn recover(conn: &rusqlite::Connection, project: &Path) -> Result<()>
         if status == "succeeded" && planned_step_id.is_some() {
             let project_id: String = conn.query_row("SELECT project_id FROM investigations WHERE id=?1",
                 [&investigation], |r| r.get(0)).map_err(|_| storage_error())?;
-            crate::investigation::plan::update_ready_steps(conn,&project_id,&conversation_id)?;
+            crate::investigation::plan::update_ready_steps_for(conn,&project_id,&conversation_id,&investigation)?;
         }
     }
     Ok(())

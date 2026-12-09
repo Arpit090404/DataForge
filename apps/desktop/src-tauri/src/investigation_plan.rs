@@ -106,6 +106,18 @@ pub(crate) struct PlanState {
     recommendations: Vec<Recommendation>,
 }
 
+#[derive(Debug, Serialize)]
+pub(crate) struct PlanHeader {
+    schema_version: u32,
+    investigation_id: String,
+    title: String,
+    objective: String,
+    status: InvestigationStatus,
+    active: bool,
+    created_at: String,
+    ended_at: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct RequestBinding {
     pub investigation_id: String,
@@ -167,16 +179,17 @@ pub(crate) fn create_recommendations(conn: &Connection) -> Result<()> {
 
 pub(crate) fn progress_binding(conn: &Connection, project_id: &str, conversation_id: &str) -> Result<ProgressBinding> {
     let investigation_id = owner(conn,project_id,conversation_id)?;
+    progress_binding_for(conn,project_id,conversation_id,&investigation_id)
+}
+
+pub(crate) fn progress_binding_for(conn: &Connection, project_id: &str, conversation_id: &str,
+    investigation_id: &str) -> Result<ProgressBinding> {
+    require_active_owner(conn,project_id,conversation_id,investigation_id)?;
     ensure_editable(conn,&investigation_id)?;
     let used: i64 = conn.query_row("SELECT COUNT(*) FROM investigation_plan_requests WHERE investigation_id=?1",
         [&investigation_id], |r| r.get(0)).map_err(|_| storage_error())?;
     if used >= MAX_MODEL_REQUESTS { return Err(error("plan_request_limit", "This investigation reached its eight-request model limit.")); }
-    check_progress_binding(conn,project_id,conversation_id)
-}
-
-pub(crate) fn check_progress_binding(conn: &Connection, project_id: &str, conversation_id: &str) -> Result<ProgressBinding> {
-    let investigation_id = owner(conn,project_id,conversation_id)?;
-    check_progress_binding_for(conn,project_id,conversation_id,&investigation_id)
+    check_progress_binding_for(conn,project_id,conversation_id,investigation_id)
 }
 
 pub(crate) fn check_progress_binding_for(conn: &Connection, project_id: &str, conversation_id: &str,
@@ -244,11 +257,11 @@ pub(crate) fn save_recommendation(conn: &Connection, project_id: &str, conversat
     Ok(())
 }
 
-fn list_recommendations(conn: &Connection, conversation_id: &str) -> Result<Vec<Recommendation>> {
+fn list_recommendations(conn: &Connection, conversation_id: &str, investigation_id: &str) -> Result<Vec<Recommendation>> {
     let mut stmt = conn.prepare("SELECT id,turn_id,revision_id,kind,rationale,evidence_ids_json,
         target_step_id,proposal_id,draft_id,status,created_at FROM investigation_recommendations
-        WHERE conversation_id=?1 ORDER BY created_at,id").map_err(|_| storage_error())?;
-    let rows = stmt.query_map([conversation_id], |r| {
+        WHERE conversation_id=?1 AND investigation_id=?2 ORDER BY created_at,id").map_err(|_| storage_error())?;
+    let rows = stmt.query_map(params![conversation_id,investigation_id], |r| {
         let kind: String = r.get(3)?;
         let evidence: String = r.get(5)?;
         Ok(Recommendation { id:r.get(0)?,turn_id:r.get(1)?,revision_id:r.get(2)?,
@@ -261,19 +274,25 @@ fn list_recommendations(conn: &Connection, conversation_id: &str) -> Result<Vec<
 
 pub(crate) fn decide_recommendation(project: &Path, project_id: &str, conversation_id: &str,
     recommendation_id: &str, accept: bool) -> Result<PlanState> {
+    let conn = db(project)?;
+    let investigation_id = owner(&conn,project_id,conversation_id)?;
+    drop(conn);
+    decide_recommendation_for(project,project_id,conversation_id,&investigation_id,recommendation_id,accept)
+}
+
+pub(crate) fn decide_recommendation_for(project: &Path, project_id: &str, conversation_id: &str,
+    investigation_id: &str, recommendation_id: &str, accept: bool) -> Result<PlanState> {
     let mut conn = db(project)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|_| storage_error())?;
     let expected: Option<(String,String,String,String,Option<String>,Option<String>,String,String,Option<String>)> = tx.query_row(
         "SELECT investigation_id,revision_id,revision_digest,kind,proposal_id,draft_id,turn_id,evidence_ids_json,target_step_id FROM investigation_recommendations
-         WHERE id=?1 AND conversation_id=?2 AND status='pending'",params![recommendation_id,conversation_id],
+         WHERE id=?1 AND conversation_id=?2 AND investigation_id=?3 AND status='pending'",
+         params![recommendation_id,conversation_id,investigation_id],
          |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?,r.get(8)?))).optional().map_err(|_| storage_error())?;
     let Some((investigation_id,revision,digest,_kind,proposal_id,draft_id,turn_id,evidence_json,target_step)) = expected else {
         return Err(error("plan_recommendation_decided", "This recommendation is no longer pending in this conversation."));
     };
     require_artifact_turn(&tx,project_id,conversation_id,&turn_id,&investigation_id,&revision,&digest)?;
-    if owner(&tx,project_id,conversation_id)? != investigation_id {
-        return Err(error("plan_missing","The recommendation has a different investigation owner."));
-    }
     if accept {
         let current = check_progress_binding_for(&tx,project_id,conversation_id,&investigation_id)?;
         if revision != current.revision_id || digest != current.revision_digest {
@@ -305,7 +324,7 @@ pub(crate) fn decide_recommendation(project: &Path, project_id: &str, conversati
     tx.execute("UPDATE investigation_recommendations SET status=?1,decided_at=?2 WHERE id=?3 AND status='pending'",
         params![if accept {"accepted"} else {"rejected"},now(),recommendation_id]).map_err(|_| storage_error())?;
     tx.commit().map_err(|_| storage_error())?;
-    get(project,project_id,conversation_id)
+    get_for(project,project_id,conversation_id,&investigation_id)
 }
 
 pub(crate) fn require_recommendation_for_artifact(conn: &Connection, project_id: &str,
@@ -344,11 +363,17 @@ pub(crate) struct StepBinding {
 
 pub(crate) fn step_binding(conn: &Connection, project_id: &str, conversation_id: &str, step_id: &str) -> Result<StepBinding> {
     let investigation_id = owner(conn, project_id, conversation_id)?;
+    step_binding_for(conn,project_id,conversation_id,&investigation_id,step_id)
+}
+
+pub(crate) fn step_binding_for(conn: &Connection, project_id: &str, conversation_id: &str,
+    investigation_id: &str, step_id: &str) -> Result<StepBinding> {
+    require_active_owner(conn,project_id,conversation_id,investigation_id)?;
     ensure_editable(conn, &investigation_id)?;
     let used: i64 = conn.query_row("SELECT COUNT(*) FROM investigation_plan_requests WHERE investigation_id=?1", [&investigation_id], |r| r.get(0))
         .map_err(|_| storage_error())?;
     if used >= MAX_MODEL_REQUESTS { return Err(error("plan_request_limit", "This investigation reached its 8-request model limit.")); }
-    check_step_binding(conn, project_id, conversation_id, step_id)
+    check_step_binding_for(conn, project_id, conversation_id, investigation_id, step_id)
 }
 
 pub(crate) fn check_step_binding(conn: &Connection, project_id: &str, conversation_id: &str, step_id: &str) -> Result<StepBinding> {
@@ -400,9 +425,10 @@ pub(crate) fn require_step_binding(conn: &Connection, project_id: &str, conversa
     Ok(())
 }
 
-pub(crate) fn update_ready_steps(conn: &Connection, project_id: &str, conversation_id: &str) -> Result<()> {
-    let investigation_id = owner(conn,project_id,conversation_id)?;
-    let Some((_,_,_,snapshot)) = current(conn,conversation_id)? else { return Ok(()) };
+pub(crate) fn update_ready_steps_for(conn: &Connection, project_id: &str, conversation_id: &str,
+    investigation_id: &str) -> Result<()> {
+    require_active_owner(conn,project_id,conversation_id,investigation_id)?;
+    let Some((_,_,_,snapshot)) = current_for_investigation(conn,investigation_id)? else { return Ok(()) };
     for step in snapshot.steps {
         let mut ready = true;
         for id in &step.depends_on_step_ids {
@@ -423,9 +449,15 @@ pub(crate) fn update_ready_steps(conn: &Connection, project_id: &str, conversati
 
 pub(crate) fn request_binding(conn: &Connection, project_id: &str, conversation_id: &str) -> Result<RequestBinding> {
     let investigation_id = owner(conn, project_id, conversation_id)?;
+    request_binding_for(conn,project_id,conversation_id,&investigation_id)
+}
+
+pub(crate) fn request_binding_for(conn: &Connection, project_id: &str, conversation_id: &str,
+    investigation_id: &str) -> Result<RequestBinding> {
+    require_active_owner(conn,project_id,conversation_id,investigation_id)?;
     ensure_editable(conn, &investigation_id)?;
     let (objective, objective_revision_id) = objective(conn, &investigation_id)?;
-    let current = current(conn, conversation_id)?;
+    let current = current_for_investigation(conn, investigation_id)?;
     let revisions = current.as_ref().map_or(0, |item| item.1);
     if revisions >= MAX_PLAN_REVISIONS { return Err(error("plan_revision_limit", "This plan reached its 16-revision limit.")); }
     let used: i64 = conn.query_row("SELECT COUNT(*) FROM investigation_plan_requests WHERE investigation_id=?1", [&investigation_id], |r| r.get(0))
@@ -434,7 +466,7 @@ pub(crate) fn request_binding(conn: &Connection, project_id: &str, conversation_
     let (plan_revision_id,plan_digest,accepted_steps_json) = if let Some((id,_,digest,snapshot)) = current {
         (Some(id),Some(digest),Some(serde_json::to_string(&snapshot.steps).map_err(|_| storage_error())?))
     } else { (None,None,None) };
-    Ok(RequestBinding { investigation_id, objective, objective_revision_id, plan_revision_id, plan_digest, accepted_steps_json })
+    Ok(RequestBinding { investigation_id:investigation_id.into(), objective, objective_revision_id, plan_revision_id, plan_digest, accepted_steps_json })
 }
 
 pub(crate) fn create_request_binding_columns(conn: &Connection) -> Result<()> {
@@ -461,6 +493,17 @@ pub(crate) fn require_active_owner(conn: &Connection, project_id: &str, conversa
           AND i.status IN ('draft','active','awaiting_review'))",
         params![project_id,conversation_id,investigation_id], |r| r.get(0)).map_err(|_| storage_error())?;
     if !valid { return Err(error("plan_inactive", "This planned investigation is no longer active in the conversation.")); }
+    Ok(())
+}
+
+fn require_plan_owner(conn: &Connection, project_id: &str, conversation_id: &str,
+    investigation_id: &str) -> Result<()> {
+    let owned: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM investigation_plans p
+        JOIN conversations c ON c.id=p.conversation_id AND c.project_id=?1
+        JOIN investigations i ON i.id=p.investigation_id AND i.project_id=c.project_id
+        WHERE p.conversation_id=?2 AND p.investigation_id=?3)",
+        params![project_id,conversation_id,investigation_id],|r|r.get(0)).map_err(|_| storage_error())?;
+    if !owned { return Err(error("plan_missing","This investigation is not in the selected conversation and project.")); }
     Ok(())
 }
 
@@ -767,15 +810,6 @@ pub(super) fn ensure_editable(conn: &Connection, investigation_id: &str) -> Resu
     Ok(())
 }
 
-fn current(conn: &Connection, conversation_id: &str) -> Result<Option<(String, i64, String, Snapshot)>> {
-    conn.query_row("SELECT id,version,digest,content_json FROM investigation_plan_revisions
-        WHERE conversation_id=?1 ORDER BY version DESC LIMIT 1", [conversation_id], |r| {
-        let body: String = r.get(3)?;
-        let snapshot: Snapshot = serde_json::from_str(&body).map_err(|_| rusqlite::Error::InvalidQuery)?;
-        Ok((r.get(0)?,r.get(1)?,r.get(2)?,snapshot))
-    }).optional().map_err(|_| storage_error())
-}
-
 fn current_for_investigation(conn: &Connection, investigation_id: &str) -> Result<Option<(String,i64,String,Snapshot)>> {
     conn.query_row("SELECT id,version,digest,content_json FROM investigation_plan_revisions
         WHERE investigation_id=?1 ORDER BY version DESC LIMIT 1",[investigation_id],|r| {
@@ -846,8 +880,6 @@ pub(crate) fn create(project: &Path, project_id: &str, title: &str, objective_te
     get(project, project_id, &conversation_id)
 }
 
-// Host-only until planned-turn authorization is bound to an explicit investigation ID.
-#[allow(dead_code)]
 pub(crate) fn create_in_conversation(project: &Path, project_id: &str, conversation_id: &str,
     title: &str, objective_text: &str) -> Result<String> {
     let mut conn = db(project)?;
@@ -890,15 +922,45 @@ pub(crate) fn archive_in_conversation(project: &Path, project_id: &str, conversa
 pub(crate) fn get(project: &Path, project_id: &str, conversation_id: &str) -> Result<PlanState> {
     let conn = db(project)?;
     let investigation_id = owner(&conn,project_id,conversation_id)?;
+    drop(conn);
+    get_for(project,project_id,conversation_id,&investigation_id)
+}
+
+pub(crate) fn list_for_conversation(project: &Path, project_id: &str,
+    conversation_id: &str) -> Result<Vec<PlanHeader>> {
+    let conn = db(project)?;
+    let belongs: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM conversations
+        WHERE id=?1 AND project_id=?2)",params![conversation_id,project_id],|r|r.get(0))
+        .map_err(|_| storage_error())?;
+    if !belongs { return Err(error("conversation_missing","This conversation is not in the active project.")); }
+    let mut stmt = conn.prepare("SELECT p.investigation_id,i.title,i.objective,i.status,
+        p.active,p.created_at,p.ended_at FROM investigation_plans p
+        JOIN investigations i ON i.id=p.investigation_id AND i.project_id=?2
+        WHERE p.conversation_id=?1 ORDER BY p.created_at,p.investigation_id")
+        .map_err(|_| storage_error())?;
+    let plans = stmt.query_map(params![conversation_id,project_id],|r| {
+        let status: String = r.get(3)?;
+        Ok(PlanHeader { schema_version:1, investigation_id:r.get(0)?,title:r.get(1)?,
+            objective:r.get(2)?,status:serde_json::from_str(&format!("\"{status}\""))
+                .map_err(|_| rusqlite::Error::InvalidQuery)?,active:r.get(4)?,
+            created_at:r.get(5)?,ended_at:r.get(6)? })
+    }).map_err(|_| storage_error())?.collect::<rusqlite::Result<_>>().map_err(|_| storage_error())?;
+    Ok(plans)
+}
+
+pub(crate) fn get_for(project: &Path, project_id: &str, conversation_id: &str,
+    investigation_id: &str) -> Result<PlanState> {
+    let conn = db(project)?;
+    require_plan_owner(&conn,project_id,conversation_id,investigation_id)?;
     let investigation_status: String = conn.query_row("SELECT status FROM investigations WHERE id=?1",
         [&investigation_id], |r| r.get(0)).map_err(|_| storage_error())?;
     let investigation_status: InvestigationStatus = serde_json::from_str(&format!("\"{investigation_status}\""))
         .map_err(|_| storage_error())?;
     let (objective,objective_revision_id) = objective(&conn,&investigation_id)?;
     let mut drafts = conn.prepare("SELECT id,status,objective_revision_id,content_json,created_at,decided_at,source,origin_turn_id
-        FROM investigation_plan_drafts WHERE conversation_id=?1 ORDER BY created_at,id")
+        FROM investigation_plan_drafts WHERE conversation_id=?1 AND investigation_id=?2 ORDER BY created_at,id")
         .map_err(|_| storage_error())?;
-    let drafts = drafts.query_map([conversation_id], |r| {
+    let drafts = drafts.query_map(params![conversation_id,investigation_id], |r| {
         let body: String = r.get(3)?;
         let status: String = r.get(1)?;
         Ok(PlanDraft { id:r.get(0)?, source:r.get(6)?, origin_turn_id:r.get(7)?, status:draft_status(&status)?, objective_revision_id:r.get(2)?,
@@ -906,9 +968,9 @@ pub(crate) fn get(project: &Path, project_id: &str, conversation_id: &str) -> Re
             created_at:r.get(4)?, decided_at:r.get(5)? })
     }).map_err(|_| storage_error())?.collect::<rusqlite::Result<Vec<_>>>().map_err(|_| storage_error())?;
     let mut revisions = conn.prepare("SELECT id,version,digest,objective_revision_id,content_json,created_at
-        FROM investigation_plan_revisions WHERE conversation_id=?1 ORDER BY version")
+        FROM investigation_plan_revisions WHERE conversation_id=?1 AND investigation_id=?2 ORDER BY version")
         .map_err(|_| storage_error())?;
-    let mut revisions = revisions.query_map([conversation_id], |r| {
+    let mut revisions = revisions.query_map(params![conversation_id,investigation_id], |r| {
         let body: String = r.get(4)?;
         let snapshot: Snapshot = serde_json::from_str(&body).map_err(|_| rusqlite::Error::InvalidQuery)?;
         Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,snapshot.steps,r.get(5)?))
@@ -922,33 +984,42 @@ pub(crate) fn get(project: &Path, project_id: &str, conversation_id: &str) -> Re
         .map_err(|_| storage_error())?;
     let model_requests_used = conn.query_row("SELECT COUNT(*) FROM investigation_plan_requests WHERE investigation_id=?1",
         [&investigation_id], |r| r.get(0)).map_err(|_| storage_error())?;
-    let recommendations = list_recommendations(&conn,conversation_id)?;
-    Ok(PlanState { schema_version:1, conversation_id:conversation_id.to_owned(), investigation_id, investigation_status, objective, objective_revision_id,
+    let recommendations = list_recommendations(&conn,conversation_id,investigation_id)?;
+    Ok(PlanState { schema_version:1, conversation_id:conversation_id.to_owned(), investigation_id:investigation_id.into(), investigation_status, objective, objective_revision_id,
         objective_stale, model_requests_used, model_requests_limit:MAX_MODEL_REQUESTS, steps_used,
         steps_limit:MAX_PLAN_STEPS, revisions_limit:MAX_PLAN_REVISIONS, drafts, revisions, recommendations })
 }
 
 pub(crate) fn propose(project: &Path, project_id: &str, conversation_id: &str, input: DraftInput) -> Result<PlanState> {
+    let conn = db(project)?;
+    let investigation_id = owner(&conn,project_id,conversation_id)?;
+    drop(conn);
+    propose_for(project,project_id,conversation_id,&investigation_id,input)
+}
+
+pub(crate) fn propose_for(project: &Path, project_id: &str, conversation_id: &str,
+    investigation_id: &str, input: DraftInput) -> Result<PlanState> {
     let mut conn = db(project)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|_| storage_error())?;
-    let investigation_id = owner(&tx,project_id,conversation_id)?;
+    require_plan_owner(&tx,project_id,conversation_id,investigation_id)?;
     ensure_editable(&tx,&investigation_id)?;
+    require_active_owner(&tx,project_id,conversation_id,investigation_id)?;
     let (_,objective_revision_id) = objective(&tx,&investigation_id)?;
-    let current = current(&tx,conversation_id)?;
+    let current = current_for_investigation(&tx,investigation_id)?;
     if input.expected_plan_digest.as_deref() != current.as_ref().map(|c| c.2.as_str()) {
         return Err(error("plan_changed", "The accepted plan changed. Review it again."));
     }
     validate_input(&input,current.as_ref().map(|c| &c.3))?;
     let timestamp = now();
     tx.execute("UPDATE investigation_plan_drafts SET status='superseded',decided_at=?1
-        WHERE conversation_id=?2 AND status='proposed'", params![timestamp,conversation_id]).map_err(|_| storage_error())?;
+        WHERE investigation_id=?2 AND status='proposed'", params![timestamp,investigation_id]).map_err(|_| storage_error())?;
     let body = serde_json::to_string(&input).map_err(|_| storage_error())?;
     tx.execute("INSERT INTO investigation_plan_drafts(id,investigation_id,conversation_id,objective_revision_id,base_digest,content_json,status,created_at)
         VALUES(?1,?2,?3,?4,?5,?6,'proposed',?7)",
         params![Uuid::new_v4().to_string(),investigation_id,conversation_id,objective_revision_id,input.expected_plan_digest,body,timestamp])
         .map_err(|_| storage_error())?;
     tx.commit().map_err(|_| storage_error())?;
-    get(project,project_id,conversation_id)
+    get_for(project,project_id,conversation_id,investigation_id)
 }
 
 pub(crate) fn propose_model_in_tx(conn: &Connection, project_id: &str, conversation_id: &str,
@@ -1001,19 +1072,27 @@ pub(crate) fn propose_model_in_tx(conn: &Connection, project_id: &str, conversat
 }
 
 pub(crate) fn decide(project: &Path, project_id: &str, conversation_id: &str, draft_id: &str, accept: bool) -> Result<PlanState> {
+    let conn = db(project)?;
+    let investigation_id = owner(&conn,project_id,conversation_id)?;
+    drop(conn);
+    decide_for(project,project_id,conversation_id,&investigation_id,draft_id,accept)
+}
+
+pub(crate) fn decide_for(project: &Path, project_id: &str, conversation_id: &str,
+    investigation_id: &str, draft_id: &str, accept: bool) -> Result<PlanState> {
     let mut conn = db(project)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|_| storage_error())?;
-    let investigation_id = owner(&tx,project_id,conversation_id)?;
+    require_active_owner(&tx,project_id,conversation_id,investigation_id)?;
     ensure_editable(&tx,&investigation_id)?;
     let (body,base_digest,draft_objective,status): (String,Option<String>,String,String) = tx.query_row(
         "SELECT content_json,base_digest,objective_revision_id,status FROM investigation_plan_drafts
-         WHERE id=?1 AND conversation_id=?2", params![draft_id,conversation_id],
+         WHERE id=?1 AND conversation_id=?2 AND investigation_id=?3", params![draft_id,conversation_id,investigation_id],
         |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))
         .optional().map_err(|_| storage_error())?
         .ok_or_else(|| error("plan_draft_missing", "This draft is not in the selected conversation."))?;
     if status != "proposed" { return Err(error("plan_draft_decided", "This draft was already decided or superseded.")); }
     if accept { require_recommendation_for_artifact(&tx,project_id,conversation_id,"draft_id",draft_id)?; }
-    let current = current(&tx,conversation_id)?;
+    let current = current_for_investigation(&tx,investigation_id)?;
     if base_digest.as_deref() != current.as_ref().map(|c| c.2.as_str()) {
         return Err(error("plan_changed", "The accepted plan changed. Review this draft again."));
     }
@@ -1045,7 +1124,7 @@ pub(crate) fn decide(project: &Path, project_id: &str, conversation_id: &str, dr
             description:step.description.trim().to_owned(),
             depends_on_step_ids:step.depends_on.iter().map(|key| keys[key].clone()).collect(),
         }).collect();
-        let snapshot = Snapshot { schema_version:1, investigation_id:investigation_id.clone(),
+        let snapshot = Snapshot { schema_version:1, investigation_id:investigation_id.to_string(),
             objective_revision_id:objective_revision_id.clone(), steps };
         // A completed step is immutable and cannot disappear from an accepted plan.
         if let Some((_,_,_,previous)) = &current {
@@ -1097,41 +1176,58 @@ pub(crate) fn decide(project: &Path, project_id: &str, conversation_id: &str, dr
         tx.execute("UPDATE investigation_plan_drafts SET status='accepted',decided_at=?1,accepted_revision_id=?2 WHERE id=?3",
             params![timestamp,revision_id,draft_id]).map_err(|_| storage_error())?;
         tx.execute("UPDATE investigation_recommendations SET status='invalidated',decided_at=?1
-            WHERE conversation_id=?2 AND status='pending' AND revision_id<>?3",
-            params![timestamp,conversation_id,revision_id]).map_err(|_| storage_error())?;
-        update_ready_steps(&tx,project_id,conversation_id)?;
+            WHERE investigation_id=?2 AND status='pending' AND revision_id<>?3",
+            params![timestamp,investigation_id,revision_id]).map_err(|_| storage_error())?;
+        update_ready_steps_for(&tx,project_id,conversation_id,investigation_id)?;
         touch(&tx,&investigation_id,&timestamp)?;
     }
     tx.commit().map_err(|_| storage_error())?;
-    get(project,project_id,conversation_id)
+    get_for(project,project_id,conversation_id,investigation_id)
 }
 
 pub(crate) fn cancel_draft(project: &Path, project_id: &str, conversation_id: &str, draft_id: &str) -> Result<PlanState> {
+    let conn = db(project)?;
+    let investigation_id = owner(&conn,project_id,conversation_id)?;
+    drop(conn);
+    cancel_draft_for(project,project_id,conversation_id,&investigation_id,draft_id)
+}
+
+pub(crate) fn cancel_draft_for(project: &Path, project_id: &str, conversation_id: &str,
+    investigation_id: &str, draft_id: &str) -> Result<PlanState> {
     let mut conn = db(project)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|_| storage_error())?;
-    owner(&tx,project_id,conversation_id)?;
+    require_active_owner(&tx,project_id,conversation_id,investigation_id)?;
     let changed = tx.execute("UPDATE investigation_plan_drafts SET status='cancelled',decided_at=?1
-        WHERE id=?2 AND conversation_id=?3 AND status='proposed'", params![now(),draft_id,conversation_id])
+        WHERE id=?2 AND conversation_id=?3 AND investigation_id=?4 AND status='proposed'",
+        params![now(),draft_id,conversation_id,investigation_id])
         .map_err(|_| storage_error())?;
     if changed != 1 { return Err(error("plan_draft_decided", "This draft is no longer cancellable.")); }
     tx.commit().map_err(|_| storage_error())?;
-    get(project,project_id,conversation_id)
+    get_for(project,project_id,conversation_id,investigation_id)
 }
 
 pub(crate) fn cancel(project: &Path, project_id: &str, conversation_id: &str) -> Result<PlanState> {
+    let conn = db(project)?;
+    let investigation_id = owner(&conn,project_id,conversation_id)?;
+    drop(conn);
+    cancel_for(project,project_id,conversation_id,&investigation_id)
+}
+
+pub(crate) fn cancel_for(project: &Path, project_id: &str, conversation_id: &str,
+    investigation_id: &str) -> Result<PlanState> {
     let mut conn = db(project)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|_| storage_error())?;
-    let investigation_id = owner(&tx,project_id,conversation_id)?;
+    require_active_owner(&tx,project_id,conversation_id,investigation_id)?;
     ensure_editable(&tx,&investigation_id)?;
     let timestamp = now();
     tx.execute("UPDATE investigation_plan_drafts SET status='cancelled',decided_at=?1
-        WHERE conversation_id=?2 AND status='proposed'", params![timestamp,conversation_id]).map_err(|_| storage_error())?;
+        WHERE investigation_id=?2 AND status='proposed'", params![timestamp,investigation_id]).map_err(|_| storage_error())?;
     tx.execute("UPDATE investigations SET status='archived',updated_at=?1 WHERE id=?2",
         params![timestamp,investigation_id]).map_err(|_| storage_error())?;
     tx.execute("UPDATE investigation_plans SET active=0,ended_at=?1 WHERE investigation_id=?2 AND active=1",
         params![timestamp,investigation_id]).map_err(|_| storage_error())?;
     tx.commit().map_err(|_| storage_error())?;
-    get(project,project_id,conversation_id)
+    get_for(project,project_id,conversation_id,investigation_id)
 }
 
 pub(crate) fn is_managed(conn: &Connection, investigation_id: &str) -> Result<bool> {
@@ -1385,6 +1481,77 @@ mod tests {
             WHERE conversation_id=?1 AND version=1",[&conversation],|r|r.get(0)).unwrap();
         assert_eq!(revisions,2);
         drop(conn);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn scoped_plan_decisions_keep_two_histories_and_ordinary_owner_separate() {
+        let (root,project,pid) = fixture();
+        let chat = serde_json::to_value(crate::conversation::create(&project,&pid).unwrap()).unwrap();
+        let conversation = chat["id"].as_str().unwrap();
+        let ordinary_owner = chat["investigation_id"].as_str().unwrap();
+        let first = create_in_conversation(&project,&pid,conversation,"First","Measure A").unwrap();
+        assert_ne!(first,ordinary_owner);
+        let draft = propose_for(&project,&pid,conversation,&first,input(None,vec![step("a",None,&[])])).unwrap();
+        let draft_id = draft.drafts[0].id.clone();
+        assert_eq!(decide_for(&project,&pid,conversation,ordinary_owner,&draft_id,true).unwrap_err().code,
+            "plan_inactive");
+        let accepted = decide_for(&project,&pid,conversation,&first,&draft_id,true).unwrap();
+        assert_eq!(accepted.revisions.len(),1);
+        archive_in_conversation(&project,&pid,conversation,&first).unwrap();
+        let second = create_in_conversation(&project,&pid,conversation,"Second","Measure B").unwrap();
+        assert_eq!(propose_for(&project,&pid,conversation,&first,input(None,vec![step("x",None,&[])]))
+            .unwrap_err().code,"investigation_inactive");
+        let draft = propose_for(&project,&pid,conversation,&second,input(None,vec![step("b",None,&[])])).unwrap();
+        assert_eq!(decide_for(&project,&pid,conversation,&first,&draft.drafts[0].id,true).unwrap_err().code,
+            "plan_inactive");
+        decide_for(&project,&pid,conversation,&second,&draft.drafts[0].id,true).unwrap();
+        let historical = get_for(&project,&pid,conversation,&first).unwrap();
+        let current = get_for(&project,&pid,conversation,&second).unwrap();
+        assert_eq!(historical.revisions.len(),1);
+        assert_eq!(current.revisions.len(),1);
+        assert_ne!(historical.revisions[0].id,current.revisions[0].id);
+        assert_eq!(get(&project,&pid,conversation).unwrap_err().code,"plan_missing");
+        let conn = db(&project).unwrap();
+        let stored_owner: String = conn.query_row("SELECT investigation_id FROM conversations WHERE id=?1",
+            [conversation],|r|r.get(0)).unwrap();
+        assert_eq!(stored_owner,ordinary_owner);
+        drop(conn);
+        crate::open_project_inner(project.to_str().unwrap()).unwrap();
+        assert_eq!(get_for(&project,&pid,conversation,&first).unwrap().revisions.len(),1);
+        assert_eq!(get_for(&project,&pid,conversation,&second).unwrap().revisions.len(),1);
+        let history = list_for_conversation(&project,&pid,conversation).unwrap();
+        assert_eq!(history.len(),2);
+        assert!(history.iter().any(|item| item.investigation_id==first && !item.active));
+        assert!(history.iter().any(|item| item.investigation_id==second && item.active));
+        assert_eq!(list_for_conversation(&project,"wrong-project",conversation).unwrap_err().code,
+            "conversation_missing");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn transition_to_completed_or_archived_releases_active_slot_and_cancels_proposed_drafts() {
+        let (root,project,pid) = fixture();
+        let chat = serde_json::to_value(crate::conversation::create(&project,&pid).unwrap()).unwrap();
+        let conversation = chat["id"].as_str().unwrap();
+        let first = create_in_conversation(&project,&pid,conversation,"First","Measure A").unwrap();
+        let draft = propose_for(&project,&pid,conversation,&first,input(None,vec![step("a",None,&[])])).unwrap();
+        decide_for(&project,&pid,conversation,&first,&draft.drafts[0].id,true).unwrap();
+        let step_id = get_for(&project,&pid,conversation,&first).unwrap().revisions[0].steps[0].step_id.clone();
+        let conn = db(&project).unwrap();
+        conn.execute("UPDATE plan_steps SET run_status='succeeded' WHERE id=?1",[&step_id]).unwrap();
+        drop(conn);
+        let stale = get_for(&project,&pid,conversation,&first).unwrap().revisions[0].digest.clone();
+        propose_for(&project,&pid,conversation,&first,input(Some(stale),vec![
+            step("a",Some(step_id),&[]),step("b",None,&[])
+        ])).unwrap();
+        super::super::transition(&project,&first,InvestigationStatus::Active).unwrap();
+        super::super::transition(&project,&first,InvestigationStatus::Completed).unwrap();
+        let finished = get_for(&project,&pid,conversation,&first).unwrap();
+        assert_eq!(finished.investigation_status,InvestigationStatus::Completed);
+        assert_eq!(finished.drafts.last().unwrap().status,DraftStatus::Cancelled);
+        let second = create_in_conversation(&project,&pid,conversation,"Second","Measure B").unwrap();
+        assert_ne!(first,second);
         fs::remove_dir_all(root).unwrap();
     }
 

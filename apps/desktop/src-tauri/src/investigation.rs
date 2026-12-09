@@ -320,7 +320,8 @@ pub(super) fn transition(project: &Path, id: &str, next: InvestigationStatus) ->
     let mut conn = db(project)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|_| crate::storage_error())?;
     let item = summary(&tx, id)?;
-    if !current_investigation_status(&item)?.can_move_to(next) {
+    let current_status = current_investigation_status(&item)?;
+    if !current_status.can_move_to(next) {
         return Err(error("invalid_transition", "This investigation status change is not allowed."));
     }
     if next != InvestigationStatus::Active {
@@ -334,13 +335,24 @@ pub(super) fn transition(project: &Path, id: &str, next: InvestigationStatus) ->
             [id], |r| r.get(0)).map_err(|_| crate::storage_error())?;
         if pending > 0 { return Err(error("unfinished_plan", "Cancel or complete the remaining plan steps first.")); }
     }
+    let timestamp = now();
+    if plan::is_managed(&tx, id)? && matches!(next, InvestigationStatus::Completed | InvestigationStatus::Archived)
+        && current_status != InvestigationStatus::Completed
+    {
+        plan::ensure_editable(&tx, id)?;
+        tx.execute("UPDATE investigation_plan_drafts SET status='cancelled',decided_at=?1
+            WHERE investigation_id=?2 AND status='proposed'", params![timestamp,id])
+            .map_err(|_| crate::storage_error())?;
+        tx.execute("UPDATE investigation_plans SET active=0,ended_at=?1 WHERE investigation_id=?2 AND active=1",
+            params![timestamp,id]).map_err(|_| crate::storage_error())?;
+    }
     if matches!(next, InvestigationStatus::AwaitingReview | InvestigationStatus::Archived) {
         tx.execute("UPDATE plan_steps SET run_status=NULL,authorization_id=NULL,authorized_dataset_id=NULL,
             authorized_fingerprint=NULL,authorized_request_json=NULL,updated_at=?1
-            WHERE investigation_id=?2 AND run_status='authorized'", params![now(),id])
+            WHERE investigation_id=?2 AND run_status='authorized'", params![timestamp,id])
             .map_err(|_| crate::storage_error())?;
     }
-    tx.execute("UPDATE investigations SET status=?1,updated_at=?2 WHERE id=?3", params![next.as_str(),now(),id])
+    tx.execute("UPDATE investigations SET status=?1,updated_at=?2 WHERE id=?3", params![next.as_str(),timestamp,id])
         .map_err(|_| crate::storage_error())?;
     tx.commit().map_err(|_| crate::storage_error())?;
     get(project, id)
