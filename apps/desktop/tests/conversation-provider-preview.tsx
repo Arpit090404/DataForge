@@ -132,9 +132,15 @@ let planState: PlanState = {
 const planHeader = (): PlanHeader => ({ schema_version: 1, investigation_id: planState.investigation_id,
   title: planState.objective.slice(0, 120), objective: planState.objective, status: planState.investigation_status,
   active: planState.investigation_status !== 'archived' && planState.investigation_status !== 'completed',
-  created_at: '2026-12-05T10:00:00.500Z', ended_at: planState.investigation_status === 'archived' ? now : null });
+  created_at: planTimelineMode ? '2026-12-05T09:59:59Z' : '2026-12-05T10:00:00.500Z',
+  ended_at: planState.investigation_status === 'archived' ? now : null });
 const historicalState: PlanState = { ...planState, investigation_id: 'historical-investigation',
-  objective: 'Earlier regional audit', investigation_status: 'archived', drafts: [], recommendations: [],
+  objective: 'Earlier regional audit', investigation_status: 'archived', drafts: [{
+    id: 'retained-draft', source: 'model', origin_turn_id: null, status: 'rejected', created_at: now,
+    input: { schema_version: 1, expected_plan_digest: 'historical-digest', reason: 'Earlier suggestion',
+      steps: [{ key: 'retained-step', step_id: null, title: 'Retained draft step',
+        intended_outcome: 'Keep the rejected suggestion inspectable.', depends_on: [] }] },
+  }], recommendations: [],
   revisions: [{ ...planState.revisions[0], id: 'historical-revision', digest: 'historical-digest' }] };
 const historicalHeader: PlanHeader = { schema_version: 1, investigation_id: historicalState.investigation_id,
   title: 'Earlier regional audit', objective: historicalState.objective, status: 'archived', active: false,
@@ -621,6 +627,13 @@ if (fixtureMode.has('verify')) {
           check(!button('Approve') && !button('Run analysis') &&
             document.querySelector('[data-slot="chat-analytical-proposal"]')?.textContent?.includes('Historical'),
             'Historical proposal remained actionable');
+          historical.querySelector<HTMLButtonElement>('button[aria-label^="Plan actions"]')?.click();
+          (await waitFor('retained draft action', () => menuItem('Draft 1 · rejected'))).click();
+          await waitFor('retained draft selected', () => historical.textContent?.includes('Saved plan draft'));
+          historical.querySelector<HTMLButtonElement>('[data-slot="trace-collapsible-trigger"]')?.click();
+          await waitFor('retained draft content', () => historical.textContent?.includes('Retained draft step'));
+          check(!historical.querySelector('button[aria-label="Accept plan"]') &&
+            !historical.textContent?.includes('Review needed'), 'Retained draft exposed a decision');
         }
         return;
       }

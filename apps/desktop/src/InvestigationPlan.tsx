@@ -269,21 +269,25 @@ export function InvestigationPlan({ entry, busy, error, mutate, resultStepIds, o
   const [objectiveText, setObjectiveText] = useState('');
   const [cancelOpen, setCancelOpen] = useState(false);
   const [viewVersion, setViewVersion] = useState<number | null>(null);
+  const [viewDraftId, setViewDraftId] = useState<string | null>(null);
   const inactive = !header.active || state.investigation_status === 'archived' || state.investigation_status === 'completed';
   const current = state.revisions.at(-1);
-  const draft = inactive ? undefined : [...state.drafts].reverse().find(item => item.status === 'proposed');
+  const draft = [...state.drafts].reverse().find(item => item.status === 'proposed');
   const historical = viewVersion === null ? null : state.revisions.find(item => item.version === viewVersion);
+  const savedDraft = viewDraftId === null ? null : state.drafts.find(item => item.id === viewDraftId);
+  const displayedDraft = savedDraft ?? (!historical && !inactive ? draft : null);
   const displayed = historical ?? current;
-  const draftVisible = !inactive && !historical && !!draft;
-  const keys = new Map((draftVisible ? draft!.input.steps : []).map(step => [step.key, step.title]));
-  const steps = draftVisible ? draft!.input.steps.map(step => ({ id: step.step_id ?? step.key, title: step.title,
+  const draftVisible = !!displayedDraft;
+  const draftActionable = !inactive && !historical && !!draft && (!savedDraft || savedDraft.id === draft.id);
+  const keys = new Map((displayedDraft?.input.steps ?? []).map(step => [step.key, step.title]));
+  const steps = displayedDraft ? displayedDraft.input.steps.map(step => ({ id: step.step_id ?? step.key, title: step.title,
     outcome: step.intended_outcome, dependencies: step.depends_on.map(key => keys.get(key) ?? key), status: 'proposed' }))
     : (displayed?.steps ?? []).map(step => ({ id: step.step_id, title: step.title, outcome: step.intended_outcome,
       dependencies: step.depends_on_step_ids.map(id => displayed?.steps.find(item => item.step_id === id)?.title ?? id),
       status: historical ? 'historical' : investigation?.plan_steps.find(item => item.id === step.step_id)?.status ?? 'proposed' }));
   const done = steps.filter(step => step.status === 'succeeded').length;
   const canGenerate = !!onGenerate && !inactive && !busy && state.model_requests_used < state.model_requests_limit && state.revisions.length < state.revisions_limit;
-  const hasMenu = !inactive || state.revisions.length > 0;
+  const hasMenu = !inactive || state.revisions.length > 0 || state.drafts.length > 0;
   const terminalLabel = state.investigation_status === 'completed' ? 'Completed' : inactive ? 'Archived' : null;
   return <section className="investigation-plan" aria-label={`Investigation plan: ${state.objective}`}
     data-slot="investigation-plan" data-investigation-id={state.investigation_id} data-investigation-active={inactive ? 'false' : 'true'}>
@@ -297,18 +301,21 @@ export function InvestigationPlan({ entry, busy, error, mutate, resultStepIds, o
           {!inactive && <DropdownMenuItem onClick={() => setEditing(true)}><Pencil/> {current ? 'Revise plan' : 'Draft plan'}</DropdownMenuItem>}
           {!inactive && <DropdownMenuItem onClick={() => { setObjectiveText(state.objective); setObjectiveEdit(true); }}><Pencil/> Edit objective</DropdownMenuItem>}
           {draft && !inactive && <DropdownMenuItem onClick={() => void mutate(state.investigation_id, 'cancel_investigation_plan_draft_v2', { draftId: draft.id })}>Discard draft</DropdownMenuItem>}
-          {current && <DropdownMenuItem onClick={() => setViewVersion(null)}>Current plan · v{current.version}</DropdownMenuItem>}
+          {current && <DropdownMenuItem onClick={() => { setViewVersion(null); setViewDraftId(null); }}>Current plan · v{current.version}</DropdownMenuItem>}
+          {!current && !inactive && <DropdownMenuItem onClick={() => { setViewVersion(null); setViewDraftId(null); }}>Current investigation</DropdownMenuItem>}
           {state.revisions.slice(0, -1).reverse().map(revision => <DropdownMenuItem key={revision.id}
-            onClick={() => setViewVersion(revision.version)}>Revision {revision.version} · {new Date(revision.created_at).toLocaleDateString()}</DropdownMenuItem>)}
+            onClick={() => { setViewVersion(revision.version); setViewDraftId(null); }}>Revision {revision.version} · {new Date(revision.created_at).toLocaleDateString()}</DropdownMenuItem>)}
+          {[...state.drafts].reverse().map((item, index) => <DropdownMenuItem key={item.id}
+            onClick={() => { setViewDraftId(item.id); setViewVersion(null); }}>Draft {state.drafts.length - index} · {item.status}</DropdownMenuItem>)}
           {!inactive && <DropdownMenuItem destructive onClick={() => setCancelOpen(true)}>Cancel investigation</DropdownMenuItem>}
         </DropdownMenuContent></DropdownMenu>}
     </div>
     <h2 className="investigation-plan-objective">{state.objective}</h2>
     {state.objective_stale && !inactive && <p className="investigation-plan-warning" role="status">Objective changed. Review a new plan revision before continuing.</p>}
-    <Trace className="investigation-plan-trace"><TraceCollapsible defaultOpen={!inactive} key={`${inactive ? 'history' : 'active'}-${draft?.id ?? displayed?.id ?? 'empty'}`}>
-      <TraceCollapsibleTrigger><TraceLine status={draftVisible ? 'pending' : undefined}>
-        <TraceIcon><Route/></TraceIcon><TraceTitle>{historical ? `Plan revision ${historical.version}` : draftVisible ? 'Proposed plan' : current ? 'Plan' : 'No plan yet'}</TraceTitle>
-        <TraceDescription>{historical ? 'Saved revision' : draftVisible ? draft?.source === 'model' ? 'Codex suggestion · Review needed' : 'Review needed' : displayed ? `${done} of ${steps.length} done` : inactive ? 'No accepted plan' : 'Draft steps to begin'}</TraceDescription>
+    <Trace className="investigation-plan-trace"><TraceCollapsible defaultOpen={!inactive} key={`${inactive ? 'history' : 'active'}-${displayedDraft?.id ?? displayed?.id ?? 'empty'}`}>
+      <TraceCollapsibleTrigger><TraceLine status={draftActionable ? 'pending' : undefined}>
+        <TraceIcon><Route/></TraceIcon><TraceTitle>{historical ? `Plan revision ${historical.version}` : displayedDraft ? `${displayedDraft.status === 'proposed' ? 'Proposed' : 'Saved'} plan draft` : current ? 'Plan' : 'No plan yet'}</TraceTitle>
+        <TraceDescription>{historical ? 'Saved revision' : displayedDraft ? `${displayedDraft.source === 'model' ? 'Codex suggestion' : 'Analyst draft'} · ${draftActionable ? 'Review needed' : displayedDraft.status}` : displayed ? `${done} of ${steps.length} done` : inactive ? 'No accepted plan' : 'Draft steps to begin'}</TraceDescription>
       </TraceLine></TraceCollapsibleTrigger>
       <TraceCollapsibleContent><Trace className="investigation-plan-steps">
         {steps.map((step, index) => <div key={step.id} className="investigation-plan-step">
@@ -329,7 +336,7 @@ export function InvestigationPlan({ entry, busy, error, mutate, resultStepIds, o
         {!steps.length && <p className="investigation-plan-empty">{inactive ? 'This historical investigation has no accepted plan.' : 'Add ordered analytical steps, then review and accept the draft.'}</p>}
       </Trace></TraceCollapsibleContent>
     </TraceCollapsible></Trace>
-    {draftVisible && <div className="investigation-plan-decisions">
+    {draftActionable && <div className="investigation-plan-decisions">
       <Button type="button" size="small" variant="ghost" disabled={busy} onClick={() => setEditing(true)}>Edit</Button>
       <Button type="button" size="small" variant="secondary" disabled={busy} onClick={() => void mutate(state.investigation_id, 'decide_investigation_plan_v2', { draftId: draft!.id, accept: false })}>Reject</Button>
       <Button type="button" size="small" variant="secondary" disabled={busy} onClick={() => void mutate(state.investigation_id, 'decide_investigation_plan_v2', { draftId: draft!.id, accept: true })}><Check/> Accept plan</Button>
