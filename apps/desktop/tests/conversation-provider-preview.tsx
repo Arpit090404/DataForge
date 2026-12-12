@@ -4,7 +4,7 @@ import '../src/tailwind.css';
 import '../src/styles.css';
 import { ChatWorkspace } from '../src/ChatWorkspace';
 import type { AnalyticalProposal } from '../src/ChatProposal';
-import type { PlanState } from '../src/InvestigationPlan';
+import type { PlanHeader, PlanState } from '../src/InvestigationPlan';
 import { contextKey, type ContextOption, type ContextSelection } from '../src/chatContext';
 import { useConversations, type ConversationMessage, type ConversationTurn } from '../src/conversations';
 
@@ -12,10 +12,17 @@ const fixtureMode = new URLSearchParams(location.search);
 const bigmartMode = fixtureMode.has('bigmart') || fixtureMode.has('analyze-invalid');
 const planStepMode = fixtureMode.has('plan-step');
 const planProgressMode = fixtureMode.has('plan-progress');
-const planMode = fixtureMode.has('plan') || planStepMode || planProgressMode;
+const planHistoryMode = fixtureMode.has('plan-history');
+const planTimelineMode = fixtureMode.has('plan-timeline');
+const planDisclosureMode = fixtureMode.has('plan-disclosure');
+const planSwitchMode = fixtureMode.has('plan-switch');
+const planErrorMode = fixtureMode.has('plan-error-recovery');
+const planMode = fixtureMode.has('plan') || planStepMode || planProgressMode || planHistoryMode || planTimelineMode || planDisclosureMode || planSwitchMode || planErrorMode;
 const planCreateMode = fixtureMode.has('plan-create');
-const plannedId = 'planned-conversation';
 let planCreated = false;
+let readsAfterPlanCreation = 0;
+let delayedPlanReads = 0;
+let failedPlanDecision = false;
 const now = '2026-12-05T10:00:00Z';
 const projectId = 'synthetic-project';
 const id = 'synthetic-conversation';
@@ -51,7 +58,7 @@ if (fixtureMode.has('citations')) {
       { evidence_id: unsupportedId, verified: false, selection: null, label: null, status: null },
     ] }];
 }
-const proposalMode = ['proposals', 'proposal-run', 'proposal-cancel', 'proposal-fail', 'proposal-reopen', 'result-delivery', 'result-historical', 'result-partial', 'chart-result', 'chart-time', 'message-actions', 'plan', 'plan-step', 'plan-progress'].some(mode => fixtureMode.has(mode));
+const proposalMode = ['proposals', 'proposal-run', 'proposal-cancel', 'proposal-fail', 'proposal-reopen', 'result-delivery', 'result-historical', 'result-partial', 'chart-result', 'chart-time', 'message-actions', 'plan', 'plan-step', 'plan-progress', 'plan-history', 'plan-timeline', 'plan-disclosure'].some(mode => fixtureMode.has(mode));
 if (proposalMode) {
   turns = [{ id: 'proposal-turn', conversation_id: id, status: 'completed', sequence: 1, schema_version: 1, created_at: now, updated_at: now }];
   messages = [{ id: 'proposal-answer', conversation_id: id, turn_id: 'proposal-turn', role: 'assistant', status: 'saved', sequence: 1,
@@ -122,6 +129,35 @@ let planState: PlanState = {
     steps: [{ step_id: 'step-1', title: 'Group revenue', intended_outcome: 'Sum sales by category.', depends_on_step_ids: [] },
       { step_id: 'step-2', title: 'Inspect leaders', intended_outcome: 'Compare the largest categories.', depends_on_step_ids: ['step-1'] }] }],
 };
+const planHeader = (): PlanHeader => ({ schema_version: 1, investigation_id: planState.investigation_id,
+  title: planState.objective.slice(0, 120), objective: planState.objective, status: planState.investigation_status,
+  active: planState.investigation_status !== 'archived' && planState.investigation_status !== 'completed',
+  created_at: '2026-12-05T10:00:00.500Z', ended_at: planState.investigation_status === 'archived' ? now : null });
+const historicalState: PlanState = { ...planState, investigation_id: 'historical-investigation',
+  objective: 'Earlier regional audit', investigation_status: 'archived', drafts: [], recommendations: [],
+  revisions: [{ ...planState.revisions[0], id: 'historical-revision', digest: 'historical-digest' }] };
+const historicalHeader: PlanHeader = { schema_version: 1, investigation_id: historicalState.investigation_id,
+  title: 'Earlier regional audit', objective: historicalState.objective, status: 'archived', active: false,
+  created_at: '2026-12-05T09:59:59.500Z', ended_at: now };
+if (planHistoryMode || planTimelineMode) {
+  const before = '2026-12-05T09:59:59Z';
+  const after = '2026-12-05T10:00:01Z';
+  turns = [
+    { id: 'before-turn', conversation_id: id, status: 'local_only', sequence: 1, schema_version: 1, created_at: before, updated_at: before },
+    { id: 'proposal-turn', conversation_id: id, status: 'completed', sequence: 2, schema_version: 1, created_at: after, updated_at: after },
+  ];
+  messages = [
+    { id: 'before-message', conversation_id: id, turn_id: 'before-turn', role: 'user', status: 'saved', sequence: 1,
+      schema_version: 1, created_at: before, text: 'Earlier ordinary question', citations: [] },
+    { id: 'proposal-answer', conversation_id: id, turn_id: 'proposal-turn', role: 'assistant', status: 'saved', sequence: 2,
+      schema_version: 1, created_at: after, text: 'I found a useful grouped summary.', citations: [] },
+  ];
+  if (planHistoryMode) {
+    proposals[0] = { ...proposals[0], investigation_id: historicalState.investigation_id,
+      planned_step_id: 'step-1', plan_revision_id: 'historical-revision', plan_revision_digest: 'historical-digest',
+      status: 'pending', decided_at: null, run_status: null, execution_id: null, evidence_id: null, preview: null };
+  }
+}
 if (planProgressMode) planState = { ...planState, recommendations: [{ id: 'recommendation-1', turn_id: 'proposal-turn', revision_id: 'revision-1',
   kind: 'continue', rationale: `The saved totals support inspecting category leaders [${evidenceId}].`,
   evidence_ids: [evidenceId], target_step_id: 'step-2', proposal_id: null, draft_id: null, status: 'pending', created_at: now }] };
@@ -146,31 +182,43 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
   unregisterCallback: (handle: number) => callbacks.delete(handle),
   invoke: async (command: string, args?: Record<string, unknown>) => {
     const localResultCommand = ['get_execution_result', 'publish_investigation_evidence_result_v1', 'attach_investigation_evidence_v1'].includes(command);
-    const planCommand = command.includes('investigation_plan') || command === 'decide_investigation_recommendation_v1' || command === 'get_investigation_v1' || command === 'revise_investigation_objective_v1';
+    const planCommand = command.includes('investigation_plan') || command === 'decide_investigation_recommendation_v2' || command === 'get_investigation_v1' || command === 'revise_investigation_objective_v1';
     if (command !== 'probe_audit_codex_v1' && !localResultCommand && !planCommand && args?.projectId !== projectId) throw Error('Wrong fixture project');
-    if (command !== 'probe_audit_codex_v1' && command !== 'list_conversations_v1' && !localResultCommand && !planCommand && args?.id !== id && args?.id !== other.id && args?.id !== plannedId) throw Error('Wrong fixture conversation');
+    if (command !== 'probe_audit_codex_v1' && command !== 'list_conversations_v1' && !localResultCommand && !planCommand && args?.id !== id && args?.id !== other.id) throw Error('Wrong fixture conversation');
     switch (command) {
-      case 'get_investigation_plan_v1':
-        if (!(planMode && args?.conversationId === id || planCreated && args?.conversationId === plannedId))
-          throw { code: 'plan_missing', message: 'No plan in this conversation.' };
+      case 'list_investigation_plans_v2':
+        if (args?.conversationId !== id) return [];
+        return planHistoryMode ? [historicalHeader, planHeader()] : planMode || planCreated ? [planHeader()] : [];
+      case 'get_investigation_plan_v2':
+        if (args?.conversationId !== id) throw Error('Wrong plan conversation');
+        if (args?.investigationId === historicalState.investigation_id && planHistoryMode) return historicalState;
+        if (args?.investigationId !== planState.investigation_id || !(planMode || planCreated)) throw Error('Wrong plan identity');
+        if (planSwitchMode && delayedPlanReads++ === 0) await new Promise(resolve => setTimeout(resolve, 500));
         return planState;
-      case 'create_investigation_plan_v1':
+      case 'create_investigation_plan_v2':
         if (!planCreateMode || planCreated || !String(args?.objective).trim()) throw Error('Invalid plan creation');
+        if (args?.conversationId !== id) throw Error('Creation changed conversations');
         planCreated = true;
-        planState = { ...planState, conversation_id: plannedId, investigation_id: 'planned-investigation',
+        planState = { ...planState, conversation_id: id, investigation_id: 'planned-investigation',
           objective: String(args?.objective), investigation_status: 'draft', steps_used: 0, revisions: [], drafts: [] };
         return planState;
-      case 'get_investigation_v1': return { plan_steps: [
+      case 'get_investigation_v1': return args?.id === historicalState.investigation_id ? { plan_steps: [] } : { plan_steps: [
         { id: 'step-1', status: 'succeeded' }, { id: 'step-2', status: planStepMode ? proposals.find(item => item.id === 'proposal-2')?.run_status ?? 'awaiting_review' : 'proposed' },
         ...(planState.revisions.at(-1)?.steps.slice(2) ?? []).map(step => ({ id: step.step_id, status: 'proposed' }))] };
-      case 'propose_investigation_plan_v1': {
+      case 'propose_investigation_plan_v2': {
+        if (args?.investigationId !== planState.investigation_id || args?.conversationId !== id) throw Error('Wrong plan mutation scope');
         const input = args?.input as PlanState['drafts'][number]['input'];
         if (input.expected_plan_digest !== planState.revisions.at(-1)?.digest) throw Error('Stale plan');
         planState = { ...planState, drafts: [...planState.drafts.map(draft => draft.status === 'proposed' ? { ...draft, status: 'superseded' as const } : draft),
           { id: `draft-${planState.drafts.length + 1}`, status: 'proposed', input, created_at: now }] };
         return planState;
       }
-      case 'decide_investigation_plan_v1': {
+      case 'decide_investigation_plan_v2': {
+        if (args?.investigationId !== planState.investigation_id || args?.conversationId !== id) throw Error('Wrong plan decision scope');
+        if (planErrorMode && !failedPlanDecision) {
+          failedPlanDecision = true;
+          throw { code: 'stale_plan', message: 'Plan changed before this decision.' };
+        }
         const draft = planState.drafts.find(item => item.id === args?.draftId && item.status === 'proposed');
         if (!draft) throw Error('Draft already decided');
         const accepted = args?.accept === true;
@@ -184,30 +232,34 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
           objective_stale: accepted ? false : planState.objective_stale };
         return planState;
       }
-      case 'decide_investigation_recommendation_v1': {
+      case 'decide_investigation_recommendation_v2': {
         if (!planProgressMode || args?.conversationId !== id || args?.recommendationId !== 'recommendation-1' ||
+          args?.investigationId !== planState.investigation_id ||
           planState.recommendations?.[0]?.status !== 'pending') throw Error('Wrong recommendation decision');
         planState = { ...planState, recommendations: planState.recommendations?.map(item => ({ ...item,
           status: args?.accept ? 'accepted' as const : 'rejected' as const })) };
         return planState;
       }
-      case 'cancel_investigation_plan_draft_v1':
+      case 'cancel_investigation_plan_draft_v2':
+        if (args?.investigationId !== planState.investigation_id) throw Error('Wrong draft owner');
         planState = { ...planState, drafts: planState.drafts.map(item => item.id === args?.draftId ? { ...item, status: 'cancelled' } : item) as PlanState['drafts'] };
         return planState;
-      case 'cancel_investigation_plan_v1':
+      case 'cancel_investigation_plan_v2':
+        if (args?.investigationId !== planState.investigation_id) throw Error('Wrong cancellation owner');
         planState = { ...planState, investigation_status: 'archived' };
         return planState;
       case 'revise_investigation_objective_v1':
+        if (args?.id !== planState.investigation_id) throw Error('Wrong objective owner');
         planState = { ...planState, objective: String(args?.objective), objective_revision_id: 'objective-2', objective_stale: true };
         return {};
       case 'probe_audit_codex_v1': return {
         installed: true,
         models: [{ model: 'synthetic-model', display_name: 'Synthetic model', is_default: true }],
       };
-      case 'list_conversations_v1': return fixtureMode.has('attachments') || fixtureMode.has('result-delivery') || fixtureMode.has('chart-result') || fixtureMode.has('chart-time') ? [summary, other] : [summary];
-      case 'open_conversation_v1': return args?.id === other.id ? { ...other, messages: [], turns: [] }
-        : args?.id === plannedId && planCreated ? { ...summary, id: plannedId, title: planState.objective.slice(0, 120),
-          investigation_id: planState.investigation_id, messages: [], turns: [] } : detail();
+      case 'list_conversations_v1': return fixtureMode.has('attachments') || fixtureMode.has('result-delivery') || fixtureMode.has('chart-result') || fixtureMode.has('chart-time') || planSwitchMode ? [summary, other] : [summary];
+      case 'open_conversation_v1':
+        if (planCreated) readsAfterPlanCreation += 1;
+        return args?.id === other.id ? { ...other, messages: [], turns: [] } : detail();
       case 'list_conversation_proposals_v1': return args?.id === id ? [...proposals] : [];
       case 'get_analytical_chart_v1': {
         if (planStepMode && args?.proposalId === 'proposal-2') return null;
@@ -295,7 +347,12 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
         savedContext.set(String(args?.id), args?.selections as ContextSelection[]);
         contextRevision++;
         return;
+      case 'prepare_conversation_turn_v2':
       case 'prepare_conversation_turn_v1': {
+        const planned = ['plan', 'step_proposal', 'progress'].includes(String(args?.mode));
+        if (planned !== (command === 'prepare_conversation_turn_v2')) throw Error('Wrong preparation contract');
+        if (planned && args?.investigationId !== planState.investigation_id) throw Error('Wrong planned request identity');
+        if (!planned && args?.investigationId) throw Error('Ordinary request inherited investigation identity');
         if (fixtureMode.has('blocked')) {
           throw { code: 'conversation_provider_unverified', message: 'Codex Chat is unavailable until this installation has been verified.' };
         }
@@ -384,7 +441,7 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
 function Preview() {
   const conversations = useConversations(projectId, 1, error => { throw error; });
   return <div className="flex h-screen flex-col">
-    {(fixtureMode.has('attachments') || fixtureMode.has('result-delivery') || fixtureMode.has('chart-result') || fixtureMode.has('chart-time')) && <div>
+    {(fixtureMode.has('attachments') || fixtureMode.has('result-delivery') || fixtureMode.has('chart-result') || fixtureMode.has('chart-time') || planSwitchMode) && <div>
       <button type="button" onClick={() => conversations.open(id)}>Open first</button>
       <button type="button" onClick={() => conversations.open(other.id)}>Open second</button>
     </div>}
@@ -471,6 +528,17 @@ if (fixtureMode.has('verify')) {
   }
 
   void (async () => {
+    if (planSwitchMode) {
+      await waitFor('first conversation', () => document.querySelector('#chat-title')?.textContent === summary.title);
+      button('Open second')?.click();
+      await waitFor('second conversation', () => document.querySelector('#chat-title')?.textContent === other.title);
+      await new Promise(resolve => setTimeout(resolve, 650));
+      check(!document.querySelector('[data-slot="investigation-plan"]'), 'Late plan response leaked into another conversation');
+      button('Open first')?.click();
+      await waitFor('restored first conversation plan', () => document.querySelector('[data-slot="investigation-plan"][data-investigation-id="synthetic-investigation"]'));
+      check(delayedPlanReads >= 2, 'Plan load race was not exercised');
+      return;
+    }
     if (planProgressMode) {
       await waitFor('saved progress recommendation', () => document.querySelector('[data-slot="investigation-recommendation"]'));
       check(document.body.textContent?.includes('The saved totals support inspecting category leaders') &&
@@ -509,21 +577,86 @@ if (fixtureMode.has('verify')) {
     }
     if (planCreateMode) {
       await waitFor('ordinary Chat composer', () => button('Investigate'));
+      check(document.querySelector('#chat-title')?.textContent === summary.title, 'Wrong starting conversation');
       button('Investigate')?.click();
       const composer = await waitFor('objective composer', () => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]'));
       type(composer, 'Compare regional revenue');
+      button('Ask')?.click();
+      await waitFor('Ask mode without draft loss', () => button('Ask')?.getAttribute('aria-pressed') === 'true');
+      check(composer.value === 'Compare regional revenue', 'Changing mode cleared the draft');
+      button('Investigate')?.click();
+      await waitFor('restored Investigate mode', () => button('Investigate')?.getAttribute('aria-pressed') === 'true');
       check(!!button('Start investigation') && !button('Send to Codex'), 'Investigate mode still exposed provider send');
       button('Start investigation')?.click();
-      await waitFor('new planned conversation', () => document.querySelector('[data-slot="investigation-plan"]')?.textContent?.includes('Compare regional revenue'));
-      check(planCreated && planState.revisions.length === 0 && dispatches === 0 &&
+      await waitFor('inline plan in same conversation', () => document.querySelector('[data-slot="investigation-plan"]')?.textContent?.includes('Compare regional revenue'));
+      check(planCreated && readsAfterPlanCreation === 0 && planState.revisions.length === 0 && dispatches === 0 &&
         !document.querySelector('pre[aria-label="Message to send"]'), 'Plan creation dispatched inference or accepted a plan');
+      check(document.querySelector('#chat-title')?.textContent === summary.title &&
+        document.querySelector('[data-slot="investigation-plan"]')?.getAttribute('data-investigation-id') === 'planned-investigation',
+        'Plan creation switched or rebound the conversation');
       await waitFor('Investigate mode and draft action', () => button('Investigate')?.getAttribute('aria-pressed') === 'true' && button('Draft plan'));
       check(composer.value === '', 'Objective remained in the new conversation composer');
       return;
     }
     if (planMode) {
       await waitFor('investigation plan', () => document.querySelector('[data-slot="investigation-plan"]'));
-      await waitFor('Investigate composer mode', () => button('Investigate')?.getAttribute('aria-pressed') === 'true');
+      check(button('Ask')?.getAttribute('aria-pressed') === 'true', 'Plan existence changed the composer mode');
+      if (planTimelineMode || planHistoryMode) {
+        const transcript = document.querySelector('.chat-thread')!;
+        const prior = transcript.querySelector('[data-slot="message-scroller-item"]:has(.chat-message[data-role="user"])');
+        const plan = transcript.querySelector('[data-slot="investigation-plan"][data-investigation-id="synthetic-investigation"]');
+        const reply = transcript.querySelector('[data-slot="message-scroller-item"]:has(.chat-message[data-role="assistant"])');
+        check(prior && plan && reply && !!(prior.compareDocumentPosition(plan) & Node.DOCUMENT_POSITION_FOLLOWING) &&
+          !!(plan.compareDocumentPosition(reply) & Node.DOCUMENT_POSITION_FOLLOWING),
+          'Inline plan did not stay between the earlier message and originating turn');
+        if (planHistoryMode) {
+          const historical = await waitFor('historical plan', () => transcript.querySelector<HTMLElement>('[data-slot="investigation-plan"][data-investigation-id="historical-investigation"]'));
+          check(historical.getAttribute('data-investigation-active') === 'false' &&
+            !historical.querySelector('button[aria-label^="Plan actions"]')?.textContent?.includes('Cancel investigation') &&
+            !historical.textContent?.includes('Suggest plan'), 'Historical plan exposed an active action');
+          check(!historical.querySelector('button[aria-label="Suggest operation"]') &&
+            !historical.querySelector('button[aria-label="Accept plan"]'), 'Historical plan exposed a decision');
+          check(document.querySelector('[data-slot="chat-analytical-proposal"]')?.getAttribute('data-investigation-id') ===
+            'historical-investigation', 'Historical proposal lost exact investigation identity');
+          check(!button('Approve') && !button('Run analysis') &&
+            document.querySelector('[data-slot="chat-analytical-proposal"]')?.textContent?.includes('Historical'),
+            'Historical proposal remained actionable');
+        }
+        return;
+      }
+      if (planDisclosureMode) {
+        const composer = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]')!;
+        type(composer, 'A draft that should survive mode changes');
+        button('Investigate')?.click();
+        await waitFor('Investigate selected', () => button('Investigate')?.getAttribute('aria-pressed') === 'true');
+        check(composer.value === 'A draft that should survive mode changes', 'Mode switch lost the draft');
+        button('Plan actions')?.click();
+        (await waitFor('suggest plan action', () => menuItem('Suggest plan with Codex'))).click();
+        await waitFor('planned disclosure', () => document.querySelector('pre[aria-label="Message to send"]'));
+        check(!button('Authorize and send') || button('Authorize and send')?.disabled,
+          'Planned disclosure bypassed fresh consent');
+        button('Ask')?.click();
+        await waitFor('stale disclosure closed', () => !document.querySelector('pre[aria-label="Message to send"]'));
+        check(composer.value === 'A draft that should survive mode changes' && dispatches === 0,
+          'Changing mode cleared the draft or sent a stale grant');
+        return;
+      }
+      if (planErrorMode) {
+        button('Plan actions')?.click();
+        (await waitFor('revision action', () => menuItem('Revise plan'))).click();
+        type((await waitFor('plan editor', () => document.querySelector<HTMLInputElement>('input[aria-label="Step 2 title"]'))), 'Inspect category leaders');
+        button('Save draft')?.click();
+        (await waitFor('plan draft', () => button('Reject'))).click();
+        await waitFor('decision error', () => [...document.querySelectorAll('[role="alert"]')].some(item => item.textContent?.includes('Plan changed before this decision.')));
+        type(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]')!, 'Local follow-up');
+        button('Prompt actions')?.click();
+        (await waitFor('save locally', () => [...document.querySelectorAll<HTMLElement>('[role="option"]')]
+          .find(item => item.textContent?.trim() === 'Save locally'))).click();
+        await waitFor('reloaded plan without obsolete error', () =>
+          document.body.textContent?.includes('Local follow-up') &&
+          ![...document.querySelectorAll('[role="alert"]')].some(item => item.textContent?.includes('Plan changed before this decision.')));
+        return;
+      }
       check(document.body.textContent?.includes('Compare revenue by category') && document.body.textContent?.includes('1 of 2 done') &&
         document.body.textContent?.includes('After Group revenue'), 'Objective, progress, or dependency missing');
       check(!!button('View result') && !!document.querySelector('[data-plan-step-id="step-1"]'), 'Completed step did not link to the existing result');
@@ -540,7 +673,7 @@ if (fixtureMode.has('verify')) {
       button('Reject')?.click();
       await waitFor('rejected draft', () => planState.drafts.at(-1)?.status === 'rejected');
       check(planState.revisions.length === 1, 'Rejected draft changed accepted history');
-      button('Plan actions')?.click();
+      (await waitFor('refreshed plan after rejection', () => !button('Reject') && button('Plan actions'))).click();
       (await waitFor('revise again', () => menuItem('Revise plan'))).click();
       type((await waitFor('second editor', () => document.querySelector<HTMLInputElement>('input[aria-label="Step 2 title"]'))), 'Inspect category leaders');
       button('Save draft')?.click();
@@ -548,7 +681,7 @@ if (fixtureMode.has('verify')) {
       button('Accept plan')?.click();
       await waitFor('accepted revision', () => planState.revisions.length === 2 && document.body.textContent?.includes('Inspect category leaders'));
       check(dispatches === 0 && proposals[0].run_status === 'succeeded', 'Plan acceptance initiated inference or changed historical execution');
-      button('Plan actions')?.click();
+      (await waitFor('refreshed accepted plan', () => document.querySelector('[data-slot="investigation-plan"]')?.textContent?.includes('2/16 revisions') && button('Plan actions'))).click();
       (await waitFor('historical plan', () => [...document.querySelectorAll<HTMLElement>('[data-slot="menu-item"]')].find(item => item.textContent?.includes('Revision 1')))).click();
       await waitFor('historical title', () => document.body.textContent?.includes('Plan revision 1'));
       button('Plan actions')?.click();

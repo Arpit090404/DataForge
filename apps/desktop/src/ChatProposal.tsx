@@ -48,10 +48,11 @@ function detail(label: string, value: string, muted = false) {
 }
 
 export function ChatProposal({ proposal, projectId, datasetName, planStepTitle, recommendationStatus, busy, starting, cancelling, arrival, resultArrival, onDecide, onRun, onCancel,
-  onDiscuss, onPublished, onNotebook, onOpenSessionResult, onPreviewLoaded }: {
+  onDiscuss, onPublished, onNotebook, onOpenSessionResult, onPreviewLoaded, readOnly = false }: {
   proposal: AnalyticalProposal; projectId: string; datasetName: string; planStepTitle?: string;
   recommendationStatus?: 'pending' | 'accepted' | 'rejected' | 'invalidated'; busy: boolean; starting: boolean; cancelling: boolean;
   arrival?: boolean; resultArrival?: boolean;
+  readOnly?: boolean;
   onDecide: (proposal: AnalyticalProposal, approve: boolean) => void;
   onRun: (proposal: AnalyticalProposal) => void; onCancel: (proposal: AnalyticalProposal) => void;
   onDiscuss: (proposal: AnalyticalProposal) => void; onPublished: (id: string) => void;
@@ -67,10 +68,10 @@ export function ChatProposal({ proposal, projectId, datasetName, planStepTitle, 
     rejected: 'Rejected', invalidated: 'Invalidated — source or proposal changed',
   }[proposal.status];
   const completed = proposal.run_status === 'succeeded';
-  return <Item variant={completed ? 'default' : 'outline'} size="sm" className="items-start" data-slot="chat-analytical-proposal" data-plan-step-id={proposal.planned_step_id ?? proposal.step_id ?? undefined} data-arrival={arrival ? 'proposal' : undefined}>
+  return <Item variant={completed ? 'default' : 'outline'} size="sm" className="items-start" data-slot="chat-analytical-proposal" data-investigation-id={proposal.investigation_id} data-plan-step-id={proposal.planned_step_id ?? proposal.step_id ?? undefined} data-arrival={arrival ? 'proposal' : undefined}>
     <ItemMedia variant="icon"><ClipboardCheck aria-hidden="true"/></ItemMedia>
     <ItemContent className="min-w-0 basis-64">
-      <ItemTitle className="flex-wrap">{label} <span className="chat-proposal-status" role="status" aria-live="polite">{status}</span></ItemTitle>
+      <ItemTitle className="flex-wrap">{label} <span className="chat-proposal-status" role="status" aria-live="polite">{readOnly && !proposal.run_status ? `Historical · ${status}` : status}</span></ItemTitle>
       {!completed && <ItemDescription className="line-clamp-none">{planStepTitle ? `Plan step: ${planStepTitle}. ` : ''}{recommendationStatus === 'pending' ? 'Review the progress recommendation first. ' : ''}Analytical proposal · analysis runs only when you select Run.</ItemDescription>}
       <Collapsible key={completed ? 'completed' : 'open'} defaultOpen={!completed} className="chat-operation-details">
         {completed && <CollapsibleTrigger render={<Button variant="ghost" size="xs" className="chat-operation-trigger" />}>
@@ -89,16 +90,16 @@ export function ChatProposal({ proposal, projectId, datasetName, planStepTitle, 
         {request.kind === 'rows' && detail('Offset', String(request.offset ?? 0))}
         </dl></CollapsibleContent>
       </Collapsible>
-      {proposal.status === 'pending' && <ItemActions className="mt-3 flex-wrap">
+      {proposal.status === 'pending' && !readOnly && <ItemActions className="mt-3 flex-wrap">
         <Button size="small" variant="secondary" disabled={busy} onClick={() => onDecide(proposal, false)}>Reject</Button>
         <Button size="small" variant="primary" disabled={busy || (recommendationStatus !== undefined && recommendationStatus !== 'accepted')} onClick={() => onDecide(proposal, true)}>Approve</Button>
       </ItemActions>}
-      {proposal.status === 'approved' && !proposal.run_status && <ItemActions className="mt-3 flex-wrap">
+      {proposal.status === 'approved' && !proposal.run_status && !readOnly && <ItemActions className="mt-3 flex-wrap">
         <Button size="small" variant="primary" disabled={busy || starting} onClick={() => onRun(proposal)}>Run analysis</Button>
       </ItemActions>}
       {(proposal.run_status || starting) && <Trace className="mt-3" aria-live="polite" data-slot="chat-proposal-tool">
         <ProposalTool proposal={proposal} starting={starting}/>
-        {(['claimed', 'running'] as const).includes(proposal.run_status as 'claimed' | 'running') &&
+        {!readOnly && (['claimed', 'running'] as const).includes(proposal.run_status as 'claimed' | 'running') &&
           <Button size="small" variant="secondary" disabled={cancelling} onClick={() => onCancel(proposal)}>Stop analysis</Button>}
       </Trace>}
       {proposal.run_status === 'succeeded' && <ChatResultDelivery proposal={proposal} projectId={projectId} arrival={resultArrival} onDiscuss={onDiscuss}
