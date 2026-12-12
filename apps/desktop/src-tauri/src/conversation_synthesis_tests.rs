@@ -60,6 +60,86 @@ fn complete(grant: &Grant, id: &str) -> Result<plan::PlanState> {
 }
 
 #[test]
+#[ignore = "creates a persistent disposable project for manual native acceptance"]
+fn phase_87_native_synthetic_acceptance_fixture() {
+    let (root, mut grant, dataset, revision, citation, next_step) = synthetic_progress();
+    let sales = root.join("sales.csv");
+    fs::write(&sales, "SaleDate,Region,Category,Product,Units,Revenue\n\
+2026-01-01,East,Snacks,Chips,2,7\n2026-01-02,East,Drinks,Juice,1,11\n\
+2026-01-03,West,Snacks,Chips,1,2\n2026-01-04,North,Drinks,Tea,2,5\n\
+2026-01-05,South,Snacks,Nuts,3,9\n2026-01-06,West,Drinks,Water,4,8\n").unwrap();
+    crate::register_csv_inner(&grant.project, sales.to_str().unwrap()).unwrap();
+
+    let request = json!({"schema_version":1,"dataset_id":dataset,"request":{
+        "kind":"group","filters":null,"sort":[],"group_by":["Category"],
+        "aggregations":[{"op":"sum","column":"Amount","alias":"total"}],"limit":10,"offset":0}});
+    claim(&grant).unwrap();
+    finish(&grant, Ok(progress_response(&revision,&citation,"continue",Some(&next_step),Some(request),None))).unwrap();
+    let owner = grant.progress_binding.as_ref().unwrap().investigation_id.clone();
+    let saved = state(&grant);
+    let recommendation = saved["recommendations"][0]["id"].as_str().unwrap();
+    plan::decide_recommendation_for(&grant.project,&grant.project_id,&grant.conversation_id,
+        &owner,recommendation,true).unwrap();
+    let proposals = proposal::list(&grant.project,&grant.project_id,&grant.conversation_id).unwrap();
+    let next = serde_json::to_value(&proposals[1]).unwrap();
+    let id = next["id"].as_str().unwrap();
+    let binding = next["binding"].as_str().unwrap();
+    proposal::decide(&grant.project,&grant.project_id,&grant.conversation_id,
+        &grant.token.to_string(),id,binding,true).unwrap();
+    let run = serde_json::to_value(proposal::run(&grant.project,&grant.project_id,
+        &grant.conversation_id,&grant.token.to_string(),id,binding,
+        &crate::analytics::AnalyticsControl::default()).unwrap()).unwrap();
+    assert_eq!(run["run_status"],"succeeded");
+    let second = crate::evidence::publish_result(&grant.project,
+        run["evidence_id"].as_str().unwrap(),"Synthetic_second_totals",
+        &crate::analytics::AnalyticsControl::default()).unwrap();
+    let second_id = serde_json::to_value(second).unwrap()["result_id"].as_str().unwrap().to_owned();
+
+    let conn = connected(&grant.project,&grant.project_id).unwrap();
+    let completed = plan::progress_binding_for(&conn,&grant.project_id,&grant.conversation_id,&owner).unwrap();
+    assert_eq!(completed.completed.len(),2);
+    let first_id = completed.completed[0].3.as_ref().unwrap().clone();
+    context::set(&grant.project,&grant.project_id,&grant.conversation_id,vec![
+        context::Selection::AnalyticalResult { id:first_id },
+        context::Selection::AnalyticalResult { id:second_id },
+    ]).unwrap();
+    grant.token = Uuid::new_v4();
+    grant.mode = ReplyMode::Synthesis;
+    grant.text = "Synthesize the two saved steps.".into();
+    grant.progress_binding = Some(completed.clone());
+    (grant.markdown,_,grant.evidence) = conversation_markdown_mode_for(Some(&grant.project),&conn,
+        &grant.project_id,&grant.conversation_id,&grant.text,false,grant.mode,None,Some(&owner)).unwrap();
+    let citations: Vec<String> = grant.evidence.pins.iter().map(|pin|
+        serde_json::to_value(pin).unwrap()["evidence_id"].as_str().unwrap().to_owned()).collect();
+    assert_eq!(citations.len(),2);
+    let reply = json!({"schema_version":1,"purpose":"synthesis","investigation_id":owner,
+        "plan_revision_id":completed.revision_id,"sufficient_evidence":true,
+        "executive_summary":{"text":"The two saved grouped analyses are available for review.","evidence_ids":citations},
+        "findings":[
+            {"text":"The first grouped execution completed.","evidence_ids":[citations[0]]},
+            {"text":"The second grouped execution completed.","evidence_ids":[citations[1]]}],
+        "interpretations":[{"text":"The grouped values warrant comparison.","evidence_ids":citations}],
+        "limitations":[{"text":"This synthetic source has three rows.","evidence_ids":citations}],
+        "recommendations":[{"text":"Review the registered sales source separately.","evidence_ids":citations}]});
+    claim(&grant).unwrap();
+    finish(&grant,Ok(response(&reply))).unwrap();
+    assert_eq!(state(&grant)["syntheses"][0]["status"],"draft");
+    println!("PHASE_87_PROJECT={}",grant.project.display());
+}
+
+#[test]
+#[ignore = "creates a persistent proposed operation for manual native approval"]
+fn phase_87_native_pending_operation_fixture() {
+    let (_, grant, dataset, revision) = synthetic_step();
+    claim(&grant).unwrap();
+    finish(&grant,Ok(step_response(&grant,&dataset,&revision))).unwrap();
+    let item = serde_json::to_value(&proposal::list(&grant.project,&grant.project_id,
+        &grant.conversation_id).unwrap()[0]).unwrap();
+    assert_eq!(item["status"],"pending");
+    println!("PHASE_87_PENDING_PROJECT={}",grant.project.display());
+}
+
+#[test]
 fn synthesis_requires_review_and_preserves_history() {
     let (grant,reply) = fixture(true);
     claim(&grant).unwrap();
