@@ -214,16 +214,23 @@ function buildChatTimeline(
   return timeline;
 }
 
-export function ChatWorkspace({ chat, datasets, onAddSource, onNavigateEvidence, onNotebookResult,
-  onOpenSessionResult, onSessionResultPublished }: { chat: ChatActions; datasets: { id: string; name: string }[];
+export type PlanTarget = { investigationId: string; stepId: string; revisionId: string };
+
+export function useChatInvestigation(active: Conversations['active']) {
+  const proposals = useChatProposals(active?.project_id, active?.id, active?.updated_at);
+  const plans = useInvestigationPlans(active?.project_id, active?.id,
+    `${active?.updated_at ?? ''}/${proposals.items.map(item => `${item.id}:${item.run_status ?? item.status}`).join(',')}`);
+  return { proposals, plans };
+}
+
+export function ChatWorkspace({ chat, investigation, target, onTargetShown, datasets, onAddSource, onNavigateEvidence, onNotebookResult,
+  onOpenSessionResult, onSessionResultPublished }: { chat: ChatActions; investigation: ReturnType<typeof useChatInvestigation>; target?: PlanTarget; onTargetShown?: () => void; datasets: { id: string; name: string }[];
   onAddSource?: () => void; onNavigateEvidence: NavigateEvidence;
   onNotebookResult: (notebookId: string, blockId: string) => void;
   onOpenSessionResult: (id: string) => void; onSessionResultPublished: (id: string) => void;
 }) {
   const active = chat.active;
-  const proposals = useChatProposals(active?.project_id, active?.id, active?.updated_at);
-  const plans = useInvestigationPlans(active?.project_id, active?.id,
-    `${active?.updated_at ?? ''}/${proposals.items.map(item => `${item.id}:${item.run_status ?? item.status}`).join(',')}`);
+  const { proposals, plans } = investigation;
   const activeEntry = plans.activeEntry;
   const activePlan = activeEntry?.state;
   const latestDraft = activePlan?.drafts.at(-1);
@@ -297,6 +304,22 @@ export function ChatWorkspace({ chat, datasets, onAddSource, onNavigateEvidence,
     if (context.ready && !context.value?.selected.length) { setHiddenDraftToken(null); return; }
     if (!reply && !active.turns.some(turn => turn.id === hiddenDraftToken)) setHiddenDraftToken(null);
   }, [hiddenDraftToken, reply, active, context.ready, context.value]);
+  useEffect(() => {
+    if (!target) return;
+    followBottom.current = false;
+    if (scrollAnimation.current !== null) cancelAnimationFrame(scrollAnimation.current);
+    scrollAnimation.current = null;
+    const frame = requestAnimationFrame(() => {
+      const nodes = [...thread.current?.querySelectorAll<HTMLElement>('[data-plan-step-id]') ?? []]
+        .filter(node => node.dataset.investigationId === target.investigationId &&
+          node.dataset.planStepId === target.stepId && node.dataset.revisionId === target.revisionId);
+      const destination = nodes.filter(node => node.querySelector('.chat-result-delivery')).at(-1) ?? nodes.at(-1);
+      destination?.focus({ preventScroll: true });
+      destination?.scrollIntoView({ block: 'center' });
+      onTargetShown?.();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [target]);
   const draftAttachments = hiddenDraftToken ? [] : context.value?.selected ?? [];
   function scrollToLatest(instant = false) {
     const node = viewport.current;
@@ -460,6 +483,7 @@ export function ChatWorkspace({ chat, datasets, onAddSource, onNavigateEvidence,
                   return <MessageScrollerItem key={`plan-${entryId}`} messageId={`plan-${entryId}`}>
                     <InvestigationPlan
                       entry={entry}
+                      target={target?.investigationId === entryId ? target : undefined}
                       busy={plans.busy}
                       error={entryError}
                       mutate={plans.mutate}

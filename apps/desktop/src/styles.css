@@ -819,6 +819,9 @@ input[type="checkbox"]{accent-color:var(--color-accent)}
 .notebook-tool-bar{display:flex;align-items:center;gap:var(--space-1);min-height:var(--space-11);padding-inline:var(--space-2);border-bottom:1px solid var(--color-border);flex:none}
 .notebook-tool-tabs{display:flex;min-width:0;gap:var(--space-1)}
 .notebook-tool-tabs button{display:flex;align-items:center;gap:var(--space-1);min-width:0;min-height:var(--control-height-small);padding-inline:var(--space-2);border:0;border-radius:var(--radius-small);background:transparent;color:var(--color-text-secondary);font:inherit;font-size:var(--font-size-body);font-weight:var(--font-weight-semibold)}
+.notebook-tool-tabs:has(button:nth-child(3)) button{flex:0 1 auto;padding-inline:var(--space-1)}
+.notebook-tool-tabs:has(button:nth-child(3)) button[data-active]{flex-shrink:0;max-width:60%}
+.chat-thread [data-plan-step-id]:focus{outline:var(--focus-width) solid var(--color-focus-ring);outline-offset:var(--space-1)}
 .notebook-tool-tabs button span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .notebook-tool-tabs svg,.notebook-tool-picker svg{width:var(--icon-size-default);height:var(--icon-size-default);flex:none}
 .notebook-tool-tabs button:hover{color:var(--color-text)}
