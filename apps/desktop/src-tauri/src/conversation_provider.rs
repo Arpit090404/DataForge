@@ -1174,7 +1174,25 @@ mod tests {
         assert_eq!(serde_json::to_value(crate::investigation::plan::get_for(
             &grant.project,&grant.project_id,&conversation,&second).unwrap()).unwrap()["model_requests_used"],0);
         crate::open_project_inner(grant.project.to_str().unwrap()).unwrap();
-        assert_eq!(proposal::list(&grant.project,&grant.project_id,&conversation).unwrap().len(),4);
+        let reopened_proposals = proposal::list(&grant.project,&grant.project_id,&conversation).unwrap();
+        assert_eq!(reopened_proposals.len(),4);
+        let planned_after_reopen = reopened_proposals.iter().map(|item| serde_json::to_value(item).unwrap())
+            .find(|item| item["id"] == planned_prop["id"]).unwrap();
+        assert_eq!(planned_after_reopen["investigation_id"],first);
+        assert_eq!(planned_after_reopen["execution_id"],ran["execution_id"]);
+        assert_eq!(planned_after_reopen["evidence_id"],ran["evidence_id"]);
+        let conn = connected(&grant.project,&grant.project_id).unwrap();
+        let saved: (String,String,Option<String>) = conn.query_row(
+            "SELECT investigation_id,execution_id,result_id FROM investigation_evidence WHERE id=?1",
+            [ran["evidence_id"].as_str().unwrap()],|row|Ok((row.get(0)?,row.get(1)?,row.get(2)?))).unwrap();
+        assert_eq!(saved,(first.clone(),ran["execution_id"].as_str().unwrap().to_owned(),Some(result_id.clone())));
+        let result_execution: String = conn.query_row("SELECT execution_id FROM named_results WHERE id=?1",
+            [&result_id],|row|row.get(0)).unwrap();
+        assert_eq!(result_execution,ran["execution_id"].as_str().unwrap());
+        let retained = crate::investigation::plan::get_for(&grant.project,&grant.project_id,&conversation,&first).unwrap();
+        let retained = serde_json::to_value(retained).unwrap();
+        assert_eq!(retained["revisions"][0]["id"],revision_id);
+        assert_eq!(retained["recommendations"][0]["id"],rec_id);
     }
 
     #[test]

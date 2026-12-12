@@ -1,6 +1,6 @@
 # ADR 0014: Analyst-directed multi-step investigations
 
-- Status: Accepted for Phase 8; hybrid conversation amendment accepted on 2026-12-08. Phases 8.2–8.4.3 use the original dedicated-conversation interaction. Phases 8.5.1–8.5.2 implement hybrid persistence and authorization; Phase 8.5.3 connects inline Chat. Phase 8.5.4 adds the Plan tool. Native and live acceptance remain open.
+- Status: Accepted for Phase 8; hybrid conversation amendment accepted on 2026-12-08. Phases 8.2–8.4.3 use the original dedicated-conversation interaction. Phases 8.5.1–8.5.2 implement hybrid persistence and authorization; Phase 8.5.3 connects inline Chat. Phase 8.5.4 adds the Plan tool. Phase 8.5.5 completes synthetic integration and security verification. Native and live acceptance remain open.
 - Date: 2026-12-08
 
 ## Decision
