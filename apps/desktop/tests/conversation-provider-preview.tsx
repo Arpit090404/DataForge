@@ -543,6 +543,20 @@ if (fixtureMode.has('verify')) {
   }
 
   void (async () => {
+    if (toolMode && planProgressMode) {
+      (await waitFor('open project', () => button('Open project'))).click();
+      await waitFor('saved progress recommendation', () => button('Accept recommendation'));
+      if (!document.querySelector('[data-slot="plan-tool"]')) {
+        button('Open sidebar tool')?.click();
+        (await waitFor('Plan tool menu', () => menuItem('Plan'))).click();
+      }
+      await waitFor('pending decision in Plan', () => document.querySelector('[data-slot="plan-tool"] [data-recommendation-id="recommendation-1"]')?.textContent?.includes('pending'));
+      button('Accept recommendation')!.click();
+      await waitFor('accepted decision in Chat', () => document.querySelector('[data-slot="investigation-recommendation"]')?.textContent?.includes('accepted'));
+      await waitFor('accepted decision in Plan', () => document.querySelector('[data-slot="plan-tool"] [data-recommendation-id="recommendation-1"]')?.textContent?.includes('accepted'));
+      check(dispatches === 0 && planState.revisions.length === 1, 'Recommendation decision sent inference or changed the plan');
+      return;
+    }
     if (toolMode) {
       const tab = (name: string) => [...document.querySelectorAll<HTMLButtonElement>('.notebook-tool-tabs button')].find(el => el.textContent === name);
       const panel = () => document.querySelector<HTMLElement>('[data-slot="plan-tool"]');

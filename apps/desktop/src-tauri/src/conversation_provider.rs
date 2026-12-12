@@ -1475,6 +1475,35 @@ mod tests {
     }
 
     #[test]
+    fn accepting_revision_cannot_retire_an_authorized_step() {
+        let (_,grant,_,_,_,next_step) = synthetic_progress();
+        let state = serde_json::to_value(crate::investigation::plan::get(&grant.project,
+            &grant.project_id,&grant.conversation_id).unwrap()).unwrap();
+        let current = &state["revisions"][0];
+        let first = &current["steps"][0];
+        let draft: crate::investigation::plan::DraftInput = serde_json::from_value(json!({
+            "schema_version":1,"expected_plan_digest":current["digest"],"reason":"Focus on completed totals",
+            "steps":[{"key":"totals","step_id":first["step_id"],"title":first["title"],
+                "intended_outcome":first["intended_outcome"],"depends_on":[]}]})).unwrap();
+        let proposed = serde_json::to_value(crate::investigation::plan::propose(&grant.project,
+            &grant.project_id,&grant.conversation_id,draft).unwrap()).unwrap();
+        let draft_id = proposed["drafts"].as_array().unwrap().last().unwrap()["id"].as_str().unwrap();
+        let conn = connected(&grant.project,&grant.project_id).unwrap();
+        conn.execute("UPDATE plan_steps SET run_status='authorized' WHERE id=?1",[&next_step]).unwrap();
+        drop(conn);
+        assert_eq!(crate::investigation::plan::decide(&grant.project,&grant.project_id,
+            &grant.conversation_id,draft_id,true).unwrap_err().code,"step_busy");
+        let conn = connected(&grant.project,&grant.project_id).unwrap();
+        let run_status: String = conn.query_row("SELECT run_status FROM plan_steps WHERE id=?1",
+            [&next_step],|r|r.get(0)).unwrap();
+        assert_eq!(run_status,"authorized");
+        let saved = serde_json::to_value(crate::investigation::plan::get(&grant.project,
+            &grant.project_id,&grant.conversation_id).unwrap()).unwrap();
+        assert_eq!(saved["revisions"].as_array().unwrap().len(),1);
+        assert_eq!(saved["drafts"].as_array().unwrap().last().unwrap()["status"],"proposed");
+    }
+
+    #[test]
     fn progress_rejection_stale_evidence_and_limits_fail_closed() {
         let (_,grant,dataset,revision,citation,next_step) = synthetic_progress();
         claim(&grant).unwrap();

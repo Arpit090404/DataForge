@@ -95,6 +95,21 @@ function PlanDetails({ entry, onStep }: { entry: PlanEntry; onStep: PlanToolProp
           })}
         </Trace></TraceCollapsibleContent>
       </TraceCollapsible></Trace>}
+    {!!state.recommendations?.length && <div className="inspector-group" aria-label="Investigation recommendations">
+      <span className="group-label">RECOMMENDATIONS</span>
+      <Trace>{[...state.recommendations].reverse().map(item => {
+        const ownerRevision = state.revisions.find(revision => revision.id === item.revision_id);
+        const target = ownerRevision?.steps.find(step => step.step_id === item.target_step_id);
+        return <div key={item.id} className="flex-col items-start" data-recommendation-id={item.id}>
+          <TraceLine status={item.status === 'pending' ? 'pending' : undefined}>
+            <TraceIcon>{item.status === 'accepted' ? <CircleCheck/> : item.status === 'pending' ? <CircleDot/> : <Circle/>}</TraceIcon>
+            <TraceTitle>{item.kind === 'continue' ? 'Continue' : item.kind === 'revise' ? 'Revise' : 'Conclude'}</TraceTitle>
+            <TraceDescription>{item.status}</TraceDescription>
+          </TraceLine>
+          <span className="investigation-plan-dependency block min-w-0 max-w-full break-words">Revision {ownerRevision?.version ?? 'saved'}{target ? ` · ${target.title}` : ''}</span>
+        </div>;
+      })}</Trace>
+    </div>}
     <div className="inspector-group">
       <span className="group-label">REMAINING</span>
       <dl>
