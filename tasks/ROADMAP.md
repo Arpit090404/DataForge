@@ -62,4 +62,6 @@ Phase 8.4.1 provider planning is synthetically verified; live acceptance remains
 
 ## Advancement gates
 
+The 2026-12-12 adaptive progression pass reconfirmed the synthetic Continue, Revise, and Conclude contract, exact investigation/revision/result binding, limits, and separate recommendation, plan, and operation decisions. A new regression covers plan acceptance after a step becomes authorized; the existing host guard passed. Plan now mirrors saved recommendation status and owning revision from Chat, with a rendered pending-to-accepted synchronization fixture. Phase 8.6 synthesis remains unimplemented; native and live acceptance remain under 8.7.
+
 Only advance after each milestone's tests and acceptance pass. Audit freshness, provider payload binding, unsupported citation rejection, and denial of model-requested mutation/execution are required gates. Existing sandbox and recovery limitations remain visible. Historical ACP research stays in ADR 0012 and the disposable spike; do not resume it without a new task.
