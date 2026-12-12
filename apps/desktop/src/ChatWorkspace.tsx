@@ -5,11 +5,11 @@ import { ArrowDown, ArrowUp, Check, ChevronDown, CircleCheck, Copy, Ellipsis, Me
 import { ChatContextAttachments, ChatContextPicker } from './ChatContextPicker';
 import { CitedMarkdown, type NavigateEvidence } from './ChatCitation';
 import { ChatProposal, useChatProposals, type AnalyticalProposal } from './ChatProposal';
-import { InvestigationPlan, InvestigationRecommendation, useInvestigationPlan } from './InvestigationPlan';
+import { InvestigationPlan, InvestigationRecommendation, useInvestigationPlans, type PlanEntry } from './InvestigationPlan';
 import { ChatTurnContext } from './ChatTurnContext';
 import { contextKey, useChatContext, type ContextOption } from './chatContext';
 import { conversationError } from './conversations';
-import type { Conversations, ConversationSummary, ConversationTurn } from './conversations';
+import type { Conversations, ConversationMessage, ConversationSummary, ConversationTurn } from './conversations';
 import { ConversationDisclosureDialog } from './ConversationDisclosureDialog';
 import { selectedModel, storedAuditModel, type CodexDiagnostic } from './aiProvidersStatus';
 import { Button, IconButton } from './components/ui/button';
@@ -152,6 +152,68 @@ export function ChatSidebar({ chat, enabled, visible, onOpen, errorMessage }: {
   </SidebarMenuItem>;
 }
 
+type TimelineEntry =
+  | { kind: 'plan'; entry: PlanEntry }
+  | { kind: 'message'; message: ConversationMessage };
+
+function buildChatTimeline(
+  messages: ConversationMessage[],
+  turns: ConversationTurn[],
+  entries: PlanEntry[],
+  proposals: AnalyticalProposal[],
+): TimelineEntry[] {
+  if (!entries.length) return messages.map(message => ({ kind: 'message', message }));
+  const turnById = new Map(turns.map(turn => [turn.id, turn]));
+  const firstTurnSeq = new Map<string, number>();
+  const recordTurn = (investigationId: string, turnId: string | null | undefined) => {
+    if (!turnId) return;
+    const seq = turnById.get(turnId)?.sequence;
+    if (seq === undefined) return;
+    const prev = firstTurnSeq.get(investigationId);
+    if (prev === undefined || seq < prev) firstTurnSeq.set(investigationId, seq);
+  };
+  for (const entry of entries) {
+    const investigationId = entry.state.investigation_id;
+    for (const draft of entry.state.drafts) recordTurn(investigationId, draft.origin_turn_id);
+    for (const rec of entry.state.recommendations ?? []) recordTurn(investigationId, rec.turn_id);
+  }
+  for (const proposal of proposals) {
+    recordTurn(proposal.investigation_id, proposal.turn_id);
+  }
+
+  const orderedEntries = [...entries].sort((left, right) =>
+    left.header.created_at.localeCompare(right.header.created_at) ||
+    left.header.investigation_id.localeCompare(right.header.investigation_id));
+  const timeline: TimelineEntry[] = [];
+  const seenTurns = new Set<string>();
+  let planIdx = 0;
+  for (const message of messages) {
+    if (!seenTurns.has(message.turn_id)) {
+      seenTurns.add(message.turn_id);
+      const turn = turnById.get(message.turn_id);
+      const turnSeq = turn?.sequence ?? Infinity;
+      const turnTimeMs = Date.parse(turn?.created_at ?? message.created_at);
+      while (planIdx < orderedEntries.length) {
+        const entry = orderedEntries[planIdx];
+        const planSeq = firstTurnSeq.get(entry.state.investigation_id) ?? Infinity;
+        const planTimeMs = Date.parse(entry.header.created_at);
+        // Creation time places the plan among ordinary turns; its first owned turn is a hard upper bound.
+        const beforeTurn = planSeq <= turnSeq ||
+          (Number.isFinite(planTimeMs) && Number.isFinite(turnTimeMs) && planTimeMs < turnTimeMs);
+        if (!beforeTurn) break;
+        timeline.push({ kind: 'plan', entry });
+        planIdx += 1;
+      }
+    }
+    timeline.push({ kind: 'message', message });
+  }
+  while (planIdx < orderedEntries.length) {
+    timeline.push({ kind: 'plan', entry: orderedEntries[planIdx] });
+    planIdx += 1;
+  }
+  return timeline;
+}
+
 export function ChatWorkspace({ chat, datasets, onAddSource, onNavigateEvidence, onNotebookResult,
   onOpenSessionResult, onSessionResultPublished }: { chat: ChatActions; datasets: { id: string; name: string }[];
   onAddSource?: () => void; onNavigateEvidence: NavigateEvidence;
@@ -160,12 +222,25 @@ export function ChatWorkspace({ chat, datasets, onAddSource, onNavigateEvidence,
 }) {
   const active = chat.active;
   const proposals = useChatProposals(active?.project_id, active?.id, active?.updated_at);
-  const plan = useInvestigationPlan(active?.project_id, active?.id,
+  const plans = useInvestigationPlans(active?.project_id, active?.id,
     `${active?.updated_at ?? ''}/${proposals.items.map(item => `${item.id}:${item.run_status ?? item.status}`).join(',')}`);
+  const activeEntry = plans.activeEntry;
+  const activePlan = activeEntry?.state;
+  const latestDraft = activePlan?.drafts.at(-1);
+  const planBinding = activePlan && JSON.stringify({
+    investigationId: activePlan.investigation_id,
+    objectiveRevisionId: activePlan.objective_revision_id,
+    objectiveStale: activePlan.objective_stale,
+    planDigest: activePlan.revisions.at(-1)?.digest,
+    latestDraft: latestDraft && [latestDraft.id, latestDraft.status],
+    modelRequestsUsed: activePlan.model_requests_used,
+    steps: activeEntry?.investigation?.plan_steps.map(step => [step.id, step.status]),
+  });
   const context = useChatContext(active?.project_id, active?.id);
+  const contextBinding = JSON.stringify(context.value?.selected.map(item => [item.selection, item.status, item.limitations]));
   const [pickerOpen, setPickerOpen] = useState(false);
   const [contextError, setContextError] = useState<string>();
-  const [disclosure, setDisclosure] = useState<{ id: string; question: string; mode: 'ask' | 'analyze' | 'plan' | 'step_proposal' | 'progress'; targetStepId?: string; regenerateFrom?: string; originalDraft?: string } | null>(null);
+  const [disclosure, setDisclosure] = useState<{ id: string; investigationId?: string; question: string; mode: 'ask' | 'analyze' | 'plan' | 'step_proposal' | 'progress'; targetStepId?: string; regenerateFrom?: string; originalDraft?: string } | null>(null);
   const [mode, setMode] = useState<'ask' | 'analyze' | 'investigate'>('ask');
   const [atBottom, setAtBottom] = useState(true);
   const [model, setModel] = useState<{ id: string; label: string }>();
@@ -183,9 +258,23 @@ export function ChatWorkspace({ chat, datasets, onAddSource, onNavigateEvidence,
   const priorReply = useRef(false);
   const reply = chat.reply;
   const replyToken = reply?.token;
-  const empty = active?.messages.length === 0 && !reply && !plan.state;
+  const empty = active?.messages.length === 0 && !reply && plans.entries.length === 0;
   useEffect(() => { setMode('ask'); }, [active?.id]);
-  useEffect(() => { if (plan.state?.conversation_id === active?.id) setMode('investigate'); }, [active?.id, plan.state?.conversation_id]);
+  useLayoutEffect(() => {
+    setDisclosure(current => current && !current.regenerateFrom ? null : current);
+  }, [mode]);
+  useLayoutEffect(() => {
+    setDisclosure(current => {
+      if (!current) return null;
+      if (current.mode === 'plan' || current.mode === 'step_proposal' || current.mode === 'progress') {
+        return null;
+      }
+      return current;
+    });
+  }, [planBinding, plans.mutationRevision]);
+  useLayoutEffect(() => {
+    setDisclosure(null);
+  }, [contextBinding]);
   if (active && seen.current.conversation !== active.id) {
     seen.current = { conversation: active.id, messages: new Set(active.messages.map(message => message.id)),
       proposals: new Map(proposals.items.map(item => [item.id, item.run_status ?? item.status])) };
@@ -272,7 +361,7 @@ export function ChatWorkspace({ chat, datasets, onAddSource, onNavigateEvidence,
   }, [active?.id, empty]);
   useLayoutEffect(() => {
     if (followBottom.current) scrollToLatest();
-  }, [active?.messages.length, replyToken, reply?.stage, proposals.items]);
+  }, [active?.messages.length, replyToken, reply?.stage, proposals.items, plans.entries.length]);
   useLayoutEffect(() => {
     setDisclosure(null);
     setPickerOpen(false);
@@ -345,6 +434,10 @@ export function ChatWorkspace({ chat, datasets, onAddSource, onNavigateEvidence,
   const hasDatasetContext = !!context.value?.selected.some(item => item.selection.kind === 'dataset');
   const canSend = canSave && context.ready && (mode === 'ask' || mode === 'analyze' && hasDatasetContext);
   const pendingVisible = !!reply && !active.messages.some(message => message.role === 'user' && message.turn_id === reply.token);
+  const timeline = buildChatTimeline(active.messages, active.turns, plans.entries, proposals.items);
+  const planByInvestigation = new Map(plans.entries.map(entry => [entry.state.investigation_id, entry]));
+  const planLoadError = plans.error && !plans.error.investigationId ? plans.error.message : null;
+  const activePlanExhausted = !!activePlan && (activePlan.model_requests_used >= activePlan.model_requests_limit || activePlan.revisions.length >= activePlan.revisions_limit);
 
   return <section className="chat-workspace" aria-labelledby="chat-title">
     <header className="chat-header">
@@ -355,12 +448,54 @@ export function ChatWorkspace({ chat, datasets, onAddSource, onNavigateEvidence,
         <MessageScroller className="chat-transcript-frame">
           <MessageScrollerViewport ref={viewport} className="chat-transcript" tabIndex={0} aria-label="Conversation messages">
             <MessageScrollerContent ref={thread} className="chat-thread">
-              {plan.state && <MessageScrollerItem messageId={`plan-${plan.state.investigation_id}`}>
-                <InvestigationPlan plan={plan} resultStepIds={proposals.items.filter(item => item.run_status === 'succeeded' && item.preview && item.step_id).map(item => item.step_id!)} onGenerate={plan.state && !reply && !chat.pending ? () => setDisclosure({ id: active.id, question: chat.draft.trim() ? chat.draft : 'Propose an ordered plan for the current investigation objective.', originalDraft: chat.draft, mode: 'plan' }) : undefined} onSuggestStep={plan.state && !reply && !chat.pending ? (stepId, title) => setDisclosure({ id: active.id, question: chat.draft.trim() ? chat.draft : `Suggest a typed analytical operation for “${title}”.`, originalDraft: chat.draft, mode: 'step_proposal', targetStepId: stepId }) : undefined} hasSelectedResult={!!context.value?.selected.some(item => item.selection.kind === 'analytical_result')} onEvaluate={plan.state && !reply && !chat.pending ? () => setDisclosure({ id: active.id, question: chat.draft.trim() ? chat.draft : 'Evaluate the completed investigation steps and recommend the next action.', originalDraft: chat.draft, mode: 'progress' }) : undefined} onViewResult={stepId => {
-                  document.querySelector(`[data-plan-step-id="${stepId}"]`)?.scrollIntoView({ behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth', block: 'center' });
-                }}/>
-              </MessageScrollerItem>}
-              {active.messages.map(message => {
+              {timeline.map(node => {
+                if (node.kind === 'plan') {
+                  const entry = node.entry;
+                  const entryId = entry.state.investigation_id;
+                  const isActivePlan = plans.ready && activeEntry?.state.investigation_id === entryId;
+                  const resultStepIds = proposals.items
+                    .filter(item => item.investigation_id === entryId && item.run_status === 'succeeded' && item.preview && (item.planned_step_id || item.step_id))
+                    .map(item => (item.planned_step_id ?? item.step_id)!);
+                  const entryError = plans.error?.investigationId === entryId ? plans.error.message : undefined;
+                  return <MessageScrollerItem key={`plan-${entryId}`} messageId={`plan-${entryId}`}>
+                    <InvestigationPlan
+                      entry={entry}
+                      busy={plans.busy}
+                      error={entryError}
+                      mutate={plans.mutate}
+                      resultStepIds={resultStepIds}
+                      onGenerate={isActivePlan && !reply && !chat.pending ? () => setDisclosure({
+                        id: active.id,
+                        investigationId: entryId,
+                        question: chat.draft.trim() ? chat.draft : 'Propose an ordered plan for the current investigation objective.',
+                        originalDraft: chat.draft,
+                        mode: 'plan',
+                      }) : undefined}
+                      onSuggestStep={isActivePlan && !reply && !chat.pending ? (stepId, title) => setDisclosure({
+                        id: active.id,
+                        investigationId: entryId,
+                        question: chat.draft.trim() ? chat.draft : `Suggest a typed analytical operation for “${title}”.`,
+                        originalDraft: chat.draft,
+                        mode: 'step_proposal',
+                        targetStepId: stepId,
+                      }) : undefined}
+                      hasSelectedResult={!!context.value?.selected.some(item => item.selection.kind === 'analytical_result')}
+                      onEvaluate={isActivePlan && !reply && !chat.pending ? () => setDisclosure({
+                        id: active.id,
+                        investigationId: entryId,
+                        question: chat.draft.trim() ? chat.draft : 'Evaluate the completed investigation steps and recommend the next action.',
+                        originalDraft: chat.draft,
+                        mode: 'progress',
+                      }) : undefined}
+                      onViewResult={stepId => {
+                        [...document.querySelectorAll(`[data-investigation-id="${entryId}"][data-plan-step-id="${stepId}"]`)].at(-1)?.scrollIntoView({
+                          behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth',
+                          block: 'center',
+                        });
+                      }}/>
+                  </MessageScrollerItem>;
+                }
+                const message = node.message;
                 const turn = active.turns.find(turn => turn.id === message.turn_id);
                 const user = message.role === 'user';
                 return <MessageScrollerItem key={message.id} messageId={message.id}>
@@ -377,18 +512,39 @@ export function ChatWorkspace({ chat, datasets, onAddSource, onNavigateEvidence,
                           !!active.messages.find(item => item.role === 'user' && item.turn_id === message.turn_id)}
                         onEdit={() => { chat.setDraft(message.text); composer.current?.focus(); }}
                         onRegenerate={() => regenerate(message.id, message.turn_id)}/>
-                      {!user && plan.state?.recommendations?.filter(item => item.turn_id === message.turn_id).map(item =>
-                        <InvestigationRecommendation key={item.id} item={item} plan={plan} onDecision={proposals.refresh}
-                          rationale={<CitedMarkdown message={{ ...message, text: item.rationale }} projectId={active.project_id}
-                            conversationId={active.id} onNavigate={onNavigateEvidence}/>}/>)}
-                      {!user && proposals.items.filter(item => item.turn_id === message.turn_id).map(item =>
-                        <ChatProposal key={item.id} proposal={item} projectId={active.project_id} datasetName={datasets.find(dataset => dataset.id === item.dataset_id)?.name ?? item.dataset_id} planStepTitle={plan.state?.revisions.at(-1)?.steps.find(step => step.step_id === item.planned_step_id)?.title} recommendationStatus={plan.state?.recommendations?.find(recommendation => recommendation.proposal_id === item.id)?.status}
+                      {!user && plans.entries.flatMap(entry =>
+                        (entry.state.recommendations ?? [])
+                          .filter(item => item.turn_id === message.turn_id)
+                          .map(item => {
+                            const readOnly = !entry.header.active || entry.state.investigation_status === 'archived' || entry.state.investigation_status === 'completed';
+                            return <InvestigationRecommendation
+                              key={item.id}
+                              item={item}
+                              investigationId={entry.state.investigation_id}
+                              readOnly={readOnly}
+                              revisions={entry.state.revisions}
+                              busy={plans.busy}
+                              onDecide={(investigationId, recommendationId, accept) =>
+                                plans.mutate(investigationId, 'decide_investigation_recommendation_v2', { recommendationId, accept })}
+                              onDecision={proposals.refresh}
+                              rationale={<CitedMarkdown message={{ ...message, text: item.rationale }} projectId={active.project_id}
+                                conversationId={active.id} onNavigate={onNavigateEvidence}/>}/>;
+                          }))}
+                      {!user && proposals.items.filter(item => item.turn_id === message.turn_id).map(item => {
+                        const ownerPlan = planByInvestigation.get(item.investigation_id);
+                        const ownerRevision = ownerPlan?.state.revisions.find(rev => rev.id === item.plan_revision_id);
+                        return <ChatProposal key={item.id} proposal={item} projectId={active.project_id} datasetName={datasets.find(dataset => dataset.id === item.dataset_id)?.name ?? item.dataset_id}
+                          planStepTitle={ownerRevision?.steps.find(step => step.step_id === item.planned_step_id)?.title}
+                          recommendationStatus={ownerPlan?.state.recommendations?.find(recommendation => recommendation.proposal_id === item.id)?.status}
+                          readOnly={!!item.plan_revision_id && (!ownerPlan || !ownerPlan.header.active ||
+                            ownerPlan.state.investigation_status === 'archived' || ownerPlan.state.investigation_status === 'completed')}
                           arrival={arriving.current.proposals.has(item.id)} resultArrival={arriving.current.results.has(item.id)}
                           busy={proposals.busy} starting={proposals.runningId === item.id} cancelling={proposals.cancellingId === item.id}
                           onDecide={(proposal, approve) => void proposals.decide(proposal, approve)}
                           onRun={proposal => void proposals.run(proposal)} onCancel={proposal => void proposals.cancel(proposal)}
                           onDiscuss={discussResult} onPublished={id => { proposals.refresh(); onSessionResultPublished(id); }}
-                          onNotebook={onNotebookResult} onOpenSessionResult={onOpenSessionResult} onPreviewLoaded={proposals.refresh}/>)}
+                          onNotebook={onNotebookResult} onOpenSessionResult={onOpenSessionResult} onPreviewLoaded={proposals.refresh}/>;
+                      })}
                     </MessageContent>
                   </Message>
                   {user && turn && turn.status !== 'local_only' && !active.messages.some(other => other.role === 'assistant' && other.turn_id === turn.id) &&
@@ -397,6 +553,7 @@ export function ChatWorkspace({ chat, datasets, onAddSource, onNavigateEvidence,
                     </MessageContent></Message>}
                 </MessageScrollerItem>;
               })}
+              {planLoadError && <p className="inline-error" role="alert">{planLoadError}</p>}
               {proposals.error && <p className="inline-error" role="alert">{proposals.error}</p>}
               {pendingVisible && reply && <MessageScrollerItem messageId={`pending-${reply.token}`}>
                 <Message align="end" className="chat-message" data-role="user"><MessageContent>
@@ -428,24 +585,33 @@ export function ChatWorkspace({ chat, datasets, onAddSource, onNavigateEvidence,
       </Empty>}
       <form className="chat-composer" onSubmit={event => {
         event.preventDefault();
-        if (mode === 'investigate' && canSave) {
-          if (plan.state) setDisclosure({ id: active.id, question: chat.draft, mode: 'plan' });
-          else chat.createPlan(chat.draft, () => chat.setDraft(''), cause => setContextError(conversationError(cause)));
+        if (mode === 'investigate' && canSave && plans.ready && !plans.error) {
+          if (activePlan && !activePlanExhausted) {
+            setDisclosure({ id: active.id, investigationId: activePlan.investigation_id, question: chat.draft, mode: 'plan' });
+          } else if (!activePlan) {
+            chat.createPlan(active.id, chat.draft, () => { chat.setDraft(''); plans.refresh(); }, cause => setContextError(conversationError(cause)));
+          }
         } else if (canSend) {
           setDisclosure({ id: active.id, question: chat.draft, mode });
         }
       }}>
         {chat.replyError && <p className="inline-error" role="alert">{chat.replyError.message}</p>}
-        {!pickerOpen && (contextError || context.error) && <p className="inline-error" role="alert">{contextError || context.error}
+        {!pickerOpen && (contextError || context.error || empty && planLoadError) && <p className="inline-error" role="alert">{contextError || context.error || planLoadError}
           {context.error && <Button type="button" variant="ghost" size="small" onClick={context.refresh}>Reload context</Button>}
+          {empty && planLoadError && <Button type="button" variant="ghost" size="small" onClick={plans.refresh}>Reload investigations</Button>}
         </p>}
         {mode === 'analyze' && <p className="chat-mode-hint">{hasDatasetContext
           ? 'Analyze requests a typed rows or grouped summary proposal. You approve and run it separately.'
           : 'Attach a dataset as selected context to request a typed analytical proposal.'}</p>}
-        {mode === 'investigate' && <p className="chat-mode-hint">{plan.state
-          ? 'Ask Codex to suggest an inert plan from the objective and selected context. Review the exact disclosure before sending.'
-          : draftAttachments.length ? 'Describe an objective to start a local investigation. Current attachments stay in this conversation.'
-            : 'Describe an objective to start a local investigation. No model request or analysis will run.'}</p>}
+        {mode === 'investigate' && <p className="chat-mode-hint">{activePlan
+          ? activePlan.model_requests_used >= activePlan.model_requests_limit
+            ? `This investigation reached its ${activePlan.model_requests_limit}-request model limit. You can still edit the plan locally.`
+            : activePlan.revisions.length >= activePlan.revisions_limit
+            ? `This investigation reached its ${activePlan.revisions_limit}-revision limit.`
+            : 'Ask Codex to suggest an inert plan from the objective and selected context. Review the exact disclosure before sending.'
+          : !plans.ready ? 'Loading investigations for this conversation…'
+            : draftAttachments.length ? 'Describe an objective to start a local investigation in this conversation. Current attachments stay attached.'
+            : 'Describe an objective to start a local investigation in this conversation. No model request or analysis will run.'}</p>}
         <InputGroup>
           {!!draftAttachments.length && <InputGroupAddon align="block-start" className="chat-persistent-context">
             <ChatContextAttachments items={draftAttachments} disabled={!context.ready || chat.pending || !!reply} onRemove={item => {
@@ -453,8 +619,8 @@ export function ChatWorkspace({ chat, datasets, onAddSource, onNavigateEvidence,
               toggleContext(item);
             }}/>
           </InputGroupAddon>}
-          <InputGroupTextarea ref={composer} aria-label="Message" className="p-3" maxLength={mode === 'investigate' && !plan.state ? 4000 : 16384} value={chat.draft}
-            readOnly={chat.pending} placeholder={mode === 'investigate' ? plan.state ? 'Ask for an investigation plan…' : 'Describe your investigation objective…' : mode === 'analyze' ? 'Ask for a typed analysis using selected context…' : 'Ask a question or write a note…'}
+          <InputGroupTextarea ref={composer} aria-label="Message" className="p-3" maxLength={mode === 'investigate' && !activePlan ? 4000 : 16384} value={chat.draft}
+            readOnly={chat.pending} placeholder={mode === 'investigate' ? activePlan ? 'Ask for an investigation plan…' : 'Describe your investigation objective…' : mode === 'analyze' ? 'Ask for a typed analysis using selected context…' : 'Ask a question or write a note…'}
             onChange={event => chat.setDraft(event.target.value)}
             onKeyDown={event => {
               if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return;
@@ -492,8 +658,8 @@ export function ChatWorkspace({ chat, datasets, onAddSource, onNavigateEvidence,
             {reply ? <InputGroupButton ref={stopButton} size="icon-sm" className="rounded-full" variant="default" aria-label={reply.stopping ? 'Stopping…' : 'Stop reply'}
               title="Stop reply" disabled={!reply.ready || reply.stopping} onClick={() => void chat.stopReply()}>
               <Square aria-hidden="true"/>
-            </InputGroupButton> : <InputGroupButton size="icon-sm" className="rounded-full" type="submit" variant="default" aria-label={mode === 'investigate' ? plan.state ? 'Review plan disclosure' : 'Start investigation' : 'Send to Codex'}
-              title={mode === 'investigate' ? plan.state ? 'Review plan disclosure' : 'Start local investigation' : 'Review and send to Codex'} disabled={mode === 'investigate' ? !canSave || !!plan.state && (plan.state.model_requests_used >= plan.state.model_requests_limit || plan.state.revisions.length >= plan.state.revisions_limit) : !canSend}>
+            </InputGroupButton> : <InputGroupButton size="icon-sm" className="rounded-full" type="submit" variant="default" aria-label={mode === 'investigate' ? activePlan ? 'Review plan disclosure' : 'Start investigation' : 'Send to Codex'}
+              title={mode === 'investigate' ? activePlan ? 'Review plan disclosure' : 'Start local investigation' : 'Review and send to Codex'} disabled={mode === 'investigate' ? !canSave || !plans.ready || !!plans.error || plans.busy || activePlanExhausted : !canSend}>
               <ArrowUp aria-hidden="true"/>
             </InputGroupButton>}
           </InputGroupAddon>
@@ -504,17 +670,27 @@ export function ChatWorkspace({ chat, datasets, onAddSource, onNavigateEvidence,
       error={contextError || context.error} onRetry={context.error ? context.refresh : undefined} onToggle={toggleContext}
       returnFocus={promptActions} onClose={() => setPickerOpen(false)}/>}
     {disclosure?.id === active.id && <ConversationDisclosureDialog projectId={active.project_id} id={active.id}
+      investigationId={disclosure.investigationId}
       question={disclosure.question} mode={disclosure.mode} targetStepId={disclosure.targetStepId} regeneration={!!disclosure.regenerateFrom} preferredModel={model?.id}
       onModelSelected={(id, label) => setModel({ id, label })}
       contextItems={context.value?.selected ?? []}
       onClose={() => setDisclosure(null)}
       onAuthorize={(grant, reloadOff) => {
+        const isPlanned = disclosure.mode === 'plan' || disclosure.mode === 'step_proposal' || disclosure.mode === 'progress';
+        if (isPlanned && (!activePlan || disclosure.investigationId !== activePlan.investigation_id)) {
+          setDisclosure(null);
+          setContextError('The active investigation changed. Review a fresh disclosure.');
+          return;
+        }
         if (chat.startReply(active.id, disclosure.question, grant, reloadOff,
           (grant.evidence ?? []).map(evidence => context.value?.selected.find(item => contextKey(item.selection) === contextKey(evidence.selection))?.label ?? evidence.selection.kind),
           disclosure.originalDraft ?? (disclosure.regenerateFrom ? '' : disclosure.question), context.refresh)) {
           followBottom.current = true;
           setHiddenDraftToken(grant.token);
           setDisclosure(null);
+        } else {
+          setDisclosure(null);
+          setContextError('The conversation or draft changed. Review a fresh disclosure.');
         }
       }}/>}
   </section>;

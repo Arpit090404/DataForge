@@ -1,6 +1,6 @@
 # Phase 8: analyst-directed multi-step investigations
 
-**Status:** Phases 8.2–8.4.3 use the dedicated-conversation interaction. Phase 8.5.1 migrated hybrid persistence in schema 28; Phase 8.5.2 adds schema 29 host authorization bindings for planned requests and artifacts. Inline Chat and the Plan panel remain future phases. Native and live Phase 8 acceptance remain open. [ADR 0014](DECISIONS/0014-analyst-directed-multi-step-investigations.md) records both decisions.
+**Status:** Phases 8.2–8.4.3 used the dedicated-conversation interaction. Phase 8.5.1 migrated hybrid persistence in schema 28; Phase 8.5.2 added schema 29 host authorization bindings; Phase 8.5.3 connects inline Chat to the investigation-scoped v2 commands. The Plan inspector panel remains a future phase. Native and live Phase 8 acceptance remain open. [ADR 0014](DECISIONS/0014-analyst-directed-multi-step-investigations.md) records both decisions.
 
 ## Hybrid conversation amendment: target contract
 
@@ -34,7 +34,7 @@ The sections below describe the implemented Phase 8 foundation and its original 
 
 ## Outcome and boundaries
 
-In the current implementation, an analyst creates a dedicated planned investigation and conversation, sets its objective, reviews an editable ordered plan, and may later ask Codex for the next evidence-grounded suggestion. The hybrid target starts the investigation in the current conversation as specified above. In both models, the host stores every accepted plan revision, proposed typed operation, approval, execution, result, and final interpretation under that investigation. Each model request is a separately disclosed conversation turn. A plan or model suggestion never authorizes execution or another model request.
+Before the hybrid migration, an analyst created a dedicated planned investigation and conversation, set its objective, reviewed an editable ordered plan, and could ask Codex for the next evidence-grounded suggestion. The current inline interaction starts the investigation in the existing conversation as specified above. In both models, the host stores every accepted plan revision, proposed typed operation, approval, execution, result, and final interpretation under that investigation. Each model request is a separately disclosed conversation turn. A plan or model suggestion never authorizes execution or another model request.
 
 Phase 8 uses the installed guarded Codex exec transport, registered datasets, typed `rows` and `group` DuckDB requests, pinned evidence, saved results, and existing Table/Chart renderer. It adds no general agent loop, provider tools, arbitrary SQL/Python, Notebook mutation, automatic retries, App Server work, or automatic result disclosure. The analyst can always work locally and leave an investigation incomplete.
 

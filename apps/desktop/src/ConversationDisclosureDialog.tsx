@@ -10,9 +10,10 @@ import { Item, ItemActions, ItemContent, ItemMedia, ItemTitle } from './componen
 import { ChoiceSelect } from './components/ui/select';
 import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceIcon, TraceLine, TraceTitle } from './components/ui/trace';
 
-export function ConversationDisclosureDialog({ projectId, id, question, mode, targetStepId, regeneration, contextItems, preferredModel, onModelSelected, onClose, onAuthorize }: {
+export function ConversationDisclosureDialog({ projectId, id, investigationId, question, mode, targetStepId, regeneration, contextItems, preferredModel, onModelSelected, onClose, onAuthorize }: {
   projectId: string;
   id: string;
+  investigationId?: string;
   question: string;
   mode: 'ask' | 'analyze' | 'plan' | 'step_proposal' | 'progress';
   targetStepId?: string;
@@ -53,10 +54,20 @@ export function ConversationDisclosureDialog({ projectId, id, question, mode, ta
   }, [revision]);
 
   useEffect(() => {
+    resetPreview();
     if (!model) return;
+    const isPlannedMode = mode === 'plan' || mode === 'step_proposal' || mode === 'progress';
+    if (isPlannedMode && !investigationId) {
+      setFailure({ message: 'Select an active investigation before preparing a planned request.' });
+      return;
+    }
     let current = true;
     let expiry: number | undefined;
-    invoke<TurnDisclosure>('prepare_conversation_turn_v1', { projectId, id, text: question, model, replaceThread, mode, targetStepId })
+    const command = isPlannedMode ? 'prepare_conversation_turn_v2' : 'prepare_conversation_turn_v1';
+    const args = isPlannedMode
+      ? { projectId, id, investigationId, text: question, model, replaceThread, mode, targetStepId }
+      : { projectId, id, text: question, model, replaceThread, mode, targetStepId };
+    invoke<TurnDisclosure>(command, args)
       .then(disclosure => {
         if (!current) return;
         setPreview(disclosure);
@@ -68,7 +79,7 @@ export function ConversationDisclosureDialog({ projectId, id, question, mode, ta
       current = false;
       window.clearTimeout(expiry);
     };
-  }, [projectId, id, question, model, replaceThread, mode, targetStepId]);
+  }, [projectId, id, investigationId, question, model, replaceThread, mode, targetStepId]);
 
   function resetPreview() {
     setPreview(undefined);
