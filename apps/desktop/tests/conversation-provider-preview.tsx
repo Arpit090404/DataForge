@@ -2,7 +2,8 @@ import { createRoot } from 'react-dom/client';
 import '@fontsource-variable/inter';
 import '../src/tailwind.css';
 import '../src/styles.css';
-import { ChatWorkspace } from '../src/ChatWorkspace';
+import App from '../src/App';
+import { ChatWorkspace, useChatInvestigation } from '../src/ChatWorkspace';
 import type { AnalyticalProposal } from '../src/ChatProposal';
 import type { PlanHeader, PlanState } from '../src/InvestigationPlan';
 import { contextKey, type ContextOption, type ContextSelection } from '../src/chatContext';
@@ -10,7 +11,8 @@ import { useConversations, type ConversationMessage, type ConversationTurn } fro
 
 const fixtureMode = new URLSearchParams(location.search);
 const bigmartMode = fixtureMode.has('bigmart') || fixtureMode.has('analyze-invalid');
-const planStepMode = fixtureMode.has('plan-step');
+const toolMode = fixtureMode.has('plan-tool');
+const planStepMode = fixtureMode.has('plan-step') || toolMode;
 const planProgressMode = fixtureMode.has('plan-progress');
 const planHistoryMode = fixtureMode.has('plan-history');
 const planTimelineMode = fixtureMode.has('plan-timeline');
@@ -58,7 +60,7 @@ if (fixtureMode.has('citations')) {
       { evidence_id: unsupportedId, verified: false, selection: null, label: null, status: null },
     ] }];
 }
-const proposalMode = ['proposals', 'proposal-run', 'proposal-cancel', 'proposal-fail', 'proposal-reopen', 'result-delivery', 'result-historical', 'result-partial', 'chart-result', 'chart-time', 'message-actions', 'plan', 'plan-step', 'plan-progress', 'plan-history', 'plan-timeline', 'plan-disclosure'].some(mode => fixtureMode.has(mode));
+const proposalMode = toolMode || ['proposals', 'proposal-run', 'proposal-cancel', 'proposal-fail', 'proposal-reopen', 'result-delivery', 'result-historical', 'result-partial', 'chart-result', 'chart-time', 'message-actions', 'plan', 'plan-step', 'plan-progress', 'plan-history', 'plan-timeline', 'plan-disclosure'].some(mode => fixtureMode.has(mode));
 if (proposalMode) {
   turns = [{ id: 'proposal-turn', conversation_id: id, status: 'completed', sequence: 1, schema_version: 1, created_at: now, updated_at: now }];
   messages = [{ id: 'proposal-answer', conversation_id: id, turn_id: 'proposal-turn', role: 'assistant', status: 'saved', sequence: 1,
@@ -181,12 +183,19 @@ function persistUser(text: string, status: ConversationTurn['status'], turnId = 
 }
 
 Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
+  metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main' } },
   transformCallback: (callback: (event: unknown) => void) => {
     callbacks.set(++callbackId, callback);
     return callbackId;
   },
   unregisterCallback: (handle: number) => callbacks.delete(handle),
   invoke: async (command: string, args?: Record<string, unknown>) => {
+    if (toolMode) {
+      if (command === 'plugin:dialog|open') return 'fixture';
+      if (command === 'open_project') return { project: { id: projectId, name: 'Retail study', path: 'fixture' }, datasets: [] };
+      if (command.startsWith('plugin:window|') || command.startsWith('plugin:event|')) return false;
+      if (command.startsWith('list_notebook') || command.startsWith('list_session')) return [];
+    }
     const localResultCommand = ['get_execution_result', 'publish_investigation_evidence_result_v1', 'attach_investigation_evidence_v1'].includes(command);
     const planCommand = command.includes('investigation_plan') || command === 'decide_investigation_recommendation_v2' || command === 'get_investigation_v1' || command === 'revise_investigation_objective_v1';
     if (command !== 'probe_audit_codex_v1' && !localResultCommand && !planCommand && args?.projectId !== projectId) throw Error('Wrong fixture project');
@@ -194,10 +203,10 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
     switch (command) {
       case 'list_investigation_plans_v2':
         if (args?.conversationId !== id) return [];
-        return planHistoryMode ? [historicalHeader, planHeader()] : planMode || planCreated ? [planHeader()] : [];
+        return planHistoryMode || toolMode ? [historicalHeader, planHeader()] : planMode || planCreated ? [planHeader()] : [];
       case 'get_investigation_plan_v2':
         if (args?.conversationId !== id) throw Error('Wrong plan conversation');
-        if (args?.investigationId === historicalState.investigation_id && planHistoryMode) return historicalState;
+        if (args?.investigationId === historicalState.investigation_id && (planHistoryMode || toolMode)) return historicalState;
         if (args?.investigationId !== planState.investigation_id || !(planMode || planCreated)) throw Error('Wrong plan identity');
         if (planSwitchMode && delayedPlanReads++ === 0) await new Promise(resolve => setTimeout(resolve, 500));
         return planState;
@@ -214,9 +223,9 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
       case 'propose_investigation_plan_v2': {
         if (args?.investigationId !== planState.investigation_id || args?.conversationId !== id) throw Error('Wrong plan mutation scope');
         const input = args?.input as PlanState['drafts'][number]['input'];
-        if (input.expected_plan_digest !== planState.revisions.at(-1)?.digest) throw Error('Stale plan');
+        if (input.expected_plan_digest !== (planState.revisions.at(-1)?.digest ?? null)) throw Error('Stale plan');
         planState = { ...planState, drafts: [...planState.drafts.map(draft => draft.status === 'proposed' ? { ...draft, status: 'superseded' as const } : draft),
-          { id: `draft-${planState.drafts.length + 1}`, status: 'proposed', input, created_at: now }] };
+          { id: `draft-${planState.drafts.length + 1}`, status: 'proposed', source: 'analyst', origin_turn_id: null, input, created_at: now }] };
         return planState;
       }
       case 'decide_investigation_plan_v2': {
@@ -451,7 +460,7 @@ function Preview() {
       <button type="button" onClick={() => conversations.open(id)}>Open first</button>
       <button type="button" onClick={() => conversations.open(other.id)}>Open second</button>
     </div>}
-    <ChatWorkspace chat={{ ...conversations, start: () => {} }} datasets={[{ id: 'dataset', name: bigmartMode ? 'BigMart_Sales.csv' : 'Sales.csv' }]}
+    <ChatWorkspace investigation={useChatInvestigation(conversations.active)} chat={{ ...conversations, start: () => {} }} datasets={[{ id: 'dataset', name: bigmartMode ? 'BigMart_Sales.csv' : 'Sales.csv' }]}
       onNavigateEvidence={() => { document.documentElement.dataset.navigated = 'true'; }}
       onNotebookResult={(notebookId, blockId) => { document.documentElement.dataset.notebook = `${notebookId}/${blockId}`; }}
       onOpenSessionResult={resultId => { document.documentElement.dataset.sessionResult = resultId; }}
@@ -459,7 +468,7 @@ function Preview() {
   </div>;
 }
 
-createRoot(document.getElementById('root')!).render(<Preview/>);
+createRoot(document.getElementById('root')!).render(toolMode ? <App/> : <Preview/>);
 
 if (fixtureMode.has('verify')) {
   function check(condition: unknown, description: string): asserts condition {
@@ -534,6 +543,80 @@ if (fixtureMode.has('verify')) {
   }
 
   void (async () => {
+    if (toolMode) {
+      const tab = (name: string) => [...document.querySelectorAll<HTMLButtonElement>('.notebook-tool-tabs button')].find(el => el.textContent === name);
+      const panel = () => document.querySelector<HTMLElement>('[data-slot="plan-tool"]');
+      const openTool = async (name: string) => {
+        button('Open sidebar tool')!.click();
+        (await waitFor(name + ' menu', () => menuItem(name))).click();
+        await waitFor(name + ' selected', () => tab(name)?.getAttribute('aria-selected') === 'true');
+      };
+      const close = () => button('Close active sidebar tab')!.click();
+      const save = async () => {
+        type(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]')!, 'Local follow-up');
+        button('Prompt actions')!.click();
+        (await waitFor('save', () => [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(el => el.textContent?.trim() === 'Save locally'))).click();
+      };
+      const initial = planState;
+      planState = { ...initial, revisions: [], steps_used: 0 };
+      (await waitFor('open project', () => button('Open project'))).click();
+      await waitFor('local objective', () => document.querySelector('[data-investigation-active="true"]'));
+      check(!tab('Plan'), 'Objective alone opened Plan');
+      button('Plan')!.click();
+      await waitFor('picker opened Plan', () => panel()?.textContent?.includes('Draft a plan'));
+      close();
+      await waitFor('closed last tab', () => button('Data Explorer'));
+      button('Data Explorer')!.click();
+      await openTool('Audit');
+      button('Draft plan')!.click();
+      for (const [index, step] of initial.revisions[0].steps.entries()) {
+        if (index) button('Add step')!.click();
+        type(await waitFor('step title', () => document.querySelector<HTMLInputElement>(`input[aria-label="Step ${index + 1} title"]`)), step.title);
+        type(document.querySelector<HTMLTextAreaElement>(`textarea[aria-label="Step ${index + 1} intended outcome"]`)!, step.intended_outcome);
+      }
+      (await waitFor('valid draft', () => !button('Save draft')?.disabled && button('Save draft'))).click();
+      await waitFor('draft opened Plan', () => tab('Plan')?.getAttribute('aria-selected') === 'true' && panel()?.textContent?.includes('Inspect leaders'));
+      button('Show Inspect leaders in Chat')!.click();
+      await waitFor('draft step focus', () => document.activeElement?.matches('[data-revision-id="draft-1"]'));
+      button('Accept plan')!.click();
+      await waitFor('first plan auto-open', () => tab('Plan')?.getAttribute('aria-selected') === 'true' && panel()?.textContent?.includes('1 of 2 done'));
+      await openTool('Plan');
+      check(document.querySelectorAll('.notebook-tool-tabs button').length === 3, 'Duplicate tool tab');
+      tab('Audit')!.click();
+      await waitFor('switch to audit', () => tab('Audit')?.getAttribute('aria-selected') === 'true');
+      tab('Plan')!.click();
+      await waitFor('return to Plan', () => tab('Plan')?.getAttribute('aria-selected') === 'true');
+      const handle = document.querySelector<HTMLElement>('[aria-label="Resize right sidebar"]')!;
+      handle.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }));
+      await waitFor('minimum sidebar width', () => handle.getAttribute('aria-valuenow') === '250');
+      check(panel()!.scrollWidth <= panel()!.clientWidth, 'Plan overflow at minimum width');
+      handle.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+      await waitFor('restore sidebar width', () => handle.getAttribute('aria-valuenow') === '270');
+      button('Show Group revenue in Chat')!.click();
+      await waitFor('result focus', () => document.activeElement?.matches('[data-slot="chat-analytical-proposal"]'));
+      button('Show Inspect leaders in Chat')!.click();
+      await waitFor('inline step focus', () => document.activeElement?.matches('[data-plan-step-id="step-2"]'));
+      close();
+      await waitFor('closed Plan', () => !tab('Plan'));
+      planState = { ...planState, revisions: [{ ...initial.revisions[0], status: 'superseded' }, { ...initial.revisions[0], id: 'revision-2', version: 2 }] };
+      await save();
+      await waitFor('updated inline', () => document.querySelector('[data-investigation-active="true"]')?.textContent?.includes('2/16 revisions'));
+      check(!tab('Plan'), 'Revision reopened manually closed Plan');
+      await openTool('Plan');
+      const choose = (label: string, id: string) => {
+        const select = panel()!.querySelector<HTMLSelectElement>('select[aria-label="' + label + '"]')!;
+        select.value = id;
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+      };
+      choose('Plan revision', 'revision-1');
+      await waitFor('old revision', () => panel()?.textContent?.includes('saved'));
+      choose('Investigation', historicalState.investigation_id);
+      await waitFor('history', () => panel()?.textContent?.includes(historicalState.objective));
+      button('Show Inspect leaders in Chat')!.click();
+      await waitFor('historical step focus', () => document.activeElement?.matches('[data-investigation-id="historical-investigation"][data-plan-step-id="step-2"]'));
+      check(dispatches === 0 && !panel()?.querySelector('.investigation-plan-decisions'), 'Tool exposed execution');
+      return;
+    }
     if (planSwitchMode) {
       await waitFor('first conversation', () => document.querySelector('#chat-title')?.textContent === summary.title);
       button('Open second')?.click();

@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "generatedAt": "2026-12-08T10:39:23.271Z",
+  "generatedAt": "2026-12-12T05:52:58.867Z",
   "title": "Design System: DataForge",
   "extensions": {
     "colorMeta": {
@@ -499,16 +499,12 @@
     ],
     "motion": [
       {
-        "name": "control-colors",
+        "name": "sidebar-chevron",
         "value": "120ms ease",
-        "purpose": "Color-only button state change when motion is permitted."
+        "purpose": "Rotate the sidebar disclosure indicator."
       }
     ],
     "breakpoints": [
-      {
-        "name": "notebook-compact",
-        "value": "1050px"
-      },
       {
         "name": "narrow",
         "value": "850px"
@@ -589,8 +585,15 @@
       "name": "Chat Composer",
       "kind": "custom",
       "description": "Base Rhea prompt input sharing the Chat reading width, with compact horizontal Attachment chips for selected analytical context.",
-      "html": "<form class=\"ds-composer-box\"><textarea class=\"ds-field\" aria-label=\"Message\" placeholder=\"Ask a question or write a note&#8230;\"></textarea><div class=\"ds-composer-actions\"><button type=\"button\" aria-label=\"Prompt actions\">+</button><button class=\"ds-model\" type=\"button\" disabled>Model</button><button type=\"button\" disabled>Effort Low</button><button class=\"ds-send\" type=\"submit\" aria-label=\"Review and send to Codex\" disabled>&#8593;</button></div></form>",
-      "css": ".ds-composer-box{width:min(100%,72ch);margin-inline:auto;display:flex;flex-direction:column;border:1px solid transparent;border-radius:16px;background:color-mix(in oklab,var(--color-input-border) 50%,transparent);color:var(--color-text)}.ds-field{width:100%;box-sizing:border-box;field-sizing:content;min-height:64px;max-height:30vh;resize:none;padding:var(--space-3);border:0;background:transparent;outline:0;color:inherit;font:400 14px/20px var(--font-family-ui)}.ds-field::placeholder{color:var(--color-text-muted)}.ds-composer-actions{display:flex;align-items:center;gap:var(--space-2);padding:6px 10px 8px}.ds-composer-actions button{height:32px;border:1px solid var(--color-border);border-radius:16px;padding:0 var(--space-3);background:transparent;color:inherit;font:var(--font-weight-semibold) 14px var(--font-family-ui)}.ds-composer-actions button:focus-visible{outline:none;text-decoration:underline;text-underline-offset:3px}.ds-composer-actions button:first-child,.ds-composer-actions .ds-send{width:32px;padding:0;border-radius:50%}.ds-composer-actions .ds-send{background:var(--color-action);color:var(--color-action-text);border-color:transparent}.ds-composer-actions .ds-model{margin-inline-start:auto}.ds-composer-actions button:disabled{opacity:.5}"
+      "html": "<form class=\"ds-composer-box\"><textarea class=\"ds-field\" aria-label=\"Message\" placeholder=\"Ask a question or write a note&#8230;\"></textarea><div class=\"ds-composer-actions\"><button type=\"button\" aria-label=\"Prompt actions\">+</button><button type=\"button\" aria-pressed=\"true\">Ask</button><button type=\"button\" aria-pressed=\"false\">Analyze</button><button type=\"button\" aria-pressed=\"false\">Investigate</button><button class=\"ds-model\" type=\"button\" disabled>Model</button><button type=\"button\" disabled>Effort Low</button><button class=\"ds-send\" type=\"submit\" aria-label=\"Review and send to Codex\" disabled>&#8593;</button></div></form>",
+      "css": ".ds-composer-box{width:min(100%,72ch);margin-inline:auto;display:flex;flex-direction:column;border:1px solid transparent;border-radius:16px;background:color-mix(in oklab,var(--color-input-border) 50%,transparent);color:var(--color-text)}.ds-field{width:100%;box-sizing:border-box;field-sizing:content;min-height:64px;max-height:30vh;resize:none;padding:var(--space-3);border:0;background:transparent;outline:0;color:inherit;font:400 14px/20px var(--font-family-ui)}.ds-field::placeholder{color:var(--color-text-muted)}.ds-composer-actions{display:flex;align-items:center;gap:var(--space-2);padding:6px 10px 8px}.ds-composer-actions button{height:32px;border:1px solid var(--color-border);border-radius:16px;padding:0 var(--space-3);background:transparent;color:inherit;font:var(--font-weight-semibold) 14px var(--font-family-ui)}.ds-composer-actions button:focus-visible{outline:none;text-decoration:underline;text-underline-offset:3px}.ds-composer-actions button:first-child,.ds-composer-actions .ds-send{width:32px;padding:0;border-radius:50%}.ds-composer-actions .ds-send{background:var(--color-action);color:var(--color-action-text);border-color:transparent}.ds-composer-actions .ds-model{margin-inline-start:auto}.ds-composer-actions button:disabled{opacity:.5}.ds-composer-actions button[aria-pressed=true]{background:var(--color-action);color:var(--color-action-text)}"
+    },
+    {
+      "name": "Sidebar Tool Picker",
+      "kind": "nav",
+      "description": "Choose a tool in the empty right sidebar.",
+      "html": "<div class=\"ds-tools\"><h2>Open a tool</h2><button type=\"button\"><svg aria-hidden=\"true\" viewBox=\"0 0 24 24\"><ellipse cx=\"12\" cy=\"5\" rx=\"9\" ry=\"3\"/><path d=\"M3 5V19A9 3 0 0 0 21 19V5\"/><path d=\"M3 12A9 3 0 0 0 21 12\"/></svg>Data Explorer</button><button type=\"button\"><svg aria-hidden=\"true\" viewBox=\"0 0 24 24\"><rect width=\"8\" height=\"4\" x=\"8\" y=\"2\" rx=\"1\" ry=\"1\"/><path d=\"M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2\"/><path d=\"m9 14 2 2 4-4\"/></svg>Audit</button><button type=\"button\"><svg aria-hidden=\"true\" viewBox=\"0 0 24 24\"><path d=\"m3 17 2 2 4-4\"/><path d=\"m3 7 2 2 4-4\"/><path d=\"M13 6h8\"/><path d=\"M13 12h8\"/><path d=\"M13 18h8\"/></svg>Plan</button></div>",
+      "css": ".ds-tools{display:grid;gap:var(--space-1);width:max-content;max-width:100%;margin:auto;padding:var(--space-panel);color:var(--color-text);font-family:var(--font-family-ui)}.ds-tools h2{margin:0 0 var(--space-2);font-size:var(--font-size-component)}.ds-tools button{display:flex;align-items:center;gap:var(--space-2);height:var(--control-height-small);padding:0 var(--space-2);border:1px solid transparent;border-radius:var(--radius-default);background:transparent;color:var(--color-text-secondary);font:var(--font-weight-semibold) var(--font-size-secondary) var(--font-family-ui);cursor:pointer}.ds-tools svg{width:var(--icon-size-default);height:var(--icon-size-default);stroke:currentColor;stroke-width:var(--icon-stroke);fill:none;stroke-linecap:round;stroke-linejoin:round}.ds-tools button:hover,.ds-tools button:focus-visible{color:var(--color-text)}.ds-tools button:active{filter:brightness(.9)}"
     }
   ],
   "narrative": {
@@ -610,7 +613,7 @@
       },
       {
         "name": "The Data First Rule",
-        "body": "Use primary foreground for working content, secondary for labels, muted for metadata, and subtle for hints. Interface labels use 600 while reading text, code, and table values stay at 400. Keep long technical values selectable and allow names to truncate only where the full value remains accessible.",
+        "body": "Use the type roles to clarify data and actions; keep long technical values selectable and allow names to truncate only where the full value remains accessible.",
         "section": "typography"
       },
       {

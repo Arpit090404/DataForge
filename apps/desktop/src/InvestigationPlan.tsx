@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import type { PlanTarget } from './ChatWorkspace';
+import { useLayoutEffect, useEffect, useRef, useState, type ReactNode } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { ArrowDown, ArrowUp, Check, Circle, CircleCheck, CircleDot, Ellipsis, Pencil, Plus, Route, Trash2 } from 'lucide-react';
 import { Button } from './components/ui/button';
@@ -251,8 +252,9 @@ export function InvestigationRecommendation({ item, investigationId, readOnly = 
   </Item>;
 }
 
-export function InvestigationPlan({ entry, busy, error, mutate, resultStepIds, onViewResult, onGenerate, onSuggestStep, onEvaluate, hasSelectedResult }: {
+export function InvestigationPlan({ entry, target, busy, error, mutate, resultStepIds, onViewResult, onGenerate, onSuggestStep, onEvaluate, hasSelectedResult }: {
   entry: PlanEntry;
+  target?: PlanTarget;
   busy: boolean;
   error?: string;
   mutate: (investigationId: string, command: string, args: Record<string, unknown>) => Promise<boolean>;
@@ -270,6 +272,15 @@ export function InvestigationPlan({ entry, busy, error, mutate, resultStepIds, o
   const [cancelOpen, setCancelOpen] = useState(false);
   const [viewVersion, setViewVersion] = useState<number | null>(null);
   const [viewDraftId, setViewDraftId] = useState<string | null>(null);
+  const [jump, setJump] = useState(0);
+  useLayoutEffect(() => {
+    if (!target) return;
+    const revision = state.revisions.find(item => item.id === target.revisionId);
+    const showCurrent = revision === state.revisions.at(-1) && !state.drafts.some(item => item.status === 'proposed');
+    setViewVersion(showCurrent ? null : revision?.version ?? null);
+    setViewDraftId(revision ? null : target.revisionId);
+    setJump(value => value + 1);
+  }, [target]);
   const inactive = !header.active || state.investigation_status === 'archived' || state.investigation_status === 'completed';
   const current = state.revisions.at(-1);
   const draft = [...state.drafts].reverse().find(item => item.status === 'proposed');
@@ -312,13 +323,15 @@ export function InvestigationPlan({ entry, busy, error, mutate, resultStepIds, o
     </div>
     <h2 className="investigation-plan-objective">{state.objective}</h2>
     {state.objective_stale && !inactive && <p className="investigation-plan-warning" role="status">Objective changed. Review a new plan revision before continuing.</p>}
-    <Trace className="investigation-plan-trace"><TraceCollapsible defaultOpen={!inactive} key={`${inactive ? 'history' : 'active'}-${displayedDraft?.id ?? displayed?.id ?? 'empty'}`}>
+    <Trace className="investigation-plan-trace"><TraceCollapsible defaultOpen={!inactive || jump > 0} key={`${jump}-${inactive ? 'history' : 'active'}-${displayedDraft?.id ?? displayed?.id ?? 'empty'}`}>
       <TraceCollapsibleTrigger><TraceLine status={draftActionable ? 'pending' : undefined}>
         <TraceIcon><Route/></TraceIcon><TraceTitle>{historical ? `Plan revision ${historical.version}` : displayedDraft ? `${displayedDraft.status === 'proposed' ? 'Proposed' : 'Saved'} plan draft` : current ? 'Plan' : 'No plan yet'}</TraceTitle>
         <TraceDescription>{historical ? 'Saved revision' : displayedDraft ? `${displayedDraft.source === 'model' ? 'Codex suggestion' : 'Analyst draft'} · ${draftActionable ? 'Review needed' : displayedDraft.status}` : displayed ? `${done} of ${steps.length} done` : inactive ? 'No accepted plan' : 'Draft steps to begin'}</TraceDescription>
       </TraceLine></TraceCollapsibleTrigger>
       <TraceCollapsibleContent><Trace className="investigation-plan-steps">
-        {steps.map((step, index) => <div key={step.id} className="investigation-plan-step">
+        {steps.map((step, index) => <div key={step.id} className="investigation-plan-step" tabIndex={-1}
+          data-investigation-id={state.investigation_id} data-revision-id={displayedDraft?.id ?? displayed?.id}
+          data-plan-step-id={displayedDraft?.input.steps[index].key ?? step.id}>
           <TraceLine status={step.status === 'running' || step.status === 'authorized' ? 'running'
             : step.status === 'failed' || step.status === 'interrupted' ? 'error' : step.status === 'proposed' ? 'pending' : undefined}>
             <TraceIcon>{step.status === 'succeeded' ? <CircleCheck/> : step.status === 'running' || step.status === 'authorized' ? <CircleDot/> : <Circle/>}</TraceIcon>

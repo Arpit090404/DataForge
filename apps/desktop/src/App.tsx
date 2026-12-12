@@ -6,7 +6,8 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import { open, save } from '@tauri-apps/plugin-dialog';
 import { Button, IconButton } from './components/ui/button';
 import { Input } from './components/ui/input';
-import { ChatSidebar, ChatWorkspace } from './ChatWorkspace';
+import { PlanTool } from './PlanTool';
+import { ChatSidebar, ChatWorkspace, useChatInvestigation, type PlanTarget } from './ChatWorkspace';
 import type { PinnedEvidence } from './ChatCitation';
 import { useConversations } from './conversations';
 import { InputGroupInput, SearchInputGroup } from './components/ui/input-group';
@@ -24,7 +25,7 @@ import AIProvidersSettings from './AIProvidersSettings';
 import {
   Activity, Archive, ArrowRight, Download,
   ChevronDown, CircleAlert, ClipboardCheck, Database, Ellipsis, FilePlus2, FileSpreadsheet, FolderOpen,
-  LayoutDashboard, MessageSquare, NotebookPen, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen,
+  LayoutDashboard, ListChecks, MessageSquare, NotebookPen, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen,
   Plus, RefreshCw, Settings2, Table2, X, Minus, Square, Copy, Trash2,
 } from 'lucide-react';
 
@@ -37,6 +38,7 @@ const modeTabs = [
 const inspectorTools = [
   { id: 'data', label: 'Data Explorer', icon: Database },
   { id: 'audit', label: 'Audit', icon: ClipboardCheck },
+  { id: 'plan', label: 'Plan', icon: ListChecks },
 ] as const;
 type InspectorTool = (typeof inspectorTools)[number]['id'];
 type Status = 'ready' | 'missing' | 'changed';
@@ -195,12 +197,27 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
   const conversations = useConversations(project?.id, projectSession, cause => setError(errorMessage(cause)));
   const chat = { ...conversations, start: () => { selectMode('Chat'); void conversations.create(); } };
+  const investigation = useChatInvestigation(chat.active);
+  const { plans } = investigation;
+  const [planTarget, setPlanTarget] = useState<PlanTarget>();
+  const waitingForPlan = useRef(new Set<string>());
+  useEffect(() => {
+    const state = plans.activeEntry?.state;
+    if (!state) return;
+    if (!state.drafts.length && !state.revisions.length) {
+      waitingForPlan.current.add(state.investigation_id);
+    } else if (waitingForPlan.current.delete(state.investigation_id)) {
+      openInspectorTool('plan');
+    }
+  }, [plans.activeEntry]);
+  useEffect(() => { setPlanTarget(undefined); }, [chat.active?.id, projectSession]);
   const requestSerial = useRef(0);
   const selected = datasets.find(item => item.id === selectedId) ?? null;
 
   function activate(state: ProjectState) {
     requestSerial.current += 1;
     setNotebookDirty(false);
+    waitingForPlan.current.clear();
     setProjectSession(value => value + 1);
     setAuditReportOpen(false);
     setResultRevision(0);
@@ -414,7 +431,7 @@ export default function App() {
       <main className="main-workspace">
         {error && <div className="error-banner" role="alert"><CircleAlert size={16}/><span>{error}</span><IconButton label="Dismiss error" onClick={() => setError(null)}><X size={16}/></IconButton></div>}
         <div className="workspace-content">
-          <TabsContent value="Chat" keepMounted className="workspace-panel">{!project ? welcome : selected ? <><DatasetWorkspace dataset={selected} inspection={inspection} busy={busy} onRefresh={() => selectDataset(selected.id)} />{inspection && <AnalyticsPanel key={selected.id} dataset={selected} columns={inspection.columns} onSelectExecution={setInspectedExecution} />}</> : <ChatWorkspace key={projectSession} chat={chat} datasets={datasets} onAddSource={datasets.length ? undefined : registerCsv} onNavigateEvidence={navigateEvidence}
+          <TabsContent value="Chat" keepMounted className="workspace-panel">{!project ? welcome : selected ? <><DatasetWorkspace dataset={selected} inspection={inspection} busy={busy} onRefresh={() => selectDataset(selected.id)} />{inspection && <AnalyticsPanel key={selected.id} dataset={selected} columns={inspection.columns} onSelectExecution={setInspectedExecution} />}</> : <ChatWorkspace key={projectSession} chat={chat} investigation={investigation} target={planTarget} onTargetShown={() => setPlanTarget(undefined)} datasets={datasets} onAddSource={datasets.length ? undefined : registerCsv} onNavigateEvidence={navigateEvidence}
             onNotebookResult={(notebookId, blockId) => { setCitationTarget(previous => ({ serial: (previous?.serial ?? 0) + 1, notebookId, cellId: blockId })); setMode('Notebook'); }}
             onOpenSessionResult={id => { setSidebarOpen(true); setSidebarSearch(''); setResultTarget(previous => ({ serial: (previous?.serial ?? 0) + 1, id })); }}
             onSessionResultPublished={id => { setResultRevision(value => value + 1); setSidebarOpen(true); setSidebarSearch(''); setResultTarget(previous => ({ serial: (previous?.serial ?? 0) + 1, id })); }}/>}</TabsContent>
@@ -427,13 +444,13 @@ export default function App() {
         <SidebarResizeHandle side="right" width={inspectorWidth} min={INSPECTOR_WIDTH_MIN} max={INSPECTOR_WIDTH_MAX}
           defaultWidth={INSPECTOR_WIDTH_DEFAULT} onWidth={setInspectorWidth} onResize={setResizingSidebar}/>
         <Tabs value={inspectorTool} onValueChange={value => {
-          if (value === 'data' || value === 'audit') setInspectorToolsState(previous => ({ ...previous, selected: value }));
+          if (value === 'data' || value === 'audit' || value === 'plan') setInspectorToolsState(previous => ({ ...previous, selected: value }));
         }} className="audit-inspector-tabs">
           <div className="notebook-tool-bar">
             {!!inspectorToolsState.open.length && <TabsList variant="line" className="notebook-tool-tabs" aria-label="Open inspector tools">
               {inspectorToolsState.open.map(id => {
                 const tool = inspectorTools.find(item => item.id === id)!;
-                return <TabsTrigger key={id} value={id}><tool.icon aria-hidden="true"/><span>{tool.label}</span></TabsTrigger>;
+                return <TabsTrigger key={id} value={id} title={tool.label} aria-label={tool.label}><tool.icon aria-hidden="true"/><span>{tool.label}</span></TabsTrigger>;
               })}
             </TabsList>}
             <DropdownMenu>
@@ -456,6 +473,12 @@ export default function App() {
               else { requestSerial.current++; setSelectedId(null); setInspection(null); setBusy(null); }
             }}><option value="">Select a source</option>{datasets.map(dataset => <option key={dataset.id} value={dataset.id}>{dataset.name}</option>)}</Select></div>
             {selected ? <DatasetInspector dataset={selected} inspection={inspection} execution={inspectedExecution?.dataset_id === selected.id ? inspectedExecution : null}/> : <p className="audit-source-picker">Choose a registered source to view its details.</p>}
+          </TabsContent>}
+          {inspectorToolsState.open.includes('plan') && <TabsContent value="plan" keepMounted className="audit-inspector-panel">
+            {chat.active ? <PlanTool key={`${projectSession}/${chat.active.id}/${plans.activeEntry?.state.investigation_id ?? ''}`} plans={plans} onStep={(investigationId, stepId, revisionId) => {
+              selectMode('Chat');
+              setPlanTarget({ investigationId, stepId, revisionId });
+            }}/> : <p className="audit-source-picker">Open a conversation to see its investigation plans.</p>}
           </TabsContent>}
           {inspectorToolsState.open.includes('audit') && <TabsContent value="audit" className="audit-inspector-panel"><div ref={setAuditInspectorTarget}>{!project && <p className="audit-source-picker">Open a project to see its audit history.</p>}</div></TabsContent>}
         </Tabs>

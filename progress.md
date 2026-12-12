@@ -1,5 +1,11 @@
 # DataForge progress
 
+## Phase 8.5.4 Plan tool (2026-12-12)
+
+Plan joins Data Explorer and Audit in the existing picker, plus menu and closable inspector tabs. Chat and Plan share one host-backed set of proposal and investigation reads. The first saved draft or revision after an empty objective opens Plan. Loading existing history and subsequent updates preserve manual closure. The panel shows progress, statuses, dependencies, limits, revision history and historical investigations. Step links focus the matching inline result or proposal, falling back to the exact draft or revision step. Plan decisions, operation approval, Run, charts and findings stay in Chat.
+
+From apps/desktop, `node tests/chat-components.cjs` passed the rendered Chrome suite. The focused rerun with `CHAT_FIXTURE_MODE=plan-tool` passed after extending the fixture to save a draft through the editor and accept it inline. It covers both tool entry points, duplicate prevention, switching, closing, reopening, keyboard resize to 250 px and reset, synchronization, and navigation to drafts, results and historical steps. `npm.cmd run build -- --configLoader runner` passed configured checks, TypeScript and Vite with a chunk size warning. Impeccable doctor reported no findings after refreshing the design metadata. Native WebView2 and live inference were not exercised.
+
 ## Phase 8.5.3 retained draft history verification (2026-12-12)
 
 Closed a rendered Chat history gap: archived investigations now offer every saved plan draft through the existing Plan actions menu. Selecting a rejected, cancelled, superseded, accepted, or still proposed draft shows its exact saved steps and status without edit, acceptance, rejection, disclosure, or Run controls. The current active plan and accepted revision views retain their existing behavior. Extended the synthetic timeline fixture with equal plan and ordinary-turn timestamps to check that the first owned turn still bounds placement after the earlier ordinary message. The existing Trace-based Plan and recorded Task activity remain in use; no Plan inspector or live inference was added.
