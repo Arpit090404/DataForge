@@ -8,9 +8,10 @@ import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigg
 type PlanToolProps = {
   plans: ReturnType<typeof useInvestigationPlans>;
   onStep: (investigationId: string, stepId: string, revisionId: string) => void;
+  onSynthesis: (investigationId: string, synthesisId: string) => void;
 };
 
-export function PlanTool({ plans, onStep }: PlanToolProps) {
+export function PlanTool({ plans, onStep, onSynthesis }: PlanToolProps) {
   const [selectedId, setSelectedId] = useState<string>();
   const entry = plans.entries.find(item => item.state.investigation_id === selectedId)
     ?? plans.activeEntry ?? plans.entries.at(-1);
@@ -27,12 +28,12 @@ export function PlanTool({ plans, onStep }: PlanToolProps) {
             {header.active ? 'Active' : 'History'} · {header.title} · {new Date(header.created_at).toLocaleString()}
           </option>)}
         </Select>}
-        <PlanDetails key={entry.state.investigation_id} entry={entry} onStep={onStep}/>
+        <PlanDetails key={entry.state.investigation_id} entry={entry} onStep={onStep} onSynthesis={onSynthesis}/>
       </>}
   </section>;
 }
 
-function PlanDetails({ entry, onStep }: { entry: PlanEntry; onStep: PlanToolProps['onStep'] }) {
+function PlanDetails({ entry, onStep, onSynthesis }: { entry: PlanEntry } & Omit<PlanToolProps, 'plans'>) {
   const { state, header, investigation } = entry;
   const [versionId, setVersionId] = useState<string>();
   const current = state.revisions.at(-1);
@@ -109,6 +110,18 @@ function PlanDetails({ entry, onStep }: { entry: PlanEntry; onStep: PlanToolProp
           <span className="investigation-plan-dependency block min-w-0 max-w-full break-words">Revision {ownerRevision?.version ?? 'saved'}{target ? ` · ${target.title}` : ''}</span>
         </div>;
       })}</Trace>
+    </div>}
+    {!!state.syntheses?.length && <div className="inspector-group">
+      <span className="group-label">SYNTHESIS</span>
+      {[...state.syntheses].reverse().map((item, index, items) => {
+        const version = state.revisions.find(revision => revision.id === item.revision_id)?.version;
+        const status = item.status !== 'draft' ? item.status : !item.complete ? 'Incomplete investigation' : !item.sufficient ? 'Insufficient evidence' : 'draft';
+        return <Button key={item.id} variant="ghost" size="small" data-synthesis-id={item.id}
+          className="min-h-[var(--control-height-small)] h-auto w-full min-w-0 justify-start px-0 text-left whitespace-normal"
+          onClick={() => onSynthesis(state.investigation_id, item.id)}>
+          Show synthesis{items.length > 1 ? ` ${items.length - index}` : ''} · v{version} · {status}
+        </Button>;
+      })}
     </div>}
     <div className="inspector-group">
       <span className="group-label">REMAINING</span>

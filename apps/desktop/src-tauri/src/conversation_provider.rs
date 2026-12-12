@@ -16,6 +16,8 @@ use crate::{
 };
 
 const GRANT_TTL: Duration = Duration::from_secs(300);
+#[path = "conversation_synthesis.rs"]
+mod synthesis;
 const RECIPIENT: &str = "OpenAI ChatGPT through the installed Codex CLI";
 const CONTEXT_BYTES: usize = 48 * 1024;
 const MAX_ANSWER_BYTES: usize = 64 * 1024;
@@ -28,12 +30,12 @@ const PROGRESS_INSTRUCTIONS: &str = "## Investigation progress recommendation\n\
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum ReplyMode { Ask, Analyze, Plan, StepProposal, Progress }
+pub(crate) enum ReplyMode { Ask, Analyze, Plan, StepProposal, Progress, Synthesis }
 
 impl ReplyMode {
     fn planned_purpose(self) -> Option<&'static str> {
         match self { Self::Plan=>Some("plan"), Self::StepProposal=>Some("step_proposal"),
-            Self::Progress=>Some("progress"), Self::Ask|Self::Analyze=>None }
+            Self::Progress=>Some("progress"), Self::Synthesis=>Some("synthesis"), Self::Ask|Self::Analyze=>None }
     }
 }
 
@@ -233,7 +235,7 @@ impl Grant {
                 (b.investigation_id.clone(),b.plan_revision_id.clone(),b.plan_digest.clone())),
             ReplyMode::StepProposal => self.step_binding.as_ref().map(|b|
                 (b.investigation_id.clone(),Some(b.revision_id.clone()),Some(b.revision_digest.clone()))),
-            ReplyMode::Progress => self.progress_binding.as_ref().map(|b|
+            ReplyMode::Progress | ReplyMode::Synthesis => self.progress_binding.as_ref().map(|b|
                 (b.investigation_id.clone(),Some(b.revision_id.clone()),Some(b.revision_digest.clone()))),
             ReplyMode::Ask | ReplyMode::Analyze => None,
         };
@@ -393,7 +395,9 @@ fn conversation_markdown_mode_for(project: Option<&Path>, conn: &Connection, pro
         block
     }
 
+    let omit_history = omit_history || mode == ReplyMode::Synthesis;
     let latest = section("Latest user message", question);
+    let mut synthesis_binding = None;
     let plan_context = if mode == ReplyMode::Plan {
         let binding = if let Some(investigation_id) = investigation_id {
             crate::investigation::plan::request_binding_for(conn,project_id,id,investigation_id)?
@@ -402,13 +406,21 @@ fn conversation_markdown_mode_for(project: Option<&Path>, conn: &Connection, pro
             binding.investigation_id,binding.objective.replace('\n', "\n    "), binding.objective_revision_id,
             binding.plan_revision_id.as_deref().unwrap_or("null"),
             binding.plan_digest.as_deref().unwrap_or("null"), binding.accepted_steps_json.as_deref().unwrap_or("[]"))
-    } else if mode == ReplyMode::Progress {
+    } else if matches!(mode, ReplyMode::Progress | ReplyMode::Synthesis) {
         let binding = if let Some(investigation_id) = investigation_id {
             crate::investigation::plan::progress_binding_for(conn,project_id,id,investigation_id)?
         } else { crate::investigation::plan::progress_binding(conn,project_id,id)? };
-        format!("## Accepted investigation progress\n\nInvestigation ID: {}\nObjective: {}\nObjective revision: {}\nPlan revision ID: {}\nPlan digest: {}\nAccepted steps: {}\nCompleted steps (step ID, execution ID, evidence ID, saved result ID): {}\n\n",
+        let mut description = format!("## Accepted investigation progress\n\nInvestigation ID: {}\nObjective: {}\nObjective revision: {}\nPlan revision ID: {}\nPlan digest: {}\nAccepted steps: {}\nCompleted steps (step ID, execution ID, evidence ID, saved result ID): {}\n\n",
             binding.investigation_id,binding.objective,binding.objective_revision_id,binding.revision_id,binding.revision_digest,
-            binding.steps_json,serde_json::to_string(&binding.completed).map_err(|_| storage_error())?)
+            binding.steps_json,serde_json::to_string(&binding.completed).map_err(|_| storage_error())?);
+        if mode == ReplyMode::Synthesis {
+            if investigation_id.is_none() { return Err(error("plan_binding_invalid","Select the active investigation.")); }
+            let steps: Vec<Value> = serde_json::from_str(&binding.steps_json).map_err(|_| storage_error())?;
+            description.push_str(&format!("Completed {} of {} accepted steps. Only selected results below are disclosed.\n\n",
+                binding.completed.len(),steps.len()));
+            synthesis_binding = Some(binding);
+        }
+        description
     } else if mode == ReplyMode::StepProposal {
         let step = target_step_id.ok_or_else(|| error("plan_step_missing", "Select an accepted plan step."))?;
         let binding = if let Some(investigation_id) = investigation_id {
@@ -421,7 +433,8 @@ fn conversation_markdown_mode_for(project: Option<&Path>, conn: &Connection, pro
     } else { String::new() };
     let instructions = match mode { ReplyMode::Ask => PROPOSAL_INSTRUCTIONS,
         ReplyMode::Analyze => ANALYZE_INSTRUCTIONS, ReplyMode::Plan => PLAN_INSTRUCTIONS,
-        ReplyMode::StepProposal => STEP_INSTRUCTIONS, ReplyMode::Progress => PROGRESS_INSTRUCTIONS };
+        ReplyMode::StepProposal => STEP_INSTRUCTIONS, ReplyMode::Progress => PROGRESS_INSTRUCTIONS,
+        ReplyMode::Synthesis => synthesis::INSTRUCTIONS };
     let mut size = INTRO.len() + instructions.len() + plan_context.len() + latest.len();
     if size > CONTEXT_BYTES {
         return Err(error("conversation_context_limit", "The message exceeds the Codex disclosure limit."));
@@ -431,6 +444,12 @@ fn conversation_markdown_mode_for(project: Option<&Path>, conn: &Connection, pro
     let evidence = match mode {
         ReplyMode::Analyze | ReplyMode::StepProposal => context::assemble_for_analysis(conn, project.ok_or_else(storage_error)?, project_id, id, available)?,
         ReplyMode::Plan | ReplyMode::Progress => context::assemble_for_plan(conn, project.ok_or_else(storage_error)?, project_id, id, available)?,
+        ReplyMode::Synthesis => {
+            let binding = synthesis_binding.as_ref().ok_or_else(storage_error)?;
+            let evidence = context::assemble(conn,project_id,id,available)?;
+            synthesis::result_ids(conn,project_id,binding,&evidence)?;
+            evidence
+        }
         ReplyMode::Ask => context::assemble(conn, project_id, id, available)?,
     };
     size += evidence.markdown.len();
@@ -518,7 +537,7 @@ fn prepare_guarded_mode(
     let plan_binding = if mode == ReplyMode::Plan { Some(if let Some(investigation_id) = &investigation_id {
         crate::investigation::plan::request_binding_for(&tx,project_id,id,investigation_id)?
     } else { crate::investigation::plan::request_binding(&tx, project_id, id)? }) } else { None };
-    let progress_binding = if mode == ReplyMode::Progress { Some(if let Some(investigation_id) = &investigation_id {
+    let progress_binding = if matches!(mode, ReplyMode::Progress | ReplyMode::Synthesis) { Some(if let Some(investigation_id) = &investigation_id {
         crate::investigation::plan::progress_binding_for(&tx,project_id,id,investigation_id)?
     } else { crate::investigation::plan::progress_binding(&tx,project_id,id)? }) } else { None };
     let step_binding = if mode == ReplyMode::StepProposal { Some(if let Some(investigation_id) = &investigation_id {
@@ -657,6 +676,9 @@ fn finish(grant: &Grant, outcome: Result<String>) -> Result<ConversationDetail> 
                     if claimed_hash != format!("{:x}",Sha256::digest(grant.markdown.as_bytes())) {
                         return Err(error("plan_turn_unbound","The disclosed planned request payload changed."));
                     }
+                }
+                if grant.mode == ReplyMode::Synthesis {
+                    return synthesis::publish(&tx,grant,&turn,&text);
                 }
                 if grant.mode == ReplyMode::Progress {
                     let binding = grant.progress_binding.as_ref().ok_or_else(storage_error)?;
@@ -868,6 +890,7 @@ pub(crate) fn is_running() -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+    mod synthesis_tests { include!("conversation_synthesis_tests.rs"); }
 
     fn synthetic_plan(with_dataset: bool) -> (PathBuf, Grant, Option<String>) {
         let (root, mut grant) = setup();

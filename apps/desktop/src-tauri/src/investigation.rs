@@ -330,6 +330,9 @@ pub(super) fn transition(project: &Path, id: &str, next: InvestigationStatus) ->
         if running > 0 { return Err(error("execution_running", "Cancel or finish the active analytical step first.")); }
     }
     if next == InvestigationStatus::Completed {
+        if plan::is_managed(&tx, id)? {
+            return Err(error("synthesis_required", "Review and accept a current synthesis to complete this investigation."));
+        }
         let pending: i64 = tx.query_row("SELECT COUNT(*) FROM plan_steps WHERE investigation_id=?1
             AND COALESCE(run_status,status) NOT IN ('cancelled','succeeded')",
             [id], |r| r.get(0)).map_err(|_| crate::storage_error())?;
