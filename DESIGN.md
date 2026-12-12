@@ -196,6 +196,8 @@ Small 6 px corners belong to badges and menu items, 8 px corners to standard con
 
 ### Chat composer and context
 
+Request synthesis uses the active plan menu and the existing disclosure dialog. Chat renders the saved advisory reply with Markdown headings and inline citations. It separates observed findings from AI interpretations and identifies incomplete plans and insufficient evidence beside the draft. An eligible draft offers a separate completion confirmation. Plan links to each saved reply, including historical versions.
+
 The Plan inspector shows saved recommendation decisions from the same host-backed state as Chat. Each compact read-only row names Continue, Revise, or Conclude, its pending, accepted, rejected, or invalidated status, and the owning revision. The existing Chat artifact retains all decision controls and cited rationale.
 
 Investigate joins Ask and Analyze in the existing compact composer. The current implementation starts a local investigation within the open conversation from an objective; afterward its composer can request a guarded plan suggestion. The plan appears at its creation point as a flat, collapsible Trace with ordered steps, earlier-step dependencies, actual host status, completed-step progress, and muted limit counts. Draft review actions appear only for an active proposed draft. The overflow menu holds plan and objective editing, saved revisions and drafts, and cancellation. Saved historical drafts remain inspectable without decisions. Completed analytical steps link to their existing persisted result when available. The editor uses the shared dialog fields and compact controls. Plan acceptance is visibly separate from operation approval and never sends a model request or runs analysis.

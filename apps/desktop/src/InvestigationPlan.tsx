@@ -19,6 +19,8 @@ export type PlanRevision = { id: string; version: number; digest: string; status
 export type Recommendation = { id: string; turn_id: string; revision_id: string; kind: 'continue' | 'revise' | 'conclude';
   rationale: string; evidence_ids: string[]; target_step_id: string | null; proposal_id: string | null;
   draft_id: string | null; status: 'pending' | 'accepted' | 'rejected' | 'invalidated'; created_at: string };
+export type Synthesis = { id: string; turn_id: string; revision_id: string; created_at: string;
+  status: 'draft' | 'accepted' | 'superseded'; complete: boolean; sufficient: boolean; evidence_ids: string[] };
 export type PlanHeader = {
   schema_version: 1;
   investigation_id: string;
@@ -35,6 +37,7 @@ export type PlanState = {
   objective: string; objective_revision_id: string; objective_stale: boolean;
   model_requests_used: number; model_requests_limit: number; steps_used: number; steps_limit: number;
   revisions_limit: number; drafts: PlanDraft[]; revisions: PlanRevision[]; recommendations?: Recommendation[];
+  syntheses?: Synthesis[];
 };
 type Investigation = { plan_steps: { id: string; status: string }[] };
 export type PlanEntry = { header: PlanHeader; state: PlanState; investigation: Investigation | null };
@@ -42,7 +45,7 @@ export type PlanEntry = { header: PlanHeader; state: PlanState; investigation: I
 export function useInvestigationPlans(projectId?: string, conversationId?: string, activityRevision?: string) {
   const [entries, setEntries] = useState<PlanEntry[]>([]);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<{ investigationId?: string; message: string } | null>(null);
+  const [error, setError] = useState<{ investigationId?: string; synthesisId?: string; message: string } | null>(null);
   const [errorContext, setErrorContext] = useState('');
   const [revision, setRevision] = useState(0);
   const [mutationRevision, setMutationRevision] = useState(0);
@@ -140,7 +143,8 @@ export function useInvestigationPlans(projectId?: string, conversationId?: strin
     } catch (cause) {
       if (currentContext.current === expectedContext && contextEpoch.current === expectedEpoch) {
         setErrorContext(contextKey);
-        setError({ investigationId, message: conversationError(cause) });
+        setError({ investigationId, synthesisId: typeof args.synthesisId === 'string' ? args.synthesisId : undefined,
+          message: conversationError(cause) });
       }
       return false;
     } finally {
@@ -252,7 +256,7 @@ export function InvestigationRecommendation({ item, investigationId, readOnly = 
   </Item>;
 }
 
-export function InvestigationPlan({ entry, target, busy, error, mutate, resultStepIds, onViewResult, onGenerate, onSuggestStep, onEvaluate, hasSelectedResult }: {
+export function InvestigationPlan({ entry, target, busy, error, mutate, resultStepIds, onViewResult, onGenerate, onSuggestStep, onEvaluate, onSynthesize, hasSelectedResult }: {
   entry: PlanEntry;
   target?: PlanTarget;
   busy: boolean;
@@ -263,6 +267,7 @@ export function InvestigationPlan({ entry, target, busy, error, mutate, resultSt
   onGenerate?: () => void;
   onSuggestStep?: (stepId: string, title: string) => void;
   onEvaluate?: () => void;
+  onSynthesize?: () => void;
   hasSelectedResult?: boolean;
 }) {
   const { header, state, investigation } = entry;
@@ -274,7 +279,7 @@ export function InvestigationPlan({ entry, target, busy, error, mutate, resultSt
   const [viewDraftId, setViewDraftId] = useState<string | null>(null);
   const [jump, setJump] = useState(0);
   useLayoutEffect(() => {
-    if (!target) return;
+    if (!target || 'synthesisId' in target) return;
     const revision = state.revisions.find(item => item.id === target.revisionId);
     const showCurrent = revision === state.revisions.at(-1) && !state.drafts.some(item => item.status === 'proposed');
     setViewVersion(showCurrent ? null : revision?.version ?? null);
@@ -309,6 +314,10 @@ export function InvestigationPlan({ entry, target, busy, error, mutate, resultSt
           {canGenerate && <DropdownMenuItem onClick={onGenerate}>Suggest plan with Codex</DropdownMenuItem>}
           {onEvaluate && !inactive && current && done > 0 && state.model_requests_used < state.model_requests_limit &&
             <DropdownMenuItem disabled={!hasSelectedResult} title={!hasSelectedResult ? 'Add a saved analytical result to context first' : undefined} onClick={onEvaluate}>Evaluate progress with Codex</DropdownMenuItem>}
+          {onSynthesize && !inactive && current && !state.objective_stale && !historical && !draftVisible && done > 0 &&
+            <DropdownMenuItem disabled={busy || !hasSelectedResult || state.model_requests_used >= state.model_requests_limit}
+              title={state.model_requests_used >= state.model_requests_limit ? 'Model request limit reached' : !hasSelectedResult ? 'Attach a saved result from a completed step first' : undefined}
+              onClick={onSynthesize}>Request synthesis</DropdownMenuItem>}
           {!inactive && <DropdownMenuItem onClick={() => setEditing(true)}><Pencil/> {current ? 'Revise plan' : 'Draft plan'}</DropdownMenuItem>}
           {!inactive && <DropdownMenuItem onClick={() => { setObjectiveText(state.objective); setObjectiveEdit(true); }}><Pencil/> Edit objective</DropdownMenuItem>}
           {draft && !inactive && <DropdownMenuItem onClick={() => void mutate(state.investigation_id, 'cancel_investigation_plan_draft_v2', { draftId: draft.id })}>Discard draft</DropdownMenuItem>}

@@ -104,6 +104,7 @@ pub(crate) struct PlanState {
     drafts: Vec<PlanDraft>,
     revisions: Vec<PlanRevision>,
     recommendations: Vec<Recommendation>,
+    syntheses: Vec<Synthesis>,
 }
 
 #[derive(Debug, Serialize)]
@@ -128,7 +129,7 @@ pub(crate) struct RequestBinding {
     pub accepted_steps_json: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct ProgressBinding {
     pub investigation_id: String,
     pub objective: String,
@@ -156,6 +157,133 @@ pub(crate) struct Recommendation {
     draft_id: Option<String>,
     status: String,
     created_at: String,
+}
+
+#[derive(Debug, Serialize)]
+struct Synthesis {
+    id: String,
+    turn_id: String,
+    revision_id: String,
+    status: String,
+    complete: bool,
+    sufficient: bool,
+    evidence_ids: Vec<String>,
+    created_at: String,
+}
+
+pub(crate) fn migrate_v29_to_v30(conn: &Connection) -> Result<()> {
+    // SQLite cannot widen an existing CHECK. Keep the original values until the
+    // replacement column has validated every claimed request in this transaction.
+    conn.execute_batch("ALTER TABLE investigation_plan_requests RENAME COLUMN purpose TO old_purpose;")
+        .map_err(|_| storage_error())?;
+    create_request_binding_columns(conn)?;
+    conn.execute_batch("UPDATE investigation_plan_requests SET purpose=old_purpose;
+        ALTER TABLE investigation_plan_requests DROP COLUMN old_purpose;")
+        .map_err(|_| storage_error())
+}
+
+pub(crate) fn create_syntheses(conn: &Connection) -> Result<()> {
+    conn.execute_batch("CREATE TABLE IF NOT EXISTS investigation_syntheses (
+        id TEXT PRIMARY KEY, investigation_id TEXT NOT NULL REFERENCES investigations(id),
+        conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+        turn_id TEXT NOT NULL UNIQUE REFERENCES conversation_turns(id),
+        revision_id TEXT NOT NULL REFERENCES investigation_plan_revisions(id),
+        binding_json TEXT NOT NULL, content_json TEXT NOT NULL, evidence_ids_json TEXT NOT NULL,
+        complete INTEGER NOT NULL CHECK(complete IN (0,1)),
+        sufficient INTEGER NOT NULL CHECK(sufficient IN (0,1)),
+        created_at TEXT NOT NULL, accepted_at TEXT);
+        CREATE INDEX IF NOT EXISTS investigation_syntheses_owner
+            ON investigation_syntheses(investigation_id,conversation_id,created_at);")
+        .map_err(|_| storage_error())
+}
+
+pub(crate) fn save_synthesis(conn: &Connection, project_id: &str, conversation_id: &str,
+    turn_id: &str, expected: &ProgressBinding, content: &serde_json::Value,
+    evidence_ids: &[String], sufficient: bool) -> Result<()> {
+    require_bound_request(conn,project_id,conversation_id,turn_id,&expected.investigation_id,
+        "synthesis",Some(&expected.revision_id),Some(&expected.revision_digest))?;
+    if check_progress_binding_for(conn,project_id,conversation_id,&expected.investigation_id)? != *expected {
+        return Err(error("plan_changed", "The accepted plan or completed evidence changed. Review a fresh disclosure."));
+    }
+    if (sufficient || !evidence_ids.is_empty()) &&
+        !crate::conversation::context::current_result_citations(conn,project_id,conversation_id,turn_id,evidence_ids)? {
+        return Err(error("synthesis_evidence", "A cited result changed or is unavailable."));
+    }
+    let steps: Vec<AcceptedStep> = serde_json::from_str(&expected.steps_json).map_err(|_| storage_error())?;
+    let complete = expected.completed.len() == steps.len();
+    conn.execute("INSERT INTO investigation_syntheses(id,investigation_id,conversation_id,turn_id,
+        revision_id,binding_json,content_json,evidence_ids_json,complete,sufficient,created_at)
+        VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+        params![Uuid::new_v4().to_string(),expected.investigation_id,conversation_id,turn_id,
+            expected.revision_id,serde_json::to_string(expected).map_err(|_| storage_error())?,
+            content.to_string(),serde_json::to_string(evidence_ids).map_err(|_| storage_error())?,
+            complete,sufficient,now()]).map_err(|_| storage_error())?;
+    Ok(())
+}
+
+fn list_syntheses(conn: &Connection, conversation_id: &str, investigation_id: &str) -> Result<Vec<Synthesis>> {
+    let mut stmt = conn.prepare("SELECT id,turn_id,revision_id,
+        CASE WHEN accepted_at IS NOT NULL THEN 'accepted'
+             WHEN EXISTS(SELECT 1 FROM investigation_syntheses WHERE conversation_id=?1
+                 AND investigation_id=?2 AND accepted_at IS NOT NULL) THEN 'superseded'
+             ELSE 'draft' END,
+        complete,sufficient,evidence_ids_json,created_at FROM investigation_syntheses
+        WHERE conversation_id=?1 AND investigation_id=?2 ORDER BY created_at,id").map_err(|_| storage_error())?;
+    let rows = stmt.query_map(params![conversation_id,investigation_id], |r| {
+        let evidence: String = r.get(6)?;
+        Ok(Synthesis { id:r.get(0)?,turn_id:r.get(1)?,revision_id:r.get(2)?,status:r.get(3)?,
+            complete:r.get(4)?,sufficient:r.get(5)?,
+            evidence_ids:serde_json::from_str(&evidence).map_err(|_| rusqlite::Error::InvalidQuery)?,
+            created_at:r.get(7)? })
+    }).map_err(|_| storage_error())?.collect::<rusqlite::Result<Vec<_>>>().map_err(|_| storage_error())?;
+    Ok(rows)
+}
+
+pub(crate) fn complete_synthesis_for(project: &Path, project_id: &str, conversation_id: &str,
+    investigation_id: &str, synthesis_id: &str) -> Result<PlanState> {
+    let mut conn = db(project)?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|_| storage_error())?;
+    require_active_owner(&tx,project_id,conversation_id,investigation_id)?;
+    ensure_editable(&tx,investigation_id)?;
+    let (turn,revision,snapshot,evidence,complete,sufficient): (String,String,String,String,bool,bool) =
+        tx.query_row("SELECT s.turn_id,s.revision_id,s.binding_json,s.evidence_ids_json,s.complete,s.sufficient
+            FROM investigation_syntheses s JOIN conversation_turns t ON t.id=s.turn_id AND t.conversation_id=s.conversation_id
+            WHERE s.id=?1 AND s.conversation_id=?2 AND s.investigation_id=?3 AND s.accepted_at IS NULL AND t.status='completed'",
+            params![synthesis_id,conversation_id,investigation_id],
+            |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?)))
+            .optional().map_err(|_| storage_error())?
+            .ok_or_else(|| error("synthesis_missing","This synthesis is unavailable for the selected investigation."))?;
+    if !complete || !sufficient {
+        return Err(error("synthesis_incomplete","Complete the remaining steps and review a synthesis with sufficient evidence."));
+    }
+    let expected: ProgressBinding = serde_json::from_str(&snapshot).map_err(|_| storage_error())?;
+    require_bound_request(&tx,project_id,conversation_id,&turn,investigation_id,"synthesis",
+        Some(&revision),Some(&expected.revision_digest))?;
+    let current = check_progress_binding_for(&tx,project_id,conversation_id,investigation_id)?;
+    let steps: Vec<AcceptedStep> = serde_json::from_str(&current.steps_json).map_err(|_| storage_error())?;
+    if current != expected || current.completed.len() != steps.len() {
+        return Err(error("plan_changed","The accepted plan or completed evidence changed. Request a new synthesis."));
+    }
+    let ids: Vec<String> = serde_json::from_str(&evidence).map_err(|_| storage_error())?;
+    if !crate::conversation::context::current_result_citations(&tx,project_id,conversation_id,&turn,&ids)? {
+        return Err(error("synthesis_evidence","A cited result changed or is unavailable. Request a new synthesis."));
+    }
+    let timestamp = now();
+    tx.execute("UPDATE investigation_syntheses SET accepted_at=?1 WHERE id=?2",
+        params![timestamp,synthesis_id]).map_err(|_| storage_error())?;
+    tx.execute("UPDATE investigation_plan_drafts SET status='cancelled',decided_at=?1
+        WHERE investigation_id=?2 AND status='proposed'",params![timestamp,investigation_id]).map_err(|_| storage_error())?;
+    tx.execute("UPDATE investigation_recommendations SET status='invalidated',decided_at=?1
+        WHERE investigation_id=?2 AND status='pending'",params![timestamp,investigation_id]).map_err(|_| storage_error())?;
+    tx.execute("UPDATE conversation_proposals SET status='invalidated'
+        WHERE investigation_id=?1 AND plan_revision_id IS NOT NULL AND status IN ('pending','approved')
+        AND run_status IS NULL",[investigation_id]).map_err(|_| storage_error())?;
+    tx.execute("UPDATE investigations SET status='completed',updated_at=?1 WHERE id=?2",
+        params![timestamp,investigation_id]).map_err(|_| storage_error())?;
+    tx.execute("UPDATE investigation_plans SET active=0,ended_at=?1 WHERE investigation_id=?2",
+        params![timestamp,investigation_id]).map_err(|_| storage_error())?;
+    tx.commit().map_err(|_| storage_error())?;
+    get_for(project,project_id,conversation_id,investigation_id)
 }
 
 pub(crate) fn create_recommendations(conn: &Connection) -> Result<()> {
@@ -470,7 +598,7 @@ pub(crate) fn request_binding_for(conn: &Connection, project_id: &str, conversat
 }
 
 pub(crate) fn create_request_binding_columns(conn: &Connection) -> Result<()> {
-    let columns = [("purpose","TEXT CHECK(purpose IN ('plan','step_proposal','progress'))"),
+    let columns = [("purpose","TEXT CHECK(purpose IN ('plan','step_proposal','progress','synthesis'))"),
         ("revision_id","TEXT"),("revision_digest","TEXT"),("payload_hash","TEXT")];
     let existing: Vec<String> = conn.prepare("PRAGMA table_info(investigation_plan_requests)")
         .map_err(|_| storage_error())?.query_map([],|r|r.get(1)).map_err(|_| storage_error())?
@@ -510,7 +638,7 @@ fn require_plan_owner(conn: &Connection, project_id: &str, conversation_id: &str
 pub(crate) fn claim_bound_request(conn: &Connection, project_id: &str, conversation_id: &str,
     turn_id: &str, investigation_id: &str, purpose: &str, revision_id: Option<&str>,
     revision_digest: Option<&str>, payload_hash: &str) -> Result<()> {
-    if !matches!(purpose,"plan"|"step_proposal"|"progress") || payload_hash.len()!=64 ||
+    if !matches!(purpose,"plan"|"step_proposal"|"progress"|"synthesis") || payload_hash.len()!=64 ||
         !payload_hash.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(error("plan_binding_invalid", "The planned request binding is invalid."));
     }
@@ -985,9 +1113,10 @@ pub(crate) fn get_for(project: &Path, project_id: &str, conversation_id: &str,
     let model_requests_used = conn.query_row("SELECT COUNT(*) FROM investigation_plan_requests WHERE investigation_id=?1",
         [&investigation_id], |r| r.get(0)).map_err(|_| storage_error())?;
     let recommendations = list_recommendations(&conn,conversation_id,investigation_id)?;
+    let syntheses = list_syntheses(&conn,conversation_id,investigation_id)?;
     Ok(PlanState { schema_version:1, conversation_id:conversation_id.to_owned(), investigation_id:investigation_id.into(), investigation_status, objective, objective_revision_id,
         objective_stale, model_requests_used, model_requests_limit:MAX_MODEL_REQUESTS, steps_used,
-        steps_limit:MAX_PLAN_STEPS, revisions_limit:MAX_PLAN_REVISIONS, drafts, revisions, recommendations })
+        steps_limit:MAX_PLAN_STEPS, revisions_limit:MAX_PLAN_REVISIONS, drafts, revisions, recommendations, syntheses })
 }
 
 pub(crate) fn propose(project: &Path, project_id: &str, conversation_id: &str, input: DraftInput) -> Result<PlanState> {
@@ -1346,7 +1475,48 @@ mod tests {
         let owner: (String,i64) = conn.query_row("SELECT investigation_id,active FROM investigation_plans WHERE conversation_id=?1",
             [&plan.conversation_id], |r| Ok((r.get(0)?,r.get(1)?))).unwrap();
         assert_eq!(owner,(plan.investigation_id,1));
-        assert_eq!(conn.pragma_query_value::<i64,_>(None,"user_version",|r|r.get(0)).unwrap(),29);
+        assert_eq!(conn.pragma_query_value::<i64,_>(None,"user_version",|r|r.get(0)).unwrap(),crate::SCHEMA_VERSION);
+        drop(conn);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn schema_29_preserves_claims_and_permits_synthesis_without_operation_authority() {
+        let (root,project,pid) = fixture();
+        let plan = create(&project,&pid,"Legacy","Study regional sales").unwrap();
+        let chat = &plan.conversation_id;
+        let owner = &plan.investigation_id;
+        let draft = propose(&project,&pid,chat,input(None,vec![step("a",None,&[])])).unwrap();
+        let accepted = decide(&project,&pid,chat,&draft.drafts[0].id,true).unwrap();
+        let revision = &accepted.revisions[0];
+        let conn = db(&project).unwrap();
+        conn.execute_batch("DROP TABLE investigation_syntheses;
+            ALTER TABLE investigation_plan_requests DROP COLUMN purpose;
+            ALTER TABLE investigation_plan_requests ADD COLUMN purpose TEXT CHECK(purpose IN ('plan','step_proposal','progress'));
+            PRAGMA user_version=29;").unwrap();
+        let progress = Uuid::new_v4().to_string();
+        let synthesis = Uuid::new_v4().to_string();
+        for (sequence,turn) in [(1,&progress),(2,&synthesis)] {
+            conn.execute("INSERT INTO conversation_turns(id,conversation_id,sequence,status,created_at,updated_at)
+                VALUES(?1,?2,?3,'running',?4,?4)",params![turn,chat,sequence,now()]).unwrap();
+            if sequence == 1 {
+                claim_bound_request(&conn,&pid,chat,turn,owner,"progress",
+                    Some(&revision.id),Some(&revision.digest),&"a".repeat(64)).unwrap();
+                conn.execute("UPDATE conversation_turns SET status='completed' WHERE id=?1",[turn]).unwrap();
+            }
+        }
+        drop(conn);
+        let conn = db(&project).unwrap();
+        require_bound_request(&conn,&pid,chat,&progress,owner,"progress",Some(&revision.id),Some(&revision.digest)).unwrap();
+        let hash: String = conn.query_row("SELECT payload_hash FROM investigation_plan_requests WHERE turn_id=?1",
+            [&progress],|r| r.get(0)).unwrap();
+        assert_eq!(hash,"a".repeat(64));
+        claim_bound_request(&conn,&pid,chat,&synthesis,owner,"synthesis",
+            Some(&revision.id),Some(&revision.digest),&"b".repeat(64)).unwrap();
+        assert!(require_new_artifact_turn(&conn,&pid,chat,&synthesis,owner,&revision.id,&revision.digest).is_err());
+        let reopened = get_for(&project,&pid,chat,owner).unwrap();
+        assert_eq!(reopened.model_requests_used,2);
+        assert!(reopened.syntheses.is_empty());
         drop(conn);
         fs::remove_dir_all(root).unwrap();
     }
@@ -1375,7 +1545,7 @@ mod tests {
             "revision","digest").unwrap_err().code,"plan_turn_unbound");
         assert_eq!(require_new_artifact_turn(&conn,&pid,&plan.conversation_id,&turn,&preserved.0,
             "revision","digest").unwrap_err().code,"plan_turn_unbound");
-        assert_eq!(conn.pragma_query_value::<i64,_>(None,"user_version",|r|r.get(0)).unwrap(),29);
+        assert_eq!(conn.pragma_query_value::<i64,_>(None,"user_version",|r|r.get(0)).unwrap(),crate::SCHEMA_VERSION);
         drop(conn);
         fs::remove_dir_all(root).unwrap();
     }
@@ -1530,7 +1700,7 @@ mod tests {
     }
 
     #[test]
-    fn transition_to_completed_or_archived_releases_active_slot_and_cancels_proposed_drafts() {
+    fn planned_completion_requires_synthesis_and_archive_releases_active_slot() {
         let (root,project,pid) = fixture();
         let chat = serde_json::to_value(crate::conversation::create(&project,&pid).unwrap()).unwrap();
         let conversation = chat["id"].as_str().unwrap();
@@ -1546,9 +1716,10 @@ mod tests {
             step("a",Some(step_id),&[]),step("b",None,&[])
         ])).unwrap();
         super::super::transition(&project,&first,InvestigationStatus::Active).unwrap();
-        super::super::transition(&project,&first,InvestigationStatus::Completed).unwrap();
+        assert_eq!(super::super::transition(&project,&first,InvestigationStatus::Completed).unwrap_err().code,"synthesis_required");
+        super::super::transition(&project,&first,InvestigationStatus::Archived).unwrap();
         let finished = get_for(&project,&pid,conversation,&first).unwrap();
-        assert_eq!(finished.investigation_status,InvestigationStatus::Completed);
+        assert_eq!(finished.investigation_status,InvestigationStatus::Archived);
         assert_eq!(finished.drafts.last().unwrap().status,DraftStatus::Cancelled);
         let second = create_in_conversation(&project,&pid,conversation,"Second","Measure B").unwrap();
         assert_ne!(first,second);

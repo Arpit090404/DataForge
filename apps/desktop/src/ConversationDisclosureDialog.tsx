@@ -10,12 +10,14 @@ import { Item, ItemActions, ItemContent, ItemMedia, ItemTitle } from './componen
 import { ChoiceSelect } from './components/ui/select';
 import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceIcon, TraceLine, TraceTitle } from './components/ui/trace';
 
+export type DisclosureMode = 'ask' | 'analyze' | 'plan' | 'step_proposal' | 'progress' | 'synthesis';
+
 export function ConversationDisclosureDialog({ projectId, id, investigationId, question, mode, targetStepId, regeneration, contextItems, preferredModel, onModelSelected, onClose, onAuthorize }: {
   projectId: string;
   id: string;
   investigationId?: string;
   question: string;
-  mode: 'ask' | 'analyze' | 'plan' | 'step_proposal' | 'progress';
+  mode: DisclosureMode;
   targetStepId?: string;
   regeneration?: boolean;
   contextItems: ContextOption[];
@@ -56,7 +58,7 @@ export function ConversationDisclosureDialog({ projectId, id, investigationId, q
   useEffect(() => {
     resetPreview();
     if (!model) return;
-    const isPlannedMode = mode === 'plan' || mode === 'step_proposal' || mode === 'progress';
+    const isPlannedMode = mode !== 'ask' && mode !== 'analyze';
     if (isPlannedMode && !investigationId) {
       setFailure({ message: 'Select an active investigation before preparing a planned request.' });
       return;

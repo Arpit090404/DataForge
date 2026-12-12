@@ -5,12 +5,12 @@ import { ArrowDown, ArrowUp, Check, ChevronDown, CircleCheck, Copy, Ellipsis, Me
 import { ChatContextAttachments, ChatContextPicker } from './ChatContextPicker';
 import { CitedMarkdown, type NavigateEvidence } from './ChatCitation';
 import { ChatProposal, useChatProposals, type AnalyticalProposal } from './ChatProposal';
-import { InvestigationPlan, InvestigationRecommendation, useInvestigationPlans, type PlanEntry } from './InvestigationPlan';
+import { InvestigationPlan, InvestigationRecommendation, useInvestigationPlans, type PlanEntry, type Synthesis } from './InvestigationPlan';
 import { ChatTurnContext } from './ChatTurnContext';
 import { contextKey, useChatContext, type ContextOption } from './chatContext';
 import { conversationError } from './conversations';
 import type { Conversations, ConversationMessage, ConversationSummary, ConversationTurn } from './conversations';
-import { ConversationDisclosureDialog } from './ConversationDisclosureDialog';
+import { ConversationDisclosureDialog, type DisclosureMode } from './ConversationDisclosureDialog';
 import { selectedModel, storedAuditModel, type CodexDiagnostic } from './aiProvidersStatus';
 import { Button, IconButton } from './components/ui/button';
 import { ConfirmationDialog, Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader, DialogTitle } from './components/ui/dialog';
@@ -40,7 +40,7 @@ function MessageAction({ label, disabled, onClick, children }: {
 }
 
 function MessageActions({ text, createdAt, user, canEdit, canRegenerate, onEdit, onRegenerate }: {
-  text: string; createdAt: string; user: boolean; canEdit: boolean; canRegenerate: boolean;
+  text: string; createdAt: string; user: boolean; canEdit: boolean; canRegenerate?: boolean;
   onEdit: () => void; onRegenerate: () => void;
 }) {
   const [copied, setCopied] = useState(false);
@@ -65,7 +65,7 @@ function MessageActions({ text, createdAt, user, canEdit, canRegenerate, onEdit,
       </MessageAction>
       {user ? <MessageAction label={canEdit ? 'Edit message in composer' : 'Finish the current draft to edit'}
         disabled={!canEdit} onClick={onEdit}><Pencil aria-hidden="true"/></MessageAction>
-        : <MessageAction label={canRegenerate ? 'Regenerate as a new turn' : 'Finish the current draft to regenerate'}
+        : canRegenerate !== undefined && <MessageAction label={canRegenerate ? 'Regenerate as a new turn' : 'Finish the current draft to regenerate'}
           disabled={!canRegenerate} onClick={onRegenerate}><RotateCcw aria-hidden="true"/></MessageAction>}
     </span>
     <span className="sr-only" role="status">{copied ? 'Copied to clipboard' : copyFailed ? 'Copy failed' : ''}</span>
@@ -176,6 +176,7 @@ function buildChatTimeline(
     const investigationId = entry.state.investigation_id;
     for (const draft of entry.state.drafts) recordTurn(investigationId, draft.origin_turn_id);
     for (const rec of entry.state.recommendations ?? []) recordTurn(investigationId, rec.turn_id);
+    for (const item of entry.state.syntheses ?? []) recordTurn(investigationId, item.turn_id);
   }
   for (const proposal of proposals) {
     recordTurn(proposal.investigation_id, proposal.turn_id);
@@ -214,7 +215,35 @@ function buildChatTimeline(
   return timeline;
 }
 
-export type PlanTarget = { investigationId: string; stepId: string; revisionId: string };
+export type PlanTarget = { investigationId: string; stepId: string; revisionId: string }
+  | { investigationId: string; synthesisId: string };
+
+function SynthesisReview({ entry, item, busy, error, onComplete, children }: {
+  entry: PlanEntry; item: Synthesis; busy: boolean; error?: string; onComplete: () => Promise<void>; children: ReactNode;
+}) {
+  const [confirming, setConfirming] = useState(false);
+  const { state, header } = entry;
+  const revision = state.revisions.find(candidate => candidate.id === item.revision_id);
+  const current = header.active && !state.objective_stale && revision && revision.id === state.revisions.at(-1)?.id &&
+    state.investigation_status !== 'archived' && state.investigation_status !== 'completed' && item.status === 'draft';
+  const label = item.status === 'accepted' ? 'Accepted synthesis' : item.status === 'superseded' ? 'Superseded synthesis'
+    : current ? 'Synthesis draft' : 'Historical synthesis';
+  return <section tabIndex={-1} aria-label={label} data-slot="investigation-synthesis"
+    data-synthesis-id={item.id} data-investigation-id={state.investigation_id}>
+    <p className="investigation-plan-limits">{label}{revision && ` · Revision ${revision.version}`}</p>
+    {!item.complete && <p className="investigation-plan-warning">Incomplete investigation. This draft covers completed steps only.</p>}
+    {!item.sufficient && <p className="investigation-plan-warning">Insufficient evidence. Review the gaps before requesting another synthesis.</p>}
+    {children}
+    {error && <p className="inline-error" role="alert">{error}</p>}
+    {current && item.complete && item.sufficient && <>
+      <Button type="button" size="small" variant="secondary" disabled={busy} onClick={() => setConfirming(true)}>Complete investigation</Button>
+      <ConfirmationDialog open={confirming} title="Accept synthesis and complete investigation?"
+        description="Confirm that you reviewed the findings, calculations, citations and limitations. The investigation will become read-only. Any pending drafts, recommendations and unused operations will close."
+        confirmLabel="Confirm completion" busy={busy} onCancel={() => setConfirming(false)}
+        onConfirm={() => { void onComplete().then(() => setConfirming(false)); }}/>
+    </>}
+  </section>;
+}
 
 export function useChatInvestigation(active: Conversations['active']) {
   const proposals = useChatProposals(active?.project_id, active?.id, active?.updated_at);
@@ -247,7 +276,7 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, data
   const contextBinding = JSON.stringify(context.value?.selected.map(item => [item.selection, item.status, item.limitations]));
   const [pickerOpen, setPickerOpen] = useState(false);
   const [contextError, setContextError] = useState<string>();
-  const [disclosure, setDisclosure] = useState<{ id: string; investigationId?: string; question: string; mode: 'ask' | 'analyze' | 'plan' | 'step_proposal' | 'progress'; targetStepId?: string; regenerateFrom?: string; originalDraft?: string } | null>(null);
+  const [disclosure, setDisclosure] = useState<{ id: string; investigationId?: string; question: string; mode: DisclosureMode; targetStepId?: string; regenerateFrom?: string; originalDraft?: string } | null>(null);
   const [mode, setMode] = useState<'ask' | 'analyze' | 'investigate'>('ask');
   const [atBottom, setAtBottom] = useState(true);
   const [model, setModel] = useState<{ id: string; label: string }>();
@@ -273,7 +302,7 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, data
   useLayoutEffect(() => {
     setDisclosure(current => {
       if (!current) return null;
-      if (current.mode === 'plan' || current.mode === 'step_proposal' || current.mode === 'progress') {
+      if (current.mode !== 'ask' && current.mode !== 'analyze') {
         return null;
       }
       return current;
@@ -310,12 +339,13 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, data
     if (scrollAnimation.current !== null) cancelAnimationFrame(scrollAnimation.current);
     scrollAnimation.current = null;
     const frame = requestAnimationFrame(() => {
-      const nodes = [...thread.current?.querySelectorAll<HTMLElement>('[data-plan-step-id]') ?? []]
+      const nodes = [...thread.current?.querySelectorAll<HTMLElement>('[data-plan-step-id], [data-synthesis-id]') ?? []]
         .filter(node => node.dataset.investigationId === target.investigationId &&
-          node.dataset.planStepId === target.stepId && node.dataset.revisionId === target.revisionId);
+          ('synthesisId' in target ? node.dataset.synthesisId === target.synthesisId
+            : node.dataset.planStepId === target.stepId && node.dataset.revisionId === target.revisionId));
       const destination = nodes.filter(node => node.querySelector('.chat-result-delivery')).at(-1) ?? nodes.at(-1);
       destination?.focus({ preventScroll: true });
-      destination?.scrollIntoView({ block: 'center' });
+      destination?.scrollIntoView({ block: 'synthesisId' in target ? 'start' : 'center' });
       onTargetShown?.();
     });
     return () => cancelAnimationFrame(frame);
@@ -459,6 +489,8 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, data
   const pendingVisible = !!reply && !active.messages.some(message => message.role === 'user' && message.turn_id === reply.token);
   const timeline = buildChatTimeline(active.messages, active.turns, plans.entries, proposals.items);
   const planByInvestigation = new Map(plans.entries.map(entry => [entry.state.investigation_id, entry]));
+  const synthesisByTurn = new Map(plans.entries.flatMap(entry =>
+    (entry.state.syntheses ?? []).map(item => [item.turn_id, { entry, item }] as const)));
   const planLoadError = plans.error && !plans.error.investigationId ? plans.error.message : null;
   const activePlanExhausted = !!activePlan && (activePlan.model_requests_used >= activePlan.model_requests_limit || activePlan.revisions.length >= activePlan.revisions_limit);
 
@@ -479,7 +511,7 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, data
                   const resultStepIds = proposals.items
                     .filter(item => item.investigation_id === entryId && item.run_status === 'succeeded' && item.preview && (item.planned_step_id || item.step_id))
                     .map(item => (item.planned_step_id ?? item.step_id)!);
-                  const entryError = plans.error?.investigationId === entryId ? plans.error.message : undefined;
+                  const entryError = plans.error?.investigationId === entryId && !plans.error.synthesisId ? plans.error.message : undefined;
                   return <MessageScrollerItem key={`plan-${entryId}`} messageId={`plan-${entryId}`}>
                     <InvestigationPlan
                       entry={entry}
@@ -511,6 +543,16 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, data
                         originalDraft: chat.draft,
                         mode: 'progress',
                       }) : undefined}
+                      onSynthesize={isActivePlan && !reply && !chat.pending && context.ready ? () => {
+                        if (context.value?.selected.some(item => item.selection.kind !== 'analytical_result')) {
+                          setContextError('Keep only saved results from completed steps in this investigation attached for synthesis.');
+                          return;
+                        }
+                        setDisclosure({
+                          id: active.id, investigationId: entryId, mode: 'synthesis', originalDraft: chat.draft,
+                          question: chat.draft.trim() ? chat.draft : 'Synthesize the completed investigation steps using the selected results.',
+                        });
+                      } : undefined}
                       onViewResult={stepId => {
                         [...document.querySelectorAll(`[data-investigation-id="${entryId}"][data-plan-step-id="${stepId}"]`)].at(-1)?.scrollIntoView({
                           behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth',
@@ -522,6 +564,8 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, data
                 const message = node.message;
                 const turn = active.turns.find(turn => turn.id === message.turn_id);
                 const user = message.role === 'user';
+                const synthesis = user ? undefined : synthesisByTurn.get(message.turn_id);
+                const response = <div className="chat-response"><CitedMarkdown message={message} projectId={active.project_id} conversationId={active.id} onNavigate={onNavigateEvidence}/></div>;
                 return <MessageScrollerItem key={message.id} messageId={message.id}>
                   <Message align={user ? 'end' : 'start'} className="chat-message" data-role={message.role} data-arrival={arriving.current.responses.has(message.id) ? 'response' : undefined}>
                     <MessageContent>
@@ -530,9 +574,17 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, data
                       {!user && turn && <TurnActivityTrace turn={turn}/>}
                       {user ? <Bubble align="end" variant="muted" className="chat-user-bubble">
                         <BubbleContent className="chat-message-body">{message.text}</BubbleContent>
-                      </Bubble> : <div className="chat-response"><CitedMarkdown message={message} projectId={active.project_id} conversationId={active.id} onNavigate={onNavigateEvidence}/></div>}
+                      </Bubble> : synthesis ? <SynthesisReview {...synthesis} busy={plans.busy || !!reply || chat.pending}
+                        error={plans.error?.synthesisId === synthesis.item.id ? plans.error.message : undefined}
+                        onComplete={async () => {
+                          const saved = await plans.mutate(synthesis.entry.state.investigation_id,
+                            'complete_investigation_synthesis_v2', { synthesisId: synthesis.item.id });
+                          if (saved) proposals.refresh();
+                        }}>
+                        {response}
+                      </SynthesisReview> : response}
                       <MessageActions text={message.text} createdAt={message.created_at} user={user}
-                        canEdit={!chat.pending && !reply && !chat.draft} canRegenerate={!chat.pending && !reply && !chat.draft && context.ready &&
+                        canEdit={!chat.pending && !reply && !chat.draft} canRegenerate={synthesis ? undefined : !chat.pending && !reply && !chat.draft && context.ready &&
                           !!active.messages.find(item => item.role === 'user' && item.turn_id === message.turn_id)}
                         onEdit={() => { chat.setDraft(message.text); composer.current?.focus(); }}
                         onRegenerate={() => regenerate(message.id, message.turn_id)}/>
@@ -700,7 +752,7 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, data
       contextItems={context.value?.selected ?? []}
       onClose={() => setDisclosure(null)}
       onAuthorize={(grant, reloadOff) => {
-        const isPlanned = disclosure.mode === 'plan' || disclosure.mode === 'step_proposal' || disclosure.mode === 'progress';
+        const isPlanned = disclosure.mode !== 'ask' && disclosure.mode !== 'analyze';
         if (isPlanned && (!activePlan || disclosure.investigationId !== activePlan.investigation_id)) {
           setDisclosure(null);
           setContextError('The active investigation changed. Review a fresh disclosure.');

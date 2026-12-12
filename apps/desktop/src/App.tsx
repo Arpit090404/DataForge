@@ -478,6 +478,9 @@ export default function App() {
             {chat.active ? <PlanTool key={`${projectSession}/${chat.active.id}/${plans.activeEntry?.state.investigation_id ?? ''}`} plans={plans} onStep={(investigationId, stepId, revisionId) => {
               selectMode('Chat');
               setPlanTarget({ investigationId, stepId, revisionId });
+            }} onSynthesis={(investigationId, synthesisId) => {
+              selectMode('Chat');
+              setPlanTarget({ investigationId, synthesisId });
             }}/> : <p className="audit-source-picker">Open a conversation to see its investigation plans.</p>}
           </TabsContent>}
           {inspectorToolsState.open.includes('audit') && <TabsContent value="audit" className="audit-inspector-panel"><div ref={setAuditInspectorTarget}>{!project && <p className="audit-source-picker">Open a project to see its audit history.</p>}</div></TabsContent>}

@@ -18,7 +18,7 @@ mod conversation;
 #[cfg(test)]
 mod conversation_rpc;
 
-const SCHEMA_VERSION: i64 = 29;
+const SCHEMA_VERSION: i64 = 30;
 const MAX_SCAN_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_SCAN_ROWS: usize = 20_000;
 const MAX_COLUMNS: usize = 128;
@@ -124,6 +124,8 @@ fn db(project: &Path) -> Result<Connection> {
         if current < 27 { investigation::plan::create_recommendations(&conn)?; }
         if (24..28).contains(&current) { investigation::plan::migrate_v27_to_v28(&conn)?; }
         if current < 29 { investigation::plan::create_request_binding_columns(&conn)?; }
+        if current == 29 { investigation::plan::migrate_v29_to_v30(&conn)?; }
+        if current < 30 { investigation::plan::create_syntheses(&conn)?; }
         if (24..28).contains(&current) {
             let damaged: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM pragma_foreign_key_check)",[],|r|r.get(0))
                 .map_err(|_| storage_error())?;
@@ -198,6 +200,7 @@ fn create_project_inner(name: &str, location: &str) -> Result<ProjectState> {
     investigation::plan::create_tables(&conn)?;
     investigation::plan::create_recommendations(&conn)?;
     investigation::plan::create_request_binding_columns(&conn)?;
+    investigation::plan::create_syntheses(&conn)?;
     conn.pragma_update(None, "user_version", SCHEMA_VERSION).map_err(|_| storage_error())?;
     conn.execute_batch("COMMIT").map_err(|_| storage_error())?;
     conn.execute("INSERT INTO project (id,name,created_at) VALUES (?1,?2,?3)",
@@ -836,6 +839,15 @@ async fn decide_investigation_recommendation_v2(project_id: String, conversation
         .await.map_err(|_| storage_error())?
 }
 #[tauri::command]
+async fn complete_investigation_synthesis_v2(project_id: String, conversation_id: String,
+    investigation_id: String, synthesis_id: String,
+    state: State<'_, ActiveProject>) -> Result<investigation::plan::PlanState> {
+    let project = active(&state)?;
+    tauri::async_runtime::spawn_blocking(move || investigation::plan::complete_synthesis_for(
+        &project,&project_id,&conversation_id,&investigation_id,&synthesis_id))
+        .await.map_err(|_| storage_error())?
+}
+#[tauri::command]
 async fn cancel_investigation_plan_draft_v2(project_id: String, conversation_id: String,
     investigation_id: String, draft_id: String,
     state: State<'_, ActiveProject>) -> Result<investigation::plan::PlanState> {
@@ -1124,6 +1136,7 @@ pub fn run() {
             create_investigation_plan_v2, get_investigation_plan_v2, list_investigation_plans_v2,
             propose_investigation_plan_v2,
             decide_investigation_plan_v2, decide_investigation_recommendation_v2,
+            complete_investigation_synthesis_v2,
             cancel_investigation_plan_draft_v2, cancel_investigation_plan_v2,
             transition_investigation_v1, add_investigation_step_v1, update_investigation_step_v1, move_investigation_step_v1,
             transition_investigation_step_v1, record_investigation_intervention_v1,

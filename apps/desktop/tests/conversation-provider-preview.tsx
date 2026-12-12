@@ -11,7 +11,8 @@ import { useConversations, type ConversationMessage, type ConversationTurn } fro
 
 const fixtureMode = new URLSearchParams(location.search);
 const bigmartMode = fixtureMode.has('bigmart') || fixtureMode.has('analyze-invalid');
-const toolMode = fixtureMode.has('plan-tool');
+const synthesisMode = fixtureMode.has('synthesis');
+const toolMode = fixtureMode.has('plan-tool') || synthesisMode;
 const planStepMode = fixtureMode.has('plan-step') || toolMode;
 const planProgressMode = fixtureMode.has('plan-progress');
 const planHistoryMode = fixtureMode.has('plan-history');
@@ -45,6 +46,7 @@ if (fixtureMode.has('attachment-wrap')) savedContext.set(id, attachments.map(ite
 if (fixtureMode.has('analyze')) savedContext.set(id, [{ kind: 'dataset', id: 'dataset' }]);
 if (bigmartMode) savedContext.set(id, [{ kind: 'dataset', id: 'dataset' }]);
 if (planStepMode) savedContext.set(id, [{ kind: 'dataset', id: 'dataset' }]);
+if (synthesisMode) savedContext.set(id, [{ kind: 'analytical_result', id: 'result' }]);
 let contextRevision = 0;
 const selectedContext = (owner: string) => (savedContext.get(owner) ?? []).map(selection =>
   attachments.find(item => contextKey(item.selection) === contextKey(selection)) ?? { selection, label: 'Removed dataset', status: 'missing' });
@@ -147,6 +149,21 @@ const historicalState: PlanState = { ...planState, investigation_id: 'historical
 const historicalHeader: PlanHeader = { schema_version: 1, investigation_id: historicalState.investigation_id,
   title: 'Earlier regional audit', objective: historicalState.objective, status: 'archived', active: false,
   created_at: '2026-12-05T09:59:59.500Z', ended_at: now };
+if (synthesisMode) {
+  proposals[0] = { ...proposals[0], result_id: 'result' };
+  if (!fixtureMode.has('incomplete')) {
+    const revision = planState.revisions[0];
+    planState = { ...planState, steps_used: 1, revisions: [{ ...revision, steps: revision.steps.slice(0, 1) }] };
+  }
+  if (fixtureMode.has('exhausted')) planState.model_requests_used = planState.model_requests_limit;
+  historicalState.syntheses = [{ id: 'earlier-synthesis', turn_id: 'earlier-turn', revision_id: 'historical-revision',
+    created_at: historicalHeader.created_at, status: 'draft', complete: true, sufficient: true, evidence_ids: [evidenceId] }];
+  turns = [{ ...turns[0], id: 'earlier-turn', created_at: historicalHeader.created_at }, { ...turns[0], sequence: 2 }];
+  messages = [{ ...messages[0], id: 'earlier-answer', turn_id: 'earlier-turn', created_at: historicalHeader.created_at,
+    text: `## Executive summary\n\nEarlier regional analysis [${evidenceId}].`, citations: [{ evidence_id: evidenceId,
+      verified: true, selection: { kind: 'analytical_result', id: 'result' }, label: 'Regional totals', status: 'current' }] },
+    { ...messages[0], sequence: 2 }];
+}
 if (planHistoryMode || planTimelineMode) {
   const before = '2026-12-05T09:59:59Z';
   const after = '2026-12-05T10:00:01Z';
@@ -197,7 +214,7 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
       if (command.startsWith('list_notebook') || command.startsWith('list_session')) return [];
     }
     const localResultCommand = ['get_execution_result', 'publish_investigation_evidence_result_v1', 'attach_investigation_evidence_v1'].includes(command);
-    const planCommand = command.includes('investigation_plan') || command === 'decide_investigation_recommendation_v2' || command === 'get_investigation_v1' || command === 'revise_investigation_objective_v1';
+    const planCommand = command.includes('investigation_plan') || command === 'complete_investigation_synthesis_v2' || command === 'decide_investigation_recommendation_v2' || command === 'get_investigation_v1' || command === 'revise_investigation_objective_v1';
     if (command !== 'probe_audit_codex_v1' && !localResultCommand && !planCommand && args?.projectId !== projectId) throw Error('Wrong fixture project');
     if (command !== 'probe_audit_codex_v1' && command !== 'list_conversations_v1' && !localResultCommand && !planCommand && args?.id !== id && args?.id !== other.id) throw Error('Wrong fixture conversation');
     switch (command) {
@@ -245,6 +262,14 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
         planState = { ...planState, drafts: planState.drafts.map(item => item.id === draft.id ? { ...item, status: accepted ? 'accepted' as const : 'rejected' as const } : item),
           revisions: next ? [...planState.revisions.map(item => ({ ...item, status: 'superseded' as const })), next] : planState.revisions,
           objective_stale: accepted ? false : planState.objective_stale };
+        return planState;
+      }
+      case 'complete_investigation_synthesis_v2': {
+        const draft = planState.syntheses?.[0];
+        if (!synthesisMode || args?.projectId !== projectId || args?.conversationId !== id ||
+          args?.investigationId !== planState.investigation_id || !draft || args?.synthesisId !== draft.id ||
+          !draft.complete || !draft.sufficient || draft.status !== 'draft') throw Error('Invalid synthesis completion');
+        planState = { ...planState, investigation_status: 'completed', syntheses: [{ ...draft, status: 'accepted' }] };
         return planState;
       }
       case 'decide_investigation_recommendation_v2': {
@@ -343,7 +368,7 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
         return { result_id: proposals[0].result_id, notebooks: [{ notebook_id: 'notebook-1', block_id: 'block-1' }] };
       }
       case 'get_conversation_context_state_v1': return { selected: selectedContext(String(args?.id)), limit: 8 };
-      case 'get_conversation_turn_evidence_v1': return planProgressMode ? [{ evidence_id: evidenceId,
+      case 'get_conversation_turn_evidence_v1': return planProgressMode || synthesisMode ? [{ evidence_id: evidenceId,
         selection: { kind: 'analytical_result', id: 'result' }, current_status: 'current',
         snapshot: { status: 'current', name: 'Regional totals', limitations: [], table: resultPreview } }]
         : bigmartMode ? [{ evidence_id: evidenceId,
@@ -364,7 +389,7 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
         return;
       case 'prepare_conversation_turn_v2':
       case 'prepare_conversation_turn_v1': {
-        const planned = ['plan', 'step_proposal', 'progress'].includes(String(args?.mode));
+        const planned = ['plan', 'step_proposal', 'progress', 'synthesis'].includes(String(args?.mode));
         if (planned !== (command === 'prepare_conversation_turn_v2')) throw Error('Wrong preparation contract');
         if (planned && args?.investigationId !== planState.investigation_id) throw Error('Wrong planned request identity');
         if (!planned && args?.investigationId) throw Error('Ordinary request inherited investigation identity');
@@ -373,7 +398,9 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
         }
         const evidence = selectedContext(String(args?.id)).map(item => ({ ...item, limitations: ['record_truncated_by_context_budget'] }));
         if (planStepMode && args?.mode === 'step_proposal' && args?.targetStepId !== 'step-2') throw Error('Wrong plan step disclosure');
-        const markdown = args?.mode === 'step_proposal'
+        const markdown = args?.mode === 'synthesis'
+          ? `## Investigation synthesis\n${planState.objective}\nPlan revision ID: revision-1\nCompleted step: step-1\n${evidence.map(item => item.label).join('\n')}\n${args.text}`
+          : args?.mode === 'step_proposal'
           ? `## Investigation step operation request\nPlan revision ID: revision-1\nStep ID: step-2\nSelected analytical evidence: Sales.csv\n## Latest user message\n    ${args?.text}\n`
           : args?.mode === 'analyze'
           ? `## Analyst-requested typed analysis\nReturn a typed rows or grouped-summary proposal.\n\n${evidence.length ? `## Selected analytical evidence\n${evidence.map(item => item.label).join('\n')}\n\n` : ''}## Latest user message\n\n    ${args?.text}\n`
@@ -422,6 +449,16 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
         if (status === 'completed') {
           messages = [...messages, { id: 'final-reply', conversation_id: id, turn_id: turnId, role: 'assistant',
             status: 'saved', text: '**Final** fixture reply.', sequence: messages.length + 1, schema_version: 1, created_at: now, citations: [] }];
+          if (responseMode === 'synthesis') {
+            const complete = !fixtureMode.has('incomplete');
+            const sufficient = !fixtureMode.has('insufficient');
+            const text = `### Executive summary\n\nCategory A leads. [${evidenceId}]\n\n### Observed findings\n\n- A totaled 18 and B totaled 2. [${evidenceId}]\n\n### AI interpretations\n\n- Demand may differ. [${evidenceId}]\n\n### Limitations and unresolved questions\n\n- One reporting period. [${evidenceId}]\n\n### Recommendations\n\n- Review another period. [${evidenceId}]`;
+            messages[messages.length - 1] = { ...messages[messages.length - 1], text, citations: [{ evidence_id: evidenceId,
+              verified: true, selection: { kind: 'analytical_result', id: 'result' }, label: 'Regional totals', status: 'current' }] };
+            planState = { ...planState, model_requests_used: planState.model_requests_used + 1, syntheses: [{
+              id: 'new-synthesis', turn_id: turnId, revision_id: 'revision-1', created_at: now,
+              status: 'draft', complete, sufficient, evidence_ids: [evidenceId] }] };
+          }
           if (fixtureMode.has('bigmart')) proposals.push({
             id: 'proposal-1', conversation_id: id, turn_id: turnId, investigation_id: 'synthetic-investigation',
             dataset_id: 'dataset', source_fingerprint: 'a'.repeat(64), binding: 'b'.repeat(64), created_at: now, decided_at: null,
@@ -543,6 +580,72 @@ if (fixtureMode.has('verify')) {
   }
 
   void (async () => {
+    if (synthesisMode) {
+      const artifact = (key: string) => document.querySelector<HTMLElement>(`[data-slot="investigation-synthesis"][data-synthesis-id="${key}"]`);
+      const jump = (key: string) => document.querySelector<HTMLButtonElement>(`[data-slot="plan-tool"] button[data-synthesis-id="${key}"]`);
+      (await waitFor('open project', () => button('Open project'))).click();
+      const earlier = await waitFor('historical synthesis', () => artifact('earlier-synthesis'));
+      check(earlier.dataset.investigationId === historicalState.investigation_id && earlier.textContent?.includes('Earlier regional analysis') &&
+        !button('Complete investigation'), 'Historical synthesis detached from its original owner or exposed completion');
+      (await waitFor('active plan menu', () => button('Plan actions'))).click();
+      await waitFor('open actions', () => menuItem('Revise plan'));
+      if (fixtureMode.has('exhausted')) {
+        check(!menuItem('Request synthesis') || menuItem('Request synthesis')?.getAttribute('aria-disabled') === 'true',
+          'Exhausted plan exposed a synthesis request');
+        return;
+      }
+      (await waitFor('request synthesis', () => menuItem('Request synthesis'))).click();
+      const disclosure = await waitFor('synthesis disclosure', () => document.querySelector('pre[aria-label="Message to send"]'));
+      check(disclosure.textContent?.includes('Investigation synthesis') && disclosure.textContent.includes('revision-1') &&
+        disclosure.textContent.includes('Regional totals') && !Number(dispatches) && button('Authorize and send')?.disabled,
+        'Synthesis omitted selected evidence or bypassed consent');
+      const boxes = document.querySelectorAll<HTMLInputElement>('[role="dialog"] input[type="checkbox"]');
+      check(boxes.length === 2 && [...boxes].every(box => !box.checked), 'Synthesis reused previous consent');
+      boxes.forEach(box => box.click());
+      (await waitFor('authorize synthesis', () => !button('Authorize and send')?.disabled && button('Authorize and send'))).click();
+      await waitFor('one synthesis request', () => dispatches === 1 && finish);
+      finish?.();
+      const saved = await waitFor('new synthesis', () => artifact('new-synthesis'));
+      check(saved.dataset.investigationId === planState.investigation_id &&
+        saved.querySelector('li')?.textContent?.includes('A totaled 18') && saved.querySelectorAll('h3').length === 5 &&
+        saved.querySelectorAll('[aria-label="Regional totals, Session result citation"]').length === 5 &&
+        saved.textContent?.includes('Observed findings') &&
+        saved.textContent.includes('AI interpretations') && saved.querySelector('[aria-label="Regional totals, Session result citation"]'),
+        'Saved synthesis lost Markdown, evidence citation or investigation identity');
+      check(planState.investigation_status === 'active' && proposals.length === 1 && dispatches === 1,
+        'Publishing synthesis changed the investigation, created an operation or sent a follow-up');
+      if (!document.querySelector('[data-slot="plan-tool"]')) {
+        button('Open sidebar tool')?.click();
+        (await waitFor('Plan tool menu', () => menuItem('Plan'))).click();
+      }
+      (await waitFor('saved synthesis link', () => jump('new-synthesis'))).click();
+      await waitFor('active synthesis focus', () => document.activeElement === saved);
+      const select = document.querySelector<HTMLSelectElement>('[data-slot="plan-tool"] select[aria-label="Investigation"]')!;
+      select.value = historicalState.investigation_id;
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+      (await waitFor('historical synthesis link', () => jump('earlier-synthesis'))).click();
+      await waitFor('historical synthesis focus', () => document.activeElement === earlier);
+      check(!jump('new-synthesis'), 'Plan mixed synthesis links across investigations');
+      select.value = planState.investigation_id;
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+      (await waitFor('restored synthesis link', () => jump('new-synthesis'))).click();
+      await waitFor('restored synthesis focus', () => document.activeElement === saved);
+      if (fixtureMode.has('incomplete') || fixtureMode.has('insufficient')) {
+        check(saved.textContent?.includes(fixtureMode.has('incomplete') ? 'Incomplete investigation' : 'Insufficient evidence') &&
+          !button('Complete investigation'), 'Unresolved synthesis allowed completion or hid the reason');
+        return;
+      }
+      (await waitFor('explicit completion', () => button('Complete investigation'))).click();
+      const confirm = await waitFor('completion confirmation', () => button('Confirm completion'));
+      check(planState.investigation_status === 'active', 'Completion preceded confirmation');
+      confirm.click();
+      await waitFor('analyst acceptance', () => artifact('new-synthesis')?.textContent?.includes('Accepted synthesis'));
+      check(!button('Complete investigation') && dispatches === 1 && artifact('earlier-synthesis')?.textContent?.includes('Earlier regional analysis'),
+        'Completion was repeatable, initiated another request or lost historical synthesis');
+      (await waitFor('accepted synthesis link', () => jump('new-synthesis')?.textContent?.includes('accepted') && jump('new-synthesis'))).click();
+      await waitFor('accepted synthesis focus', () => document.activeElement === artifact('new-synthesis'));
+      return;
+    }
     if (toolMode && planProgressMode) {
       (await waitFor('open project', () => button('Open project'))).click();
       await waitFor('saved progress recommendation', () => button('Accept recommendation'));
