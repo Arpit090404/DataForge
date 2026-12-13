@@ -10,6 +10,7 @@ import { contextKey, type ContextOption, type ContextSelection } from '../src/ch
 import { useConversations, type ConversationMessage, type ConversationTurn } from '../src/conversations';
 
 const fixtureMode = new URLSearchParams(location.search);
+const scopedMode = fixtureMode.has('scope-chat') || fixtureMode.has('scope-plan');
 const bigmartMode = fixtureMode.has('bigmart') || fixtureMode.has('analyze-invalid');
 const synthesisMode = fixtureMode.has('synthesis');
 const toolMode = fixtureMode.has('plan-tool') || synthesisMode || fixtureMode.has('plan-step') || fixtureMode.has('plan-progress') || fixtureMode.has('plan-disclosure');
@@ -33,7 +34,7 @@ const summary = { id, project_id: projectId, title: 'Revenue investigation', inv
   created_at: now, updated_at: now };
 const other = { ...summary, id: 'second-conversation', title: 'Second conversation' };
 const attachments: ContextOption[] = [
-  { selection: { kind: 'dataset', id: 'dataset' }, label: bigmartMode ? 'BigMart_Sales.csv' : 'Sales.csv', status: bigmartMode || planStepMode ? 'current' : 'stale' },
+  { selection: { kind: 'dataset', id: 'dataset' }, label: bigmartMode ? 'BigMart_Sales.csv' : 'Sales.csv', status: bigmartMode || planStepMode || scopedMode ? 'current' : 'stale' },
   { selection: { kind: 'notebook_cell', id: 'cell' }, label: 'Forecast cell' },
   { selection: { kind: 'retained_output', id: 'output' }, label: 'Saved output' },
   { selection: { kind: 'analytical_result', id: 'result' }, label: 'Regional totals' },
@@ -50,6 +51,11 @@ if (bigmartMode) savedContext.set(id, [{ kind: 'dataset', id: 'dataset' }]);
 if (planStepMode) savedContext.set(id, [{ kind: 'dataset', id: 'dataset' }]);
 if (planProgressMode) savedContext.set(id, [{ kind: 'analytical_result', id: 'result' }]);
 if (synthesisMode) savedContext.set(id, [{ kind: 'analytical_result', id: 'result' }]);
+if (fixtureMode.has('scope-plan')) {
+  savedContext.delete(id);
+  persistentContext.set(id, [{ kind: 'dataset', id: 'dataset' }]);
+}
+if (fixtureMode.has('scope-change')) persistentContext.set(id, [{ kind: 'dataset', id: 'dataset' }]);
 let contextRevision = 0;
 const selectedContext = (owner: string) => (savedContext.get(owner) ?? []).map(selection =>
   attachments.find(item => contextKey(item.selection) === contextKey(selection)) ?? { selection, label: 'Removed dataset', status: 'missing' });
@@ -132,7 +138,11 @@ let conversationRevision = 0;
 const detail = () => ({ ...summary, updated_at: new Date(Date.parse(now) + conversationRevision * 1000).toISOString(), messages, turns });
 const callbacks = new Map<number, (event: unknown) => void>();
 let callbackId = 0;
-let grant: { text: string; question: string; token: string; revision: number; mode?: string } | null = null;
+let grant: { text: string; question: string; token: string; revision: number; mode?: string; scoped?: boolean } | null = null;
+let scope: { id: string; model: string; status: string; remaining: number; claim_limit: number; expires_at: string;
+  purposes: string[]; investigation_id: string | null; history_policy: string; resources: unknown[] } | null = null;
+let scopeReview: { token: string; investigationId: string | null } | null = null;
+let scopeExpiredOnce = false;
 let stopped = false;
 let finish: (() => void) | undefined;
 let dispatches = 0;
@@ -309,7 +319,7 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
         installed: true,
         models: [{ model: 'synthetic-model', display_name: 'Synthetic model', is_default: true }],
       };
-      case 'list_conversations_v1': return fixtureMode.has('attachments') || fixtureMode.has('result-delivery') || fixtureMode.has('chart-result') || fixtureMode.has('chart-time') || planSwitchMode ? [summary, other] : [summary];
+      case 'list_conversations_v1': return scopedMode || fixtureMode.has('attachments') || fixtureMode.has('result-delivery') || fixtureMode.has('chart-result') || fixtureMode.has('chart-time') || planSwitchMode ? [summary, other] : [summary];
       case 'open_conversation_v1':
         if (planCreated) readsAfterPlanCreation += 1;
         return args?.id === other.id ? { ...other, messages: [], turns: [] } : detail();
@@ -424,6 +434,42 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
         savedContext.set(String(args?.id), args?.selections as ContextSelection[]);
         contextRevision++;
         return;
+      case 'get_conversation_scope_v1': return scope && args?.id === id
+        ? { ...scope, status: scope.status === 'active' && scope.resources.length !== persistentState(id).selected.length ? 'scope_changed' : scope.status } : null;
+      case 'prepare_conversation_scope_v1': {
+        if (!scopedMode) throw Error('Use exact disclosure in legacy fixture');
+        scopeReview = { token: `scope-review-${++callbackId}`, investigationId: args?.investigationId ? String(args.investigationId) : null };
+        return { token: scopeReview.token, model: args?.model, hours: 8, request_limit: 20, expires_in_seconds: 300,
+          purposes: ['ask', 'analyze', 'plan', 'step_proposal', 'progress', 'synthesis'],
+          investigation_id: scopeReview.investigationId, history_policy: 'bounded_conversation',
+          resources: persistentState(id).selected.map(item => ({ selection: item.selection, source_revision: item.source_revision, projection: 'bounded_preview' })) };
+      }
+      case 'authorize_conversation_scope_v1': {
+        if (!scopeReview || args?.token !== scopeReview.token || !args?.accepted || !args?.automaticReloadDisabled) throw Error('Consent missing');
+        scope = { id: `scope-${++callbackId}`, model: 'synthetic-model', status: 'active', remaining: 20, claim_limit: 20,
+          expires_at: '2026-12-15T10:00:00Z', purposes: ['ask', 'analyze', 'plan', 'step_proposal', 'progress', 'synthesis'],
+          investigation_id: scopeReview.investigationId, history_policy: 'bounded_conversation',
+          resources: persistentState(id).selected.map(item => ({ selection: item.selection, source_revision: item.source_revision, projection: 'bounded_preview' })) };
+        scopeReview = null;
+        return scope;
+      }
+      case 'revoke_conversation_scope_v1':
+        if (!scope || args?.grantId !== scope.id) throw Error('Wrong scope revocation');
+        scope = { ...scope, status: 'revoked' };
+        return;
+      case 'prepare_scoped_conversation_turn_v1': {
+        if (!scope || scope.status !== 'active' || args?.grantId !== scope.id) throw { code: 'conversation_grant_revoked', message: 'Review consent again.' };
+        if (args?.model !== scope.model || (args?.investigationId ?? null) !== (['ask', 'analyze'].includes(String(args?.mode)) ? null : scope.investigation_id))
+          throw { code: 'conversation_grant_consent_required', message: 'Scope changed.' };
+        if (fixtureMode.has('scope-expired') && !scopeExpiredOnce) {
+          scopeExpiredOnce = true; scope = { ...scope, status: 'expired' };
+          throw { code: 'conversation_grant_expired', message: 'Authorization expired.' };
+        }
+        const evidence = requestContext(id).map(item => ({ ...item, limitations: [] }));
+        grant = { text: String(args?.text), question: String(args?.text), token: `scoped-turn-${++callbackId}`, revision: contextRevision,
+          mode: String(args?.mode), scoped: true };
+        return { ...grant, evidence, model: scope.model, recipient: 'Synthetic recipient', includes_history: true };
+      }
       case 'prepare_conversation_turn_v2':
       case 'prepare_conversation_turn_v1': {
         const planned = ['plan', 'step_proposal', 'progress', 'synthesis'].includes(String(args?.mode));
@@ -446,14 +492,21 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
         return { ...grant, evidence, model: args?.model, recipient: 'Synthetic recipient', includes_history: !args?.replaceThread };
       }
       case 'start_conversation_turn_v1': {
-        if (!grant || args?.token !== grant.token || !args.acknowledgedDisclosure || !args.automaticReloadDisabled) {
+        if (!grant || args?.token !== grant.token || (grant.scoped
+          ? args?.acknowledgedDisclosure !== false || args?.automaticReloadDisabled !== false
+          : !args?.acknowledgedDisclosure || !args?.automaticReloadDisabled)) {
           throw Error('Invalid fixture authorization');
         }
         if (grant.revision !== contextRevision) {
           grant = null;
           throw { code: 'conversation_consent_required', message: 'Review and approve a fresh disclosure for this exact message.' };
         }
+        if (grant.scoped && fixtureMode.has('scope-admission')) {
+          grant = null;
+          throw { code: 'audit_provider_allowance_low', message: 'Subscription allowance is low. Review AI Providers before retrying.' };
+        }
         dispatches += 1;
+        if (grant.scoped && scope) scope = { ...scope, remaining: scope.remaining - 1 };
         const question = grant.question;
         const responseMode = grant.mode;
         const grantId = grant.token;
@@ -530,7 +583,7 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
 function Preview() {
   const conversations = useConversations(projectId, 1, error => { throw error; });
   return <div className="flex h-screen flex-col">
-    {(fixtureMode.has('attachments') || fixtureMode.has('persistent-context') || fixtureMode.has('persistent-race') || fixtureMode.has('result-delivery') || fixtureMode.has('chart-result') || fixtureMode.has('chart-time') || planSwitchMode) && <div>
+    {(scopedMode || fixtureMode.has('attachments') || fixtureMode.has('persistent-context') || fixtureMode.has('persistent-race') || fixtureMode.has('result-delivery') || fixtureMode.has('chart-result') || fixtureMode.has('chart-time') || planSwitchMode) && <div>
       <button type="button" onClick={() => conversations.open(id)}>Open first</button>
       <button type="button" onClick={() => conversations.open(other.id)}>Open second</button>
     </div>}
@@ -545,6 +598,14 @@ function Preview() {
 createRoot(document.getElementById('root')!).render(toolMode ? <App/> : <Preview/>);
 
 if (fixtureMode.has('verify')) {
+  if (!scopedMode) {
+    const exactDisclosure = new MutationObserver(() => {
+      const fallback = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')]
+        .find(button => button.textContent?.trim() === 'Use exact disclosure');
+      if (fallback && !fallback.disabled) fallback.click();
+    });
+    exactDisclosure.observe(document.body, { childList: true, subtree: true });
+  }
   function check(condition: unknown, description: string): asserts condition {
     if (!condition) throw Error(description);
   }
@@ -659,6 +720,94 @@ if (fixtureMode.has('verify')) {
   }
 
   void (async () => {
+    if (scopedMode) {
+      if (fixtureMode.has('scope-chat')) {
+        const controls = await waitFor('compact composer', () => document.querySelector<HTMLElement>('.chat-composer-controls'));
+        check(controls.scrollWidth <= controls.clientWidth, 'Scope indicator overflowed the narrow composer');
+      }
+      if (fixtureMode.has('scope-plan')) {
+        (await waitFor('open project', () => button('Open project'))).click();
+        if (!document.querySelector('[data-slot="plan-tool"]')) {
+          button('Open sidebar tool')?.click();
+          (await waitFor('Plan tool menu', () => menuItem('Plan'))).click();
+        }
+        (await waitFor('suggest operation', () => button('Suggest operation'))).click();
+      } else {
+        const composer = await waitFor('composer', () => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]'));
+        type(composer, 'Inspect revenue.');
+        (await waitFor('send', () => !button('Send to Codex')?.disabled && button('Send to Codex'))).click();
+      }
+      await waitFor('scoped consent', () => document.body.textContent?.includes('Authorize this conversation'));
+      await waitFor('scope preview', () => document.body.textContent?.includes('Scope · 20 requests'));
+      check(dispatches === 0 && button('Authorize and send')?.disabled, 'Conversation sent before scoped consent');
+      document.querySelectorAll<HTMLInputElement>('[role="dialog"] input[type="checkbox"]').forEach(box => box.click());
+      await new Promise(resolve => setTimeout(resolve, 50));
+      check([...document.querySelectorAll<HTMLInputElement>('[role="dialog"] input[type="checkbox"]')].every(box => box.checked), 'Scope checkboxes did not retain consent');
+      (await waitFor('scope authorization', () => !button('Authorize and send')?.disabled && button('Authorize and send'))).click();
+      if (fixtureMode.has('scope-expired')) {
+        await waitFor('expired scope feedback', () => document.body.textContent?.includes('Authorization expired.'));
+        check(dispatches === 0 && document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]')?.value === 'Inspect revenue.',
+          'Expired grant dispatched or lost the draft');
+        return;
+      }
+      if (fixtureMode.has('scope-admission')) {
+        await waitFor('admission feedback', () => document.body.textContent?.includes('Subscription allowance is low'));
+        check(dispatches === 0 && document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]')?.value === 'Inspect revenue.',
+          'Admission failure dispatched or lost the draft');
+        return;
+      }
+      await waitFor('scoped dispatch', () => dispatches === 1 && !!finish);
+      check(scope?.remaining === 19, 'Scoped claim was not used');
+      finish?.();
+      await waitFor('claim indicator', () => document.body.textContent?.includes('19 left'));
+      if (fixtureMode.has('scope-plan')) return;
+      if (fixtureMode.has('scope-change')) {
+        persistentContext.set(id, [{ kind: 'dataset', id: 'dataset' }, { kind: 'notebook_cell', id: 'cell' }]);
+        persistentRevision.set(id, 1);
+        const composer = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]')!;
+        type(composer, 'Use both sources.');
+        (await waitFor('scope change send', () => !button('Send to Codex')?.disabled && button('Send to Codex'))).click();
+        await waitFor('expanded scope consent', () => document.body.textContent?.includes('Authorize this conversation'));
+        check(dispatches === 1 && composer.value === 'Use both sources.', 'Expanded context dispatched or lost the draft');
+        return;
+      }
+      const composer = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]')!;
+      type(composer, 'Compare categories.');
+      (await waitFor('second send', () => !button('Send to Codex')?.disabled && button('Send to Codex'))).click();
+      await waitFor('direct second dispatch', () => dispatches === 2 && !!finish);
+      check(!document.body.textContent?.includes('Authorize this conversation'), 'Valid scope reopened consent');
+      finish?.();
+      await waitFor('second claim indicator', () => document.body.textContent?.includes('18 left'));
+      await waitFor('second reply settled', () => !button('Conversation authorization: Authorized · 18 left')?.disabled
+        && button('Conversation authorization: Authorized · 18 left'));
+      (await waitFor('switch conversation', () => !button('Open second')?.disabled && button('Open second'))).click();
+      await waitFor('second conversation isolation', () => document.querySelector('#chat-title')?.textContent === other.title);
+      check(!document.body.textContent?.includes('18 left'), 'Scoped grant leaked to another conversation');
+      (await waitFor('return conversation', () => !button('Open first')?.disabled && button('Open first'))).click();
+      await waitFor('first conversation scope restored', () => document.body.textContent?.includes('18 left'));
+      const restoredComposer = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]')!;
+      (await waitFor('exact option indicator', () => !button('Conversation authorization: Authorized · 18 left')?.disabled
+        && button('Conversation authorization: Authorized · 18 left'))).click();
+      (await waitFor('exact next option', () => button('Use exact disclosure next turn'))).click();
+      type(restoredComposer, 'Review the exact payload.');
+      (await waitFor('exact next send', () => !button('Send to Codex')?.disabled && button('Send to Codex'))).click();
+      await waitFor('exact next disclosure', () => document.querySelector('pre[aria-label="Message to send"]'));
+      check(dispatches === 2 && button('Authorize and send')?.disabled, 'Exact-next option sent without approval');
+      button('Cancel')?.click();
+      await waitFor('exact disclosure closed', () => !document.querySelector('pre[aria-label="Message to send"]'));
+      type(restoredComposer, '');
+      (await waitFor('authorization indicator', () => !button('Conversation authorization: Authorized · 18 left')?.disabled && button('Conversation authorization: Authorized · 18 left'))).click();
+      (await waitFor('revoke action', () => button('Revoke authorization'))).click();
+      await waitFor('revoked status', () => document.body.textContent?.includes('Review consent'));
+      type(restoredComposer, 'After revocation.');
+      (await waitFor('third send', () => !button('Send to Codex')?.disabled && button('Send to Codex'))).click();
+      await waitFor('renewal dialog', () => document.body.textContent?.includes('Authorize this conversation'));
+      check(dispatches === 2 && restoredComposer.value === 'After revocation.', 'Revocation sent or lost the draft');
+      button('Use exact disclosure')?.click();
+      await waitFor('exact fallback', () => document.querySelector('pre[aria-label="Message to send"]'));
+      check(dispatches === 2 && button('Authorize and send')?.disabled, 'Exact per-turn path bypassed consent');
+      return;
+    }
     if (planDisclosureMode) (await waitFor('open project', () => button('Open project'))).click();
     if (planStepMode && !synthesisMode && !fixtureMode.has('plan-tool'))
       (await waitFor('open project', () => button('Open project'))).click();

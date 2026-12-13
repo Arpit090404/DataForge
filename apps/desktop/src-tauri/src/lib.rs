@@ -392,6 +392,10 @@ fn inspect_csv_inner(project: &Path, dataset_id: &str, limit: usize) -> Result<I
 fn active(state: &State<'_, ActiveProject>) -> Result<PathBuf> {
     active_path(&state.0)
 }
+fn active_session(state: &State<'_, ActiveProject>) -> Result<conversation::grants::ProjectSession> {
+    state.0.lock().map_err(|_| storage_error())?.clone()
+        .ok_or_else(|| error("no_project", "Create or open a project first."))
+}
 fn active_path(project: &Mutex<Option<conversation::grants::ProjectSession>>) -> Result<PathBuf> {
     project.lock().map_err(|_| storage_error())?.as_ref().map(|session| session.path().to_path_buf())
         .ok_or_else(|| error("no_project", "Create or open a project first."))
@@ -792,6 +796,53 @@ async fn prepare_conversation_turn_v2(
 }
 
 #[tauri::command]
+async fn prepare_conversation_scope_v1(project_id: String, id: String, model: String,
+    investigation_id: Option<String>, state: State<'_, ActiveProject>) -> Result<conversation::grants::ScopePreview> {
+    let session=active_session(&state)?;
+    if session.project_id()!=project_id { return Err(error("project_changed","Open the selected project again.")); }
+    tauri::async_runtime::spawn_blocking(move || conversation::grants::prepare_review(session,&id,&model,investigation_id))
+        .await.map_err(|_| storage_error())?
+}
+
+#[tauri::command]
+async fn authorize_conversation_scope_v1(project_id: String, id: String, token: String,
+    accepted: bool, automatic_reload_disabled: bool, state: State<'_, ActiveProject>) -> Result<conversation::grants::Status> {
+    let session=active_session(&state)?;
+    if session.project_id()!=project_id { return Err(error("project_changed","Open the selected project again.")); }
+    tauri::async_runtime::spawn_blocking(move || conversation::grants::authorize_review(&session,&id,&token,accepted,automatic_reload_disabled))
+        .await.map_err(|_| storage_error())?
+}
+
+#[tauri::command]
+async fn get_conversation_scope_v1(project_id: String, id: String,
+    state: State<'_, ActiveProject>) -> Result<Option<conversation::grants::Status>> {
+    let session=active_session(&state)?;
+    if session.project_id()!=project_id { return Err(error("project_changed","Open the selected project again.")); }
+    tauri::async_runtime::spawn_blocking(move || conversation::grants::status(&session,&id))
+        .await.map_err(|_| storage_error())?
+}
+
+#[tauri::command]
+async fn revoke_conversation_scope_v1(project_id: String, id: String, grant_id: String,
+    state: State<'_, ActiveProject>) -> Result<()> {
+    let session=active_session(&state)?;
+    if session.project_id()!=project_id { return Err(error("project_changed","Open the selected project again.")); }
+    tauri::async_runtime::spawn_blocking(move || conversation::grants::revoke(&session,&id,&grant_id,"explicit"))
+        .await.map_err(|_| storage_error())?
+}
+
+#[tauri::command]
+async fn prepare_scoped_conversation_turn_v1(project_id: String, id: String, grant_id: String,
+    investigation_id: Option<String>, text: String, model: String, replace_thread: bool,
+    mode: conversation::provider::ReplyMode, target_step_id: Option<String>,
+    state: State<'_, ActiveProject>) -> Result<conversation::provider::Preview> {
+    let session=active_session(&state)?;
+    if session.project_id()!=project_id { return Err(error("project_changed","Open the selected project again.")); }
+    tauri::async_runtime::spawn_blocking(move || conversation::provider::prepare_scoped(session,grant_id,&id,
+        text,model,replace_thread,mode,target_step_id,investigation_id)).await.map_err(|_| storage_error())?
+}
+
+#[tauri::command]
 async fn start_conversation_turn_v1(
     project_id: String, id: String, token: String, acknowledged_disclosure: bool,
     automatic_reload_disabled: bool, events: tauri::ipc::Channel<conversation::provider::Progress>,
@@ -1160,6 +1211,8 @@ pub fn run() {
             run_conversation_proposal_v1, cancel_conversation_proposal_v1,
             rename_conversation_v1, delete_conversation_v1, save_conversation_message_v1,
             prepare_conversation_turn_v1, prepare_conversation_turn_v2,
+            prepare_conversation_scope_v1, authorize_conversation_scope_v1, get_conversation_scope_v1,
+            revoke_conversation_scope_v1, prepare_scoped_conversation_turn_v1,
             start_conversation_turn_v1, stop_conversation_turn_v1,
             get_conversation_context_v1, set_conversation_context_v1, get_conversation_turn_evidence_v1,
             list_persistent_conversation_context_v1, add_persistent_conversation_context_v1,

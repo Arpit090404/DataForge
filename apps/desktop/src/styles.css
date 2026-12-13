@@ -637,6 +637,13 @@ input[type="checkbox"]{accent-color:var(--color-accent)}
 .chat-composer [aria-label^="Selected model:"],.chat-composer [aria-label="Codex model unavailable"],.chat-composer [aria-label="Effort: Low, selection unavailable"]{opacity:1;color:var(--color-text-muted)}
 .chat-mode-selector{display:inline-flex;gap:var(--space-1)}
 .chat-composer-controls{flex-wrap:wrap}
+.chat-scope-trigger{gap:var(--space-1);color:var(--color-text-secondary);white-space:nowrap}
+.chat-scope-trigger svg{width:var(--icon-size-small);height:var(--icon-size-small)}
+.chat-scope-popover.ui-popover-popup{display:grid;gap:var(--space-2);width:min(300px,calc(100vw - 2 * var(--space-4)))}
+.chat-scope-popover [data-slot="popover-title"]{color:var(--color-text);font-size:var(--font-size-component);font-weight:var(--font-weight-semibold)}
+.chat-scope-popover p,.chat-scope-review p{margin:0;overflow-wrap:anywhere}
+.chat-scope-review{display:grid;gap:var(--space-2);color:var(--color-text-secondary)}
+.chat-scope-review strong{color:var(--color-text);font-weight:var(--font-weight-semibold)}
 .chat-mode-hint{margin:0 0 var(--space-2);color:var(--color-text-secondary);font-size:var(--font-size-secondary)}
 .investigation-plan{display:flex;min-width:0;flex-direction:column;gap:var(--space-2);padding-block:var(--space-2)}
 .investigation-plan-topline{display:flex;align-items:center;justify-content:space-between;min-height:var(--control-height-xs)}
