@@ -96,6 +96,20 @@ pub(super) fn selected(conn: &Connection, id: &str) -> Result<Vec<(Selection, St
     Ok(read(conn, id)?.1.into_iter().map(|entry| (entry.selection, entry.source_revision)).collect())
 }
 
+#[allow(dead_code)] // Used by the dormant schema 32 grant lifecycle.
+pub(crate) fn grant_scope(conn: &Connection, project_id: &str, id: &str) -> Result<(i64, Vec<(Selection, String)>)> {
+    let (revision, entries) = read(conn, id)?;
+    let mut resources = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let resolved = resolve_entry(conn, project_id, entry)?;
+        if resolved.item.current_status != "current" {
+            return Err(error("conversation_grant_source_changed", "Selected context changed. Review its sources before granting access."));
+        }
+        resources.push((resolved.item.selection, resolved.item.source_revision));
+    }
+    Ok((revision, resources))
+}
+
 pub(super) fn current_status(snapshot: &Value, selection: &Selection, saved_revision: &str) -> Result<String> {
     Ok(status(snapshot, saved_revision, &source_revision(selection, snapshot)?))
 }
