@@ -1,6 +1,6 @@
 ﻿# Phase 8: analyst-directed multi-step investigations
 
-**Future design:** [Phase 9 Chat Experience Polish](CHAT_EXPERIENCE_POLISH.md) and proposed [ADR 0015](DECISIONS/0015-chat-experience-polish-authorization.md) consider scoped conversation consent. Until accepted and implemented, every planned model request still needs this specification's fresh exact disclosure and subscription admission. Investigation/revision/step binding, operation approval and Run, limits, and historical evidence do not change.
+**Future design:** [Phase 9 Chat Experience Polish](CHAT_EXPERIENCE_POLISH.md) and accepted-for-design [ADR 0015](DECISIONS/0015-chat-experience-polish-authorization.md) define scoped conversation consent for future implementation. Until verified rollout, every planned model request still needs this specification's fresh exact disclosure and subscription admission. Investigation/revision/step binding, operation approval and Run, limits, and historical evidence do not change.
 
 **Status:** Phases 8.2–8.4.3 used the dedicated-conversation interaction. Phase 8.5.1 migrated hybrid persistence in schema 28; Phase 8.5.2 added schema 29 host authorization bindings; Phase 8.5.3 connects inline Chat to the investigation-scoped v2 commands. Phase 8.5.4 adds Plan to the existing inspector tool registry. Native and live Phase 8 acceptance remain open. [ADR 0014](DECISIONS/0014-analyst-directed-multi-step-investigations.md) records both decisions.
 

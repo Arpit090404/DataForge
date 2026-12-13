@@ -18,7 +18,7 @@ mod conversation;
 #[cfg(test)]
 mod conversation_rpc;
 
-const SCHEMA_VERSION: i64 = 30;
+const SCHEMA_VERSION: i64 = 31;
 const MAX_SCAN_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_SCAN_ROWS: usize = 20_000;
 const MAX_COLUMNS: usize = 128;
@@ -126,6 +126,7 @@ fn db(project: &Path) -> Result<Connection> {
         if current < 29 { investigation::plan::create_request_binding_columns(&conn)?; }
         if current == 29 { investigation::plan::migrate_v29_to_v30(&conn)?; }
         if current < 30 { investigation::plan::create_syntheses(&conn)?; }
+        if current < 31 { conversation::context::persistent::create_tables(&conn)?; }
         if (24..28).contains(&current) {
             let damaged: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM pragma_foreign_key_check)",[],|r|r.get(0))
                 .map_err(|_| storage_error())?;
@@ -191,6 +192,7 @@ fn create_project_inner(name: &str, location: &str) -> Result<ProjectState> {
     conversation::create_tables(&conn)?;
     conversation::provider::create_tables(&conn)?;
     conversation::context::create_tables(&conn)?;
+    conversation::context::persistent::create_tables(&conn)?;
     conversation::proposal::create_tables(&conn)?;
     conversation::proposal::create_decision_columns(&conn)?;
     conversation::proposal::create_execution_columns(&conn)?;
@@ -727,6 +729,33 @@ async fn set_conversation_context_v1(project_id: String, id: String, selections:
         .await.map_err(|_| storage_error())?
 }
 #[tauri::command]
+async fn list_persistent_conversation_context_v1(project_id: String, id: String, state: State<'_, ActiveProject>) -> Result<conversation::context::persistent::PersistentState> {
+    let project = active(&state)?;
+    tauri::async_runtime::spawn_blocking(move || conversation::context::persistent::list(&project, &project_id, &id))
+        .await.map_err(|_| storage_error())?
+}
+#[tauri::command]
+async fn add_persistent_conversation_context_v1(project_id: String, id: String, selection: conversation::context::Selection,
+    expected_revision: i64, state: State<'_, ActiveProject>) -> Result<conversation::context::persistent::PersistentState> {
+    let project = active(&state)?;
+    tauri::async_runtime::spawn_blocking(move || conversation::context::persistent::add(&project, &project_id, &id, selection, expected_revision))
+        .await.map_err(|_| storage_error())?
+}
+#[tauri::command]
+async fn remove_persistent_conversation_context_v1(project_id: String, id: String, selection: conversation::context::Selection,
+    expected_revision: i64, state: State<'_, ActiveProject>) -> Result<conversation::context::persistent::PersistentState> {
+    let project = active(&state)?;
+    tauri::async_runtime::spawn_blocking(move || conversation::context::persistent::remove(&project, &project_id, &id, selection, expected_revision))
+        .await.map_err(|_| storage_error())?
+}
+#[tauri::command]
+async fn resolve_persistent_conversation_context_v1(project_id: String, id: String, selection: conversation::context::Selection,
+    state: State<'_, ActiveProject>) -> Result<conversation::context::persistent::ResolvedResource> {
+    let project = active(&state)?;
+    tauri::async_runtime::spawn_blocking(move || conversation::context::persistent::resolve(&project, &project_id, &id, selection))
+        .await.map_err(|_| storage_error())?
+}
+#[tauri::command]
 async fn get_conversation_turn_evidence_v1(project_id: String, id: String, turn_id: String, state: State<'_, ActiveProject>) -> Result<Vec<conversation::context::EvidenceView>> {
     let project = active(&state)?;
     tauri::async_runtime::spawn_blocking(move || conversation::context::get_evidence_views(&project, &project_id, &id, &turn_id))
@@ -1127,6 +1156,8 @@ pub fn run() {
             prepare_conversation_turn_v1, prepare_conversation_turn_v2,
             start_conversation_turn_v1, stop_conversation_turn_v1,
             get_conversation_context_v1, set_conversation_context_v1, get_conversation_turn_evidence_v1,
+            list_persistent_conversation_context_v1, add_persistent_conversation_context_v1,
+            remove_persistent_conversation_context_v1, resolve_persistent_conversation_context_v1,
             pin_conversation_result_preview_v1,
             list_conversation_context_options_v1, get_conversation_context_state_v1,
             create_investigation_v1, list_investigations_v1, get_investigation_v1, revise_investigation_objective_v1,

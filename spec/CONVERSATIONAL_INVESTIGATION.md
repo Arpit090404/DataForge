@@ -1,6 +1,6 @@
 # Conversational Data Investigation
 
-**Future design:** [Phase 9 Chat Experience Polish](CHAT_EXPERIENCE_POLISH.md) and proposed [ADR 0015](DECISIONS/0015-chat-experience-polish-authorization.md) evaluate persistent context and scoped consent. This document's exact per-turn grant, cleared draft selection, fresh admission, and separate operation approval remain the implemented policy until the new decision is accepted and verified.
+**Future design:** [Phase 9 Chat Experience Polish](CHAT_EXPERIENCE_POLISH.md) and accepted-for-design [ADR 0015](DECISIONS/0015-chat-experience-polish-authorization.md) define persistent context and scoped consent. This document's exact per-turn grant, cleared draft selection, fresh admission, and separate operation approval remain the implemented policy until the new path is verified and enabled.
 
 **Status:** Guarded Chat sends are enabled on Windows through the installed Codex exec transport. Phases 7.4.1–7.4.3 provide selected context, attachment picking, and turn-scoped answer citations. Phases 7.5.1–7.5.5 provide typed proposals, analyst approval, host execution, local result delivery, and a model response contract. Phase 7.6 passed a separately authorized two-turn live host-path acceptance; native WebView2 analyst inspection remains open. App Server conversation work is paused. [ADR 0013](DECISIONS/0013-conversational-investigation.md) · [Roadmap](../tasks/ROADMAP.md)
 
