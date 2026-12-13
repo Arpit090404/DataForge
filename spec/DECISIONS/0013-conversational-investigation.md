@@ -1,5 +1,7 @@
 # ADR 0013: Persistent conversational investigation through trusted Codex exec
 
+Proposed [ADR 0015](0015-chat-experience-polish-authorization.md) evaluates persistent conversation context and scoped consent. Until acceptance and verified migration, the single-use exact-payload grant and cleared draft selection in this decision remain authoritative.
+
 - Status: Guarded Chat sends are enabled on Windows through the installed Codex CLI's single-shot exec transport. App Server conversation and notification compatibility work is paused. Phases 7.5.1–7.5.5 store typed analytical proposals, persist analyst decisions, execute approved proposals on a separate analyst action, and expose bounded saved results. Phase 7.6 verified a live evidence-grounded model proposal, separately approved typed execution, and cited result follow-up through two authorized turns. Native WebView2 acceptance remains open. Model-facing tools and automatic provider result delivery remain planned.
 - Date: 2026-12-05
 

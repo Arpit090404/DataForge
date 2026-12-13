@@ -1,5 +1,7 @@
 # ADR 0007: AI data disclosure
 
+Proposed [ADR 0015](0015-chat-experience-polish-authorization.md) evaluates scoped, revocable conversation authorization. Its standing-grant path is **not active**; the exact single-use conversation disclosure below continues to apply until a reviewed amendment is accepted and implemented. Audit disclosure is unaffected by the proposal.
+
 - Status: Guarded audit disclosure is implemented under ADR 0012; the analyst reports manual acceptance. Conversation disclosure is proposed under ADR 0013. Earlier agent defaults below are historical and grant neither workflow access.
 - Date: 2026-11-12
 

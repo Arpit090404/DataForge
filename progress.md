@@ -1,5 +1,11 @@
 # DataForge progress
 
+## Phase 9 Chat Experience Polish planning (2026-12-13)
+
+Reviewed the implemented conversation selection lifecycle, exact five-minute single-use provider grant, fresh ADR 0003 subscription admission, typed proposal approval/Run separation, and ADR 0014 investigation binding. Wrote [the Phase 9 specification](spec/CHAT_EXPERIENCE_POLISH.md) and **proposed** [ADR 0015](spec/DECISIONS/0015-chat-experience-polish-authorization.md) for persistent context, a bounded revocable conversation authorization, separate new-data exposure and analytical execution permission, silent fresh admission per send, stable resource references, unified message states, truthful Trace summaries, Plan refinement, shared motion, and native acceptance. The roadmap now places this phase before Notebook 2.0. Cross-references in ADRs 0003, 0007, 0013, and 0014 explicitly retain their current policy until the proposal is accepted. ChatGPT Projects/Library and T3 Code composer/activity docs were reviewed as interaction references, not copied as security policy.
+
+This is documentation and decision planning only. No schema migration, host authorization, frontend behavior, or live inference changed in this task. The current per-turn disclosure and spending attestation remain required. The outstanding decision is whether a short-lived standing attestation can replace repeated confirmation without weakening spending protection; ADR 0015 requires explicit acceptance of its expiry and request cap before implementation. `git diff --check` passed with line-ending warnings only. No application tests were run for this documentation-only change.
+
 ## Compact Plan approval and result states (2026-12-13)
 
 Analytical proposal approval now stays in inline Chat. Plan omits the typed request and its duplicate Reject/Approve controls, showing a shadcn Spinner with Waiting for approval and an exact View in Chat link. The shared proposal state replaces that with an Approved tick after the Chat decision; Run and Stop still use the existing host-backed proposal hook. Completed steps show a Done tick. A Base UI Results popover holds Add result to context and View Result, while tables, charts, and findings remain in Chat. Step hover and selection fills were removed; keyboard focus remains visible. Draft and recommendation decisions retain their existing paths.
