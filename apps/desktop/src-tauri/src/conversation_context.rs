@@ -88,6 +88,22 @@ pub(super) struct EvidenceContext {
 }
 
 impl EvidenceContext {
+    pub(super) fn scoped_manifest(&self, conn: &Connection, conversation_id: &str) -> Result<(Vec<(Selection,String,String)>,String)> {
+        let selected = persistent::selected(conn, conversation_id)?;
+        let mut resources = Vec::with_capacity(self.pins.len());
+        for pin in &self.pins {
+            let revision = selected.iter().find(|(selection,_)| selection == &pin.selection)
+                .map(|(_,revision)| revision.clone()).ok_or_else(||
+                    error("conversation_grant_consent_required","A temporary attachment needs fresh disclosure consent."))?;
+            let projection = match pin.selection {
+                Selection::Dataset { .. } | Selection::NotebookCell { .. } => "bounded_preview",
+                Selection::RetainedOutput { .. } | Selection::AnalyticalResult { .. } => "bounded_result",
+            };
+            resources.push((pin.selection.clone(),revision,projection.into()));
+        }
+        let pins = serde_json::to_vec(&self.pins).map_err(|_| storage_error())?;
+        Ok((resources,format!("{:x}",Sha256::digest(pins))))
+    }
     pub(super) fn citations_are_selected(&self, text: &str) -> bool {
         let mut remaining = text;
         while let Some(start) = remaining.find("[EV-chat-") {

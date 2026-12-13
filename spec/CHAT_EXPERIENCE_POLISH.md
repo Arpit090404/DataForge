@@ -1,6 +1,6 @@
 # Phase 9 — Chat Experience Polish
 
-**Status:** ADR 0015's design defaults are accepted. Schema 31 persistent context now has a compact Chat selector and participates in exact request preparation; schema 32 host grant records are implemented but remain disconnected from dispatch. Phase 7 and 8 per-turn disclosure, admission, and operation approvals remain active. Complete Phase 8.7 acceptance before enabling the new authorization path. Notebook 2.0 follows this phase.
+**Status:** ADR 0015's design defaults are accepted. Schema 31 persistent context now has a compact Chat selector and participates in exact request preparation; schema 32 host grant records and an internal provider claim path are implemented; frontend dispatch still uses exact per-turn consent. Phase 7 and 8 per-turn disclosure, admission, and operation approvals remain active. Complete Phase 8.7 acceptance before enabling the new authorization path. Notebook 2.0 follows this phase.
 
 ## Purpose
 

@@ -33,6 +33,9 @@ const PROGRESS_INSTRUCTIONS: &str = "## Investigation progress recommendation\n\
 pub(crate) enum ReplyMode { Ask, Analyze, Plan, StepProposal, Progress, Synthesis }
 
 impl ReplyMode {
+    fn purpose(self) -> &'static str {
+        self.planned_purpose().unwrap_or(match self { Self::Analyze => "analyze", _ => "ask" })
+    }
     fn planned_purpose(self) -> Option<&'static str> {
         match self { Self::Plan=>Some("plan"), Self::StepProposal=>Some("step_proposal"),
             Self::Progress=>Some("progress"), Self::Synthesis=>Some("synthesis"), Self::Ask|Self::Analyze=>None }
@@ -226,6 +229,16 @@ struct Grant {
     plan_binding: Option<crate::investigation::plan::RequestBinding>,
     step_binding: Option<crate::investigation::plan::StepBinding>,
     progress_binding: Option<crate::investigation::plan::ProgressBinding>,
+    scoped: Option<ScopedPrepared>,
+}
+
+struct ScopedPrepared {
+    session: super::grants::ProjectSession,
+    grant_id: String,
+    provider: super::grants::ProviderBinding,
+    resources: Vec<super::grants::ResourceScope>,
+    history_policy: &'static str,
+    evidence_digest: String,
 }
 
 impl Grant {
@@ -494,7 +507,7 @@ pub(crate) fn prepare(
     text: String, model: String, replace: bool, mode: ReplyMode, target_step_id: Option<String>,
 ) -> Result<Preview> {
     production_gate()?;
-    prepare_guarded_mode(active_project, project_id, id, text, model, replace, mode, target_step_id,None)
+    prepare_guarded_mode(active_project, project_id, id, text, model, replace, mode, target_step_id,None,None)
 }
 
 pub(crate) fn prepare_for(
@@ -503,20 +516,32 @@ pub(crate) fn prepare_for(
     mode: ReplyMode, target_step_id: Option<String>,
 ) -> Result<Preview> {
     production_gate()?;
-    prepare_guarded_mode(active_project,project_id,id,text,model,replace,mode,target_step_id,Some(investigation_id))
+    prepare_guarded_mode(active_project,project_id,id,text,model,replace,mode,target_step_id,Some(investigation_id),None)
 }
 
 fn prepare_guarded(
     active_project: impl FnOnce() -> Result<PathBuf>, project_id: &str, id: &str,
     text: String, model: String, replace: bool,
 ) -> Result<Preview> {
-    prepare_guarded_mode(active_project, project_id, id, text, model, replace, ReplyMode::Ask, None,None)
+    prepare_guarded_mode(active_project, project_id, id, text, model, replace, ReplyMode::Ask, None,None,None)
+}
+
+/// Host-only entry point. Frontend commands keep using the exact per-turn path.
+#[allow(dead_code)]
+pub(crate) fn prepare_scoped(session: super::grants::ProjectSession, grant_id: String,
+    conversation_id: &str, text: String, model: String, replace: bool, mode: ReplyMode,
+    target_step_id: Option<String>, investigation_id: Option<String>) -> Result<Preview> {
+    production_gate()?;
+    let project = session.path().to_path_buf();
+    let project_id = session.project_id().to_owned();
+    prepare_guarded_mode(|| Ok(project), &project_id,conversation_id,
+        text,model,replace,mode,target_step_id,investigation_id,Some((session,grant_id)))
 }
 
 fn prepare_guarded_mode(
     active_project: impl FnOnce() -> Result<PathBuf>, project_id: &str, id: &str,
     text: String, model: String, replace: bool, mode: ReplyMode, target_step_id: Option<String>,
-    investigation_id: Option<String>,
+    investigation_id: Option<String>, scoped_request: Option<(super::grants::ProjectSession,String)>,
 ) -> Result<Preview> {
     let _slot = advisory::acquire_provider()?;
     let project = active_project()?;
@@ -556,8 +581,26 @@ fn prepare_guarded_mode(
             return Err(error("plan_progress_evidence","Select a current saved result from a completed step before requesting progression."));
         }
     }
+    let scoped_manifest = if let Some((session,grant_id)) = scoped_request {
+        if session.path() != project { return Err(consent_required()); }
+        let (resources,digest) = evidence.scoped_manifest(&tx,id)?;
+        let resources = resources.into_iter().map(|(selection,source_revision,projection)|
+            super::grants::ResourceScope { selection,source_revision,projection }).collect::<Vec<_>>();
+        let history_policy = if includes_history { "bounded_conversation" } else { "none" };
+        Some((session,grant_id,resources,history_policy,digest))
+    } else { None };
     tx.commit().map_err(|_| storage_error())?;
-    let identity = codex::chat_admission(&advisory::probe()?, &model)?;
+    let diagnostic = advisory::probe()?;
+    let identity = codex::chat_admission(&diagnostic, &model)?;
+    let scoped = if let Some((session,grant_id,resources,history_policy,digest))=scoped_manifest {
+        let provider = super::grants::ProviderBinding::verified(&diagnostic,&model,"low","auto")?;
+        Some(ScopedPrepared { session,grant_id,provider,resources,history_policy,evidence_digest:digest })
+    } else { None };
+    if let Some(scoped) = &scoped {
+        let standing = super::grants::validate(&scoped.session,id,&scoped.grant_id,&scoped.provider)?;
+        super::grants::check_prepared(&standing,&scoped.provider,mode.purpose(),
+            investigation_id.as_deref(),scoped.history_policy,&scoped.resources)?;
+    }
     let token = Uuid::new_v4();
     let preview = Preview { token, model: model.clone(), text: markdown.clone(), recipient: RECIPIENT,
         includes_history, evidence: evidence.notices() };
@@ -565,7 +608,7 @@ fn prepare_guarded_mode(
     if state.closing { return Err(provider_error()); }
     state.grant = Some(Grant { token, project, project_id: project_id.into(), conversation_id: id.into(),
         expires: Instant::now() + GRANT_TTL, text, model, identity, markdown, evidence, replace, mode,
-        plan_binding, step_binding, progress_binding });
+        plan_binding, step_binding, progress_binding, scoped });
     Ok(preview)
 }
 
@@ -573,7 +616,6 @@ fn consume<'a>(
     control: &'a Mutex<Control>, project: &Path, project_id: &str, id: &str,
     token: &str, consent: bool, reload_disabled: bool,
 ) -> Result<(Grant, Arc<AtomicBool>, Active<'a>)> {
-    if !consent || !reload_disabled { return Err(consent_required()); }
     let token = Uuid::parse_str(token).map_err(|_| consent_required())?;
     let mut state = control.lock().map_err(|_| storage_error())?;
     if state.closing || state.running.is_some() { return Err(provider_error()); }
@@ -581,6 +623,9 @@ fn consume<'a>(
         grant.token == token && grant.project == project && grant.project_id == project_id &&
         grant.conversation_id == id && Instant::now() < grant.expires
     }) { return Err(consent_required()); }
+    if state.grant.as_ref().is_some_and(|grant| grant.scoped.is_none()) && (!consent || !reload_disabled) {
+        return Err(consent_required());
+    }
     let grant = state.grant.take().ok_or_else(consent_required)?;
     let cancel = Arc::new(AtomicBool::new(false));
     state.running = Some(Running { token, project: project.into(), project_id: project_id.into(),
@@ -599,6 +644,7 @@ fn insert_message(tx: &Transaction<'_>, conversation: &str, turn: &str, role: &s
 }
 
 fn claim(grant: &Grant) -> Result<()> {
+    let _session_guard = grant.scoped.as_ref().map(|scoped| scoped.session.guard()).transpose()?;
     let mut conn = connected(&grant.project, &grant.project_id)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|_| storage_error())?;
     let id = &grant.conversation_id;
@@ -637,10 +683,19 @@ fn claim(grant: &Grant) -> Result<()> {
          FROM conversation_turns WHERE conversation_id=?2",
         params![turn,id,now()],
     ).map_err(|_| storage_error())?;
-    if let Some((investigation,revision,digest)) = planned {
+    if let Some((investigation,revision,digest)) = &planned {
         let payload_hash = format!("{:x}",Sha256::digest(grant.markdown.as_bytes()));
-        crate::investigation::plan::claim_bound_request(&tx,&grant.project_id,id,&turn,&investigation,
+        crate::investigation::plan::claim_bound_request(&tx,&grant.project_id,id,&turn,investigation,
             grant.mode.planned_purpose().ok_or_else(storage_error)?,revision.as_deref(),digest.as_deref(),&payload_hash)?;
+    }
+    if let Some(scoped) = &grant.scoped {
+        super::grants::claim_in_tx(&tx,&scoped.session,id,&scoped.grant_id,&scoped.provider,
+            super::grants::Claim { request_id:&turn,purpose:grant.mode.purpose(),
+                investigation_id:planned.as_ref().map(|(i,_,_)| i.as_str()),
+                revision_id:planned.as_ref().and_then(|(_,r,_)| r.as_deref()),
+                revision_digest:planned.as_ref().and_then(|(_,_,d)| d.as_deref()),
+                history_policy:scoped.history_policy,resources:&scoped.resources,
+                payload:&grant.markdown,evidence_digest:&scoped.evidence_digest })?;
     }
     context::pin(&tx, &turn, &evidence)?;
     insert_message(&tx, id, &turn, "user", &grant.text)?;
@@ -800,6 +855,12 @@ fn start_guarded(
     if codex::chat_admission(&diagnostic, &grant.model)? != grant.identity {
         return Err(error("conversation_provider_identity", "The Codex harness or ChatGPT account changed. Review a fresh disclosure."));
     }
+    if let Some(scoped) = &grant.scoped {
+        let current = super::grants::ProviderBinding::verified(&diagnostic,&grant.model,"low","auto")?;
+        let standing = super::grants::validate(&scoped.session,id,&scoped.grant_id,&current)?;
+        super::grants::check_prepared(&standing,&current,grant.mode.purpose(),
+            grant.planned_identity()?.as_ref().map(|(i,_,_)|i.as_str()),scoped.history_policy,&scoped.resources)?;
+    }
     emit(Progress::Stage { stage: "subscription_admitted" });
     #[cfg(test)]
     if live_diagnostics {
@@ -821,6 +882,16 @@ fn dispatch(grant: &Grant, command: &mut std::process::Command, cancelled: impl 
         claim(grant)?;
     }
     emit(Progress::Stage { stage: "context_saved" });
+    if let Some(scoped) = &grant.scoped {
+        if let Err(cause) = super::grants::prelaunch_check(&scoped.session,&grant.conversation_id,
+            &scoped.grant_id,&grant.token.to_string(),&grant.markdown) {
+            let conn = connected(&grant.project,&grant.project_id)?;
+            conn.execute("UPDATE conversation_turns SET status='interrupted',updated_at=?1
+                WHERE id=?2 AND conversation_id=?3 AND status='running'",
+                params![now(),grant.token.to_string(),grant.conversation_id]).map_err(|_| storage_error())?;
+            return Err(cause);
+        }
+    }
     emit(Progress::Stage { stage: "provider_starting" });
     let mut diagnostics = stream::Diagnostics::default();
     #[cfg(test)]
@@ -891,6 +962,127 @@ mod tests {
     use super::*;
     use serde_json::json;
     mod synthesis_tests { include!("conversation_synthesis_tests.rs"); }
+
+    fn attach_scoped(grant: &mut Grant, claim_limit: i64) -> super::super::grants::ProjectSession {
+        let session = super::super::grants::ProjectSession::new(grant.project.clone(),grant.project_id.clone());
+        let diagnostic = codex::synthetic_diagnostic(Some("scoped@example.test"),"synthetic-harness",&grant.model,None);
+        let provider = super::super::grants::ProviderBinding::verified(&diagnostic,&grant.model,"low","auto").unwrap();
+        let conn = connected(&grant.project,&grant.project_id).unwrap();
+        let (revision,selected) = context::persistent::grant_scope(&conn,&grant.project_id,&grant.conversation_id).unwrap();
+        let (manifest,evidence_digest) = grant.evidence.scoped_manifest(&conn,&grant.conversation_id).unwrap();
+        let resources = selected.into_iter().map(|(selection,source_revision)| {
+            let projection = match selection {
+                context::Selection::Dataset { .. } | context::Selection::NotebookCell { .. } => "bounded_preview",
+                _ => "bounded_result",
+            };
+            super::super::grants::ResourceScope { selection,source_revision,projection:projection.into() }
+        }).collect();
+        let history_policy = if grant.markdown.contains("## Earlier ") { "bounded_conversation" } else { "none" };
+        let planned = grant.planned_identity().unwrap();
+        let scope = super::super::grants::Scope { provider:provider.clone(),
+            purposes:vec![grant.mode.purpose().into()],investigation_id:planned.as_ref().map(|(id,_,_)|id.clone()),
+            history_policy:history_policy.into(),context_revision:revision,resources };
+        let standing = super::super::grants::issue(&session,&grant.conversation_id,&scope,8,claim_limit,true).unwrap();
+        super::super::grants::check_prepared(&standing,&provider,grant.mode.purpose(),
+            planned.as_ref().map(|(id,_,_)|id.as_str()),history_policy,&manifest.iter().map(|(selection,source_revision,projection)|
+                super::super::grants::ResourceScope { selection:selection.clone(),source_revision:source_revision.clone(),projection:projection.clone() }).collect::<Vec<_>>()).unwrap();
+        grant.scoped=Some(ScopedPrepared { session:session.clone(),grant_id:standing.id,provider,
+            resources:manifest.into_iter().map(|(selection,source_revision,projection)|
+                super::super::grants::ResourceScope {selection,source_revision,projection}).collect(),
+            history_policy,evidence_digest });
+        session
+    }
+
+    #[test]
+    fn scoped_ask_claim_saves_exact_snapshot_and_survives_provider_failure() {
+        let (_root,mut grant)=setup();
+        let session=attach_scoped(&mut grant,1);
+        claim(&grant).unwrap();
+        let scoped=grant.scoped.as_ref().unwrap();
+        let conn=connected(&grant.project,&grant.project_id).unwrap();
+        let (snapshot,claims):(String,i64)=conn.query_row("SELECT c.payload_snapshot,g.claim_count
+            FROM conversation_scoped_grant_claims c JOIN conversation_scoped_grants g ON g.id=c.grant_id
+            WHERE c.request_id=?1",[grant.token.to_string()],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
+        assert_eq!(snapshot,grant.markdown); assert_eq!(claims,1);
+        assert!(claim(&grant).is_err());
+        finish(&grant,Err(error("audit_advisory_provider_failed","Synthetic failure"))).unwrap();
+        super::super::grants::revoke(&session,&grant.conversation_id,&scoped.grant_id,"explicit").unwrap();
+        assert!(super::super::grants::prelaunch_check(&session,&grant.conversation_id,
+            &scoped.grant_id,&grant.token.to_string(),&grant.markdown).is_err());
+        let saved:String=conn.query_row("SELECT payload_snapshot FROM conversation_scoped_grant_claims WHERE request_id=?1",
+            [grant.token.to_string()],|r|r.get(0)).unwrap();
+        assert_eq!(saved,snapshot);
+    }
+
+    #[test]
+    fn scoped_plan_claim_and_investigation_budget_commit_together() {
+        let (_root,mut grant,_)=synthetic_plan(false);
+        attach_scoped(&mut grant,20);
+        claim(&grant).unwrap();
+        let conn=connected(&grant.project,&grant.project_id).unwrap();
+        let (scoped,planned):(i64,i64)=conn.query_row("SELECT
+            (SELECT COUNT(*) FROM conversation_scoped_grant_claims WHERE request_id=?1),
+            (SELECT COUNT(*) FROM investigation_plan_requests WHERE turn_id=?1)",
+            [grant.token.to_string()],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
+        assert_eq!((scoped,planned),(1,1));
+        assert!(claim(&grant).is_err());
+        conn.execute("UPDATE conversation_turns SET status='completed' WHERE id=?1",
+            [grant.token.to_string()]).unwrap();
+        let investigation=grant.plan_binding.as_ref().unwrap().investigation_id.clone();
+        for sequence in 2..=8 {
+            let turn=Uuid::new_v4().to_string();
+            conn.execute("INSERT INTO conversation_turns(id,conversation_id,sequence,status,created_at,updated_at)
+                VALUES(?1,?2,?3,'completed',?4,?4)",params![turn,grant.conversation_id,sequence,now()]).unwrap();
+            conn.execute("INSERT INTO investigation_plan_requests(turn_id,investigation_id,conversation_id,created_at,purpose,payload_hash)
+                VALUES(?1,?2,?3,?4,'plan',?5)",params![turn,investigation,grant.conversation_id,now(),"a".repeat(64)]).unwrap();
+        }
+        grant.token=Uuid::new_v4();
+        assert_eq!(claim(&grant).unwrap_err().code,"plan_request_limit");
+        let count:i64=conn.query_row("SELECT claim_count FROM conversation_scoped_grants WHERE id=?1",
+            [&grant.scoped.as_ref().unwrap().grant_id],|r|r.get(0)).unwrap();
+        assert_eq!(count,1);
+    }
+
+    #[test]
+    fn scoped_prelaunch_rejects_changed_source_without_rewriting_pins() {
+        let (root,mut grant)=setup();
+        let csv=root.join("scoped.csv");
+        fs::write(&csv,"category,amount\nA,18\n").unwrap();
+        let dataset=crate::register_csv_inner(&grant.project,csv.to_str().unwrap()).unwrap();
+        context::persistent::add(&grant.project,&grant.project_id,&grant.conversation_id,
+            context::Selection::Dataset { id:dataset.id },0).unwrap();
+        let conn=connected(&grant.project,&grant.project_id).unwrap();
+        (grant.markdown,_,grant.evidence)=conversation_markdown_mode_for(Some(&grant.project),&conn,
+            &grant.project_id,&grant.conversation_id,&grant.text,false,ReplyMode::Ask,None,None).unwrap();
+        drop(conn);
+        let session=attach_scoped(&mut grant,2);
+        claim(&grant).unwrap();
+        let before=context::get_evidence_views(&grant.project,&grant.project_id,&grant.conversation_id,
+            &grant.token.to_string()).unwrap();
+        fs::write(&csv,"category,amount\nA,19\n").unwrap();
+        let scoped=grant.scoped.as_ref().unwrap();
+        assert!(super::super::grants::prelaunch_check(&session,&grant.conversation_id,
+            &scoped.grant_id,&grant.token.to_string(),&grant.markdown).is_err());
+        let after=context::get_evidence_views(&grant.project,&grant.project_id,&grant.conversation_id,
+            &grant.token.to_string()).unwrap();
+        assert_eq!(serde_json::to_value(&before).unwrap()[0]["snapshot"],serde_json::to_value(&after).unwrap()[0]["snapshot"]);
+    }
+
+    #[test]
+    fn scoped_cancellation_before_claim_does_not_spend_grant_or_dispatch() {
+        let (_root,mut grant)=setup();
+        attach_scoped(&mut grant,2);
+        let project=grant.project.clone(); let project_id=grant.project_id.clone();
+        let conversation=grant.conversation_id.clone(); let token=grant.token.to_string();
+        CONTROL.lock().unwrap().grant=Some(grant);
+        let (prepared,cancel,_active)=consume(&CONTROL,&project,&project_id,&conversation,&token,false,false).unwrap();
+        cancel.store(true,Ordering::Release);
+        let mut command=std::process::Command::new("never-launched-synthetic-command");
+        dispatch(&prepared,&mut command,||cancel.load(Ordering::Acquire),&mut |_|{},false).unwrap();
+        let conn=connected(&project,&project_id).unwrap();
+        let count:i64=conn.query_row("SELECT count(*) FROM conversation_scoped_grant_claims",[],|r|r.get(0)).unwrap();
+        assert_eq!(count,0);
+    }
 
     fn synthetic_plan(with_dataset: bool) -> (PathBuf, Grant, Option<String>) {
         let (root, mut grant) = setup();
@@ -1715,7 +1907,7 @@ mod tests {
         let follow_up = Grant { token:Uuid::new_v4(), text:"Interpret the two grouped totals and their combined amount.".into(),
             markdown, evidence:context, replace:false, expires:Instant::now()+GRANT_TTL,
             project:grant.project.clone(), project_id:grant.project_id.clone(), conversation_id:grant.conversation_id.clone(),
-            model:grant.model.clone(), identity:grant.identity.clone(), mode:ReplyMode::Ask, plan_binding:None, step_binding:None, progress_binding:None };
+            model:grant.model.clone(), identity:grant.identity.clone(), mode:ReplyMode::Ask, plan_binding:None, step_binding:None, progress_binding:None, scoped:None };
         claim(&follow_up).unwrap();
         let interpretation = format!("Category A totals 18 and B totals 2; combined amount 20 [{citation}].");
         let saved = finish(&follow_up,Ok(interpretation.clone())).unwrap();
@@ -2272,7 +2464,7 @@ mod tests {
             conversation_id: chat.summary.id, expires: Instant::now() + GRANT_TTL,
             text, model: "synthetic".into(),
             identity: ConversationIdentity { harness: "fixture".into(), account: [1; 32] },
-            markdown, evidence: context::EvidenceContext::default(), replace: false, mode: ReplyMode::Ask, plan_binding:None, step_binding:None, progress_binding:None,
+            markdown, evidence: context::EvidenceContext::default(), replace: false, mode: ReplyMode::Ask, plan_binding:None, step_binding:None, progress_binding:None, scoped:None,
         })
     }
 
