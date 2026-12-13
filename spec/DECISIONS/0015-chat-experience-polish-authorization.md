@@ -1,6 +1,6 @@
 # ADR 0015: Conversation context and scoped authorization
 
-- Status: Accepted for Phase 9 design on 2026-12-13; schema 31 persistent context and exact per-turn request inclusion implemented; **scoped grants are not implemented or active**
+- Status: Accepted for Phase 9 design on 2026-12-13; schema 31 persistent context and exact per-turn request inclusion implemented; **schema 32 host grant records are implemented but not active in Chat dispatch**
 - Date: 2026-12-13
 
 ## Context

@@ -18,7 +18,7 @@ mod conversation;
 #[cfg(test)]
 mod conversation_rpc;
 
-const SCHEMA_VERSION: i64 = 31;
+const SCHEMA_VERSION: i64 = 32;
 const MAX_SCAN_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_SCAN_ROWS: usize = 20_000;
 const MAX_COLUMNS: usize = 128;
@@ -27,7 +27,7 @@ const MAX_PREVIEW_BYTES: usize = 1024 * 1024;
 const MAX_DISTINCT: usize = 10_000;
 
 #[derive(Default)]
-struct ActiveProject(Arc<Mutex<Option<PathBuf>>>);
+struct ActiveProject(Arc<Mutex<Option<conversation::grants::ProjectSession>>>);
 
 #[derive(Debug, Serialize)]
 pub struct AppError { code: &'static str, message: String }
@@ -127,6 +127,7 @@ fn db(project: &Path) -> Result<Connection> {
         if current == 29 { investigation::plan::migrate_v29_to_v30(&conn)?; }
         if current < 30 { investigation::plan::create_syntheses(&conn)?; }
         if current < 31 { conversation::context::persistent::create_tables(&conn)?; }
+        if current < 32 { conversation::grants::create_tables(&conn)?; }
         if (24..28).contains(&current) {
             let damaged: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM pragma_foreign_key_check)",[],|r|r.get(0))
                 .map_err(|_| storage_error())?;
@@ -203,6 +204,7 @@ fn create_project_inner(name: &str, location: &str) -> Result<ProjectState> {
     investigation::plan::create_recommendations(&conn)?;
     investigation::plan::create_request_binding_columns(&conn)?;
     investigation::plan::create_syntheses(&conn)?;
+    conversation::grants::create_tables(&conn)?;
     conn.pragma_update(None, "user_version", SCHEMA_VERSION).map_err(|_| storage_error())?;
     conn.execute_batch("COMMIT").map_err(|_| storage_error())?;
     conn.execute("INSERT INTO project (id,name,created_at) VALUES (?1,?2,?3)",
@@ -220,6 +222,7 @@ fn open_project_inner(path: &str) -> Result<ProjectState> {
     audit::recover(&conn)?;
     audit::advisory::recover(&conn)?;
     conversation::provider::recover(&conn)?;
+    conversation::grants::recover(&conn)?;
     let project = project_record(&conn, &project_path)?;
     let datasets = list_datasets_inner(&conn)?;
     Ok(ProjectState { project, datasets })
@@ -389,8 +392,9 @@ fn inspect_csv_inner(project: &Path, dataset_id: &str, limit: usize) -> Result<I
 fn active(state: &State<'_, ActiveProject>) -> Result<PathBuf> {
     active_path(&state.0)
 }
-fn active_path(project: &Mutex<Option<PathBuf>>) -> Result<PathBuf> {
-    project.lock().map_err(|_| storage_error())?.clone().ok_or_else(|| error("no_project", "Create or open a project first."))
+fn active_path(project: &Mutex<Option<conversation::grants::ProjectSession>>) -> Result<PathBuf> {
+    project.lock().map_err(|_| storage_error())?.as_ref().map(|session| session.path().to_path_buf())
+        .ok_or_else(|| error("no_project", "Create or open a project first."))
 }
 #[tauri::command]
 async fn create_project(name: String, location: String, state: State<'_, ActiveProject>, control: State<'_, analytics::AnalyticsControl>, kernels: State<'_, python_kernel::PythonKernels>) -> Result<ProjectState> {
@@ -398,9 +402,10 @@ async fn create_project(name: String, location: String, state: State<'_, ActiveP
     if kernels.is_running() { return Err(error("python_busy", "Wait for the Python cell before switching projects.")); }
     let _review_slot = audit::advisory::switch_project()?;
     conversation::provider::clear_grant()?;
+    if let Some(session) = state.0.lock().map_err(|_| storage_error())?.take() { session.close()?; }
     kernels.close();
     let result = tauri::async_runtime::spawn_blocking(move || create_project_inner(&name, &location)).await.map_err(|_| storage_error())??;
-    *state.0.lock().map_err(|_| storage_error())? = Some(PathBuf::from(&result.project.path));
+    *state.0.lock().map_err(|_| storage_error())? = Some(conversation::grants::ProjectSession::new(PathBuf::from(&result.project.path), result.project.id.clone()));
     Ok(result)
 }
 #[tauri::command]
@@ -409,9 +414,10 @@ async fn open_project(path: String, state: State<'_, ActiveProject>, control: St
     if kernels.is_running() { return Err(error("python_busy", "Wait for the Python cell before switching projects.")); }
     let _review_slot = audit::advisory::switch_project()?;
     conversation::provider::clear_grant()?;
+    if let Some(session) = state.0.lock().map_err(|_| storage_error())?.take() { session.close()?; }
     kernels.close();
     let result = tauri::async_runtime::spawn_blocking(move || open_project_inner(&path)).await.map_err(|_| storage_error())??;
-    *state.0.lock().map_err(|_| storage_error())? = Some(PathBuf::from(&result.project.path));
+    *state.0.lock().map_err(|_| storage_error())? = Some(conversation::grants::ProjectSession::new(PathBuf::from(&result.project.path), result.project.id.clone()));
     Ok(result)
 }
 #[tauri::command]

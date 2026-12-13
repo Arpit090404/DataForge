@@ -1,0 +1,449 @@
+//! Dormant host ledger for ADR 0015. The provider dispatch path still requires its
+//! existing exact, single-use per-turn disclosure. No command issues these grants yet.
+#![allow(dead_code)] // Claim/consent entry points remain dormant until dispatch integration.
+use std::{path::{Path, PathBuf}, sync::{Arc, Mutex}};
+
+use chrono::{DateTime, Duration, Utc};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use uuid::Uuid;
+
+use super::{context::{persistent, Selection}, summary};
+use crate::{db, error, now, storage_error, Result};
+
+const MAX_HOURS: i64 = 8;
+const MAX_CLAIMS: i64 = 20;
+const MAX_PAYLOAD: usize = 128 * 1024;
+
+#[derive(Clone)]
+pub(crate) struct ProjectSession {
+    path: PathBuf,
+    project_id: String,
+    id: String,
+    live: Arc<Mutex<bool>>,
+}
+
+impl ProjectSession {
+    pub(crate) fn new(path: PathBuf, project_id: String) -> Self {
+        Self { path, project_id, id: Uuid::new_v4().to_string(), live: Arc::new(Mutex::new(true)) }
+    }
+
+    pub(crate) fn path(&self) -> &Path { &self.path }
+
+    /// Invalidate memory before attempting the durable revocation write. A failed
+    /// write cannot make this session usable again.
+    pub(crate) fn close(&self) -> Result<()> {
+        let mut live = self.live.lock().map_err(|_| storage_error())?;
+        *live = false;
+        let conn = db(&self.path)?;
+        conn.execute("UPDATE conversation_scoped_grants SET status='revoked',revoked_at=?1,revocation_reason='project_closed'
+            WHERE project_id=?2 AND session_id=?3 AND status='active'", params![now(), self.project_id, self.id])
+            .map_err(|_| storage_error())?;
+        Ok(())
+    }
+
+    fn guard(&self) -> Result<std::sync::MutexGuard<'_, bool>> {
+        let guard = self.live.lock().map_err(|_| storage_error())?;
+        if !*guard { return Err(denied()); }
+        Ok(guard)
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ProviderBinding {
+    harness: String,
+    account_digest: String,
+    route: String,
+    configuration_digest: String,
+    model: String,
+    effort: String,
+    service_tier: String,
+}
+
+impl ProviderBinding {
+    /// Only a freshly admitted native diagnostic can create a production binding.
+    /// The harness identity includes the Codex binary, version and credential store;
+    /// the configuration digest identifies the enforced read-only launch profile.
+    pub(super) fn verified(diagnostic: &crate::audit::advisory::codex::Diagnostic,
+        model: &str, effort: &str, service_tier: &str) -> Result<Self> {
+        let identity = crate::audit::advisory::codex::chat_admission(diagnostic, model)?;
+        if !matches!(effort, "low" | "medium" | "high") || service_tier != "auto" { return Err(denied()); }
+        Ok(Self { harness: identity.harness, account_digest: digest(&identity.account),
+            route: "native_chatgpt".into(),
+            configuration_digest: digest(b"codex-exec/strict/read-only/no-mcp/no-global-instructions/native-chatgpt/v1"),
+            model: model.into(), effort: effort.into(), service_tier: service_tier.into() })
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ResourceScope {
+    pub(super) selection: Selection,
+    pub(super) source_revision: String,
+    pub(super) projection: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Scope {
+    pub(super) provider: ProviderBinding,
+    pub(super) purposes: Vec<String>,
+    pub(super) investigation_id: Option<String>,
+    pub(super) history_policy: String,
+    pub(super) context_revision: i64,
+    pub(super) resources: Vec<ResourceScope>,
+}
+
+pub(super) struct Grant {
+    pub(super) id: String,
+    pub(super) scope: Scope,
+    pub(super) claims: i64,
+    pub(super) limit: i64,
+    pub(super) expires_at: String,
+}
+
+fn denied() -> crate::AppError { error("conversation_grant_unavailable", "Conversation authorization is unavailable or changed. Review it again.") }
+fn expire(conn: &Connection) -> Result<()> {
+    conn.execute("UPDATE conversation_scoped_grants SET status='expired',revoked_at=?1,revocation_reason='expired'
+        WHERE status='active' AND expires_at<=?1", [now()]).map_err(|_| storage_error())?;
+    Ok(())
+}
+fn digest(bytes: &[u8]) -> String { format!("{:x}", Sha256::digest(bytes)) }
+fn valid_digest(value: &str) -> bool { value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit()) }
+
+fn validate_scope(scope: &Scope) -> Result<()> {
+    let p = &scope.provider;
+    if p.harness.is_empty() || !valid_digest(&p.account_digest) || p.route != "native_chatgpt"
+        || !valid_digest(&p.configuration_digest) || p.model.is_empty()
+        || !matches!(p.effort.as_str(), "low" | "medium" | "high")
+        || p.service_tier.is_empty() || scope.context_revision < 0
+        || !matches!(scope.history_policy.as_str(), "none" | "bounded_conversation")
+        || scope.purposes.is_empty() || scope.purposes.len() > 6
+        || scope.purposes.iter().any(|purpose| !matches!(purpose.as_str(), "ask" | "analyze" | "plan" | "step_proposal" | "progress" | "synthesis"))
+        || scope.resources.len() > 8 || scope.resources.iter().any(|item|
+            !valid_digest(&item.source_revision) || !matches!(item.projection.as_str(), "metadata" | "bounded_preview" | "bounded_result")) {
+        return Err(denied());
+    }
+    let mut purposes = scope.purposes.clone();
+    purposes.sort(); purposes.dedup();
+    if purposes.len() != scope.purposes.len() { return Err(denied()); }
+    let mut selections = std::collections::HashSet::new();
+    if scope.resources.iter().any(|r| !selections.insert(&r.selection)) { return Err(denied()); }
+    Ok(())
+}
+
+fn current_resources(conn: &Connection, project_id: &str, conversation_id: &str, scope: &Scope) -> Result<()> {
+    let (revision, selected) = persistent::grant_scope(conn, project_id, conversation_id)?;
+    if revision != scope.context_revision || selected.len() != scope.resources.len() { return Err(denied()); }
+    for (selection, source_revision) in selected {
+        if !scope.resources.iter().any(|r| r.selection == selection && r.source_revision == source_revision) { return Err(denied()); }
+    }
+    Ok(())
+}
+
+pub(crate) fn create_tables(conn: &Connection) -> Result<()> {
+    conn.execute_batch("CREATE TABLE IF NOT EXISTS conversation_scoped_grants (
+        id TEXT PRIMARY KEY, schema_version INTEGER NOT NULL CHECK(schema_version=1),
+        project_id TEXT NOT NULL, conversation_id TEXT NOT NULL REFERENCES conversations(id),
+        session_id TEXT NOT NULL, scope_json TEXT NOT NULL CHECK(length(CAST(scope_json AS BLOB))<=8192),
+        scope_digest TEXT NOT NULL, created_at TEXT NOT NULL, expires_at TEXT NOT NULL,
+        claim_limit INTEGER NOT NULL CHECK(claim_limit BETWEEN 1 AND 20),
+        claim_count INTEGER NOT NULL DEFAULT 0 CHECK(claim_count BETWEEN 0 AND claim_limit),
+        spending_attested_at TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('active','revoked','expired','exhausted')),
+        revoked_at TEXT, revocation_reason TEXT);
+        CREATE INDEX IF NOT EXISTS scoped_grants_owner ON conversation_scoped_grants(project_id,conversation_id,session_id);
+        CREATE TABLE IF NOT EXISTS conversation_scoped_grant_claims (
+        request_id TEXT PRIMARY KEY, grant_id TEXT NOT NULL REFERENCES conversation_scoped_grants(id),
+        project_id TEXT NOT NULL, conversation_id TEXT NOT NULL, claimed_at TEXT NOT NULL,
+        purpose TEXT NOT NULL, investigation_id TEXT, disclosure_manifest TEXT NOT NULL
+            CHECK(length(CAST(disclosure_manifest AS BLOB))<=8192), payload_snapshot TEXT NOT NULL
+            CHECK(length(CAST(payload_snapshot AS BLOB))<=131072),
+        payload_digest TEXT NOT NULL, evidence_digest TEXT NOT NULL, scope_digest TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS scoped_grant_claim_owner ON conversation_scoped_grant_claims(grant_id);")
+        .map_err(|_| storage_error())
+}
+
+pub(crate) fn recover(conn: &Connection) -> Result<()> {
+    conn.execute("UPDATE conversation_scoped_grants SET status='revoked',revoked_at=?1,revocation_reason='app_restart'
+        WHERE status='active'", [now()]).map_err(|_| storage_error())?;
+    Ok(())
+}
+
+/// Called only after explicit review and a recorded spending attestation. CP.4.2
+/// must supply that consent; no production caller can mint a grant yet.
+pub(super) fn issue(session: &ProjectSession, conversation_id: &str, scope: &Scope,
+    hours: i64, claim_limit: i64, spending_attested: bool) -> Result<Grant> {
+    let _live = session.guard()?;
+    if !spending_attested || !(1..=MAX_HOURS).contains(&hours) || !(1..=MAX_CLAIMS).contains(&claim_limit) { return Err(denied()); }
+    validate_scope(scope)?;
+    let mut conn = super::connected(&session.path, &session.project_id)?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|_| storage_error())?;
+    summary(&tx, &session.project_id, conversation_id)?;
+    current_resources(&tx, &session.project_id, conversation_id, scope)?;
+    let created = Utc::now();
+    let expires = created + Duration::hours(hours);
+    let id = Uuid::new_v4().to_string();
+    let scope_json = serde_json::to_string(scope).map_err(|_| storage_error())?;
+    let scope_digest = digest(scope_json.as_bytes());
+    if scope_json.len() > 8192 { return Err(denied()); }
+    tx.execute("UPDATE conversation_scoped_grants SET status='revoked',revoked_at=?1,revocation_reason='superseded'
+        WHERE project_id=?2 AND conversation_id=?3 AND session_id=?4 AND status='active'",
+        params![created.to_rfc3339(), session.project_id, conversation_id, session.id]).map_err(|_| storage_error())?;
+    tx.execute("INSERT INTO conversation_scoped_grants VALUES (?1,1,?2,?3,?4,?5,?6,?7,?8,?9,0,?10,'active',NULL,NULL)",
+        params![id, session.project_id, conversation_id, session.id, scope_json, scope_digest,
+            created.to_rfc3339(), expires.to_rfc3339(), claim_limit, created.to_rfc3339()])
+        .map_err(|_| storage_error())?;
+    tx.commit().map_err(|_| storage_error())?;
+    Ok(Grant { id, scope: scope.clone(), claims: 0, limit: claim_limit, expires_at: expires.to_rfc3339() })
+}
+
+fn load(tx: &Connection, session: &ProjectSession, conversation_id: &str, id: &str) -> Result<(Grant, String)> {
+    let row: Option<(i64,String,String,String,i64,i64,String,String,String,String)> = tx.query_row(
+        "SELECT schema_version,scope_json,scope_digest,status,claim_count,claim_limit,expires_at,spending_attested_at,project_id,session_id
+         FROM conversation_scoped_grants WHERE id=?1 AND conversation_id=?2", params![id,conversation_id], |r|
+            Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?,r.get(8)?,r.get(9)?)))
+        .optional().map_err(|_| storage_error())?;
+    let Some((version,json,scope_hash,status,claims,limit,expires,attested,project,session_id)) = row else { return Err(denied()); };
+    if version != 1 || status != "active" || project != session.project_id || session_id != session.id
+        || claims >= limit || limit > MAX_CLAIMS || digest(json.as_bytes()) != scope_hash { return Err(denied()); }
+    let scope: Scope = serde_json::from_str(&json).map_err(|_| denied())?;
+    validate_scope(&scope)?;
+    let expiry = DateTime::parse_from_rfc3339(&expires).map_err(|_| denied())?;
+    let attestation = DateTime::parse_from_rfc3339(&attested).map_err(|_| denied())?;
+    let created: String = tx.query_row("SELECT created_at FROM conversation_scoped_grants WHERE id=?1",[id],|r|r.get(0)).map_err(|_| storage_error())?;
+    let creation = DateTime::parse_from_rfc3339(&created).map_err(|_| denied())?;
+    if expiry <= Utc::now() || expiry > creation + Duration::hours(MAX_HOURS)
+        || attestation < creation || attestation > Utc::now() + Duration::minutes(1) { return Err(denied()); }
+    current_resources(tx, &session.project_id, conversation_id, &scope)?;
+    Ok((Grant { id: id.to_owned(), scope, claims, limit, expires_at: expires }, scope_hash))
+}
+
+pub(super) fn validate(session: &ProjectSession, conversation_id: &str, id: &str, current_provider: &ProviderBinding) -> Result<Grant> {
+    let _live = session.guard()?;
+    let conn = super::connected(&session.path, &session.project_id)?;
+    expire(&conn)?;
+    summary(&conn, &session.project_id, conversation_id)?;
+    let (grant, _) = load(&conn, session, conversation_id, id)?;
+    if &grant.scope.provider != current_provider {
+        conn.execute("UPDATE conversation_scoped_grants SET status='revoked',revoked_at=?1,revocation_reason='provider_changed' WHERE id=?2 AND status='active'",
+            params![now(),id]).map_err(|_| storage_error())?;
+        return Err(denied());
+    }
+    Ok(grant)
+}
+
+pub(super) struct Claim<'a> {
+    pub(super) request_id: &'a str,
+    pub(super) purpose: &'a str,
+    pub(super) investigation_id: Option<&'a str>,
+    pub(super) history_policy: &'a str,
+    pub(super) resources: &'a [ResourceScope],
+    pub(super) payload: &'a str,
+    pub(super) evidence_digest: &'a str,
+}
+
+pub(super) fn claim(session: &ProjectSession, conversation_id: &str, grant_id: &str,
+    current_provider: &ProviderBinding, request: Claim<'_>) -> Result<Grant> {
+    let _live = session.guard()?;
+    if Uuid::parse_str(request.request_id).is_err() || request.payload.is_empty()
+        || request.payload.len() > MAX_PAYLOAD || !valid_digest(request.evidence_digest) { return Err(denied()); }
+    // Planned turns still require the established exact investigation request binding.
+    // CP.4.2/4.3 must join that claim to this ledger before enabling them here.
+    if request.investigation_id.is_some() || matches!(request.purpose, "plan" | "step_proposal" | "progress" | "synthesis") { return Err(denied()); }
+    let mut conn = super::connected(&session.path, &session.project_id)?;
+    expire(&conn)?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|_| storage_error())?;
+    summary(&tx, &session.project_id, conversation_id)?;
+    let (grant, scope_digest) = load(&tx, session, conversation_id, grant_id)?;
+    if &grant.scope.provider != current_provider {
+        tx.execute("UPDATE conversation_scoped_grants SET status='revoked',revoked_at=?1,revocation_reason='provider_changed' WHERE id=?2 AND status='active'",
+            params![now(),grant_id]).map_err(|_| storage_error())?;
+        tx.commit().map_err(|_| storage_error())?;
+        return Err(denied());
+    }
+    if !grant.scope.purposes.iter().any(|p| p == request.purpose)
+        || grant.scope.investigation_id.as_deref() != request.investigation_id { return Err(denied()); }
+    if grant.scope.history_policy != request.history_policy || request.resources.len() > grant.scope.resources.len()
+        || request.resources.iter().any(|resource| !grant.scope.resources.contains(resource)) { return Err(denied()); }
+    let manifest = serde_json::to_string(request.resources).map_err(|_| denied())?;
+    if manifest.len() > 8192 { return Err(denied()); }
+    tx.execute("INSERT INTO conversation_scoped_grant_claims VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
+        params![request.request_id,grant_id,session.project_id,conversation_id,now(),request.purpose,
+            request.investigation_id,manifest,request.payload,digest(request.payload.as_bytes()),request.evidence_digest,scope_digest])
+        .map_err(|_| denied())?;
+    tx.execute("UPDATE conversation_scoped_grants SET claim_count=claim_count+1,
+        status=CASE WHEN claim_count+1>=claim_limit THEN 'exhausted' ELSE status END WHERE id=?1 AND status='active' AND claim_count<claim_limit",[grant_id])
+        .map_err(|_| storage_error())?;
+    tx.commit().map_err(|_| storage_error())?;
+    Ok(Grant { claims: grant.claims+1, ..grant })
+}
+
+pub(super) fn revoke(session: &ProjectSession, conversation_id: &str, id: &str, reason: &str) -> Result<()> {
+    let _live = session.guard()?;
+    if !matches!(reason, "explicit" | "provider_changed" | "superseded") { return Err(denied()); }
+    let conn = super::connected(&session.path, &session.project_id)?;
+    summary(&conn, &session.project_id, conversation_id)?;
+    conn.execute("UPDATE conversation_scoped_grants SET status='revoked',revoked_at=?1,revocation_reason=?2
+        WHERE id=?3 AND project_id=?4 AND conversation_id=?5 AND session_id=?6 AND status='active'",
+        params![now(),reason,id,session.project_id,conversation_id,session.id]).map_err(|_| storage_error())?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{fs, thread};
+
+    struct Fixture { root: PathBuf, session: ProjectSession, conversation: String }
+    impl Fixture {
+        fn new() -> Self {
+            let root = std::env::temp_dir().join(format!("scoped-grant-{}", Uuid::new_v4()));
+            fs::create_dir(&root).unwrap();
+            let project = crate::create_project_inner("Grant", root.to_str().unwrap()).unwrap().project;
+            let session = ProjectSession::new(PathBuf::from(project.path), project.id);
+            let conversation = super::super::create(session.path(), &session.project_id).unwrap().summary.id;
+            Self { root, session, conversation }
+        }
+        fn scope(&self) -> Scope {
+            Scope { provider: ProviderBinding { harness: "verified-binary-hash".into(),
+                account_digest: "a".repeat(64), route: "native_chatgpt".into(),
+                configuration_digest: "b".repeat(64), model: "synthetic-model".into(),
+                effort: "low".into(), service_tier: "auto".into() },
+                purposes: vec!["ask".into()], investigation_id: None,
+                history_policy: "none".into(), context_revision: 0, resources: vec![] }
+        }
+        fn issue(&self, limit: i64) -> Grant { issue(&self.session, &self.conversation, &self.scope(), 8, limit, true).unwrap() }
+    }
+    impl Drop for Fixture { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.root); } }
+
+    fn request<'a>(id: &'a str) -> Claim<'a> {
+        Claim { request_id: id, purpose: "ask", investigation_id: None, history_policy: "none", resources: &[],
+            payload: "bounded exact request", evidence_digest: "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc" }
+    }
+
+    #[test]
+    fn migration_from_schema_31_creates_empty_ledger_without_minting_grants() {
+        let f = Fixture::new();
+        let conn = db(f.session.path()).unwrap();
+        conn.execute_batch("DROP TABLE conversation_scoped_grant_claims; DROP TABLE conversation_scoped_grants; PRAGMA user_version=31;").unwrap();
+        drop(conn);
+        let conn = db(f.session.path()).unwrap();
+        let version: i64 = conn.pragma_query_value(None,"user_version",|r|r.get(0)).unwrap();
+        let count: i64 = conn.query_row("SELECT count(*) FROM conversation_scoped_grants",[],|r|r.get(0)).unwrap();
+        assert_eq!((version,count),(32,0));
+    }
+
+    #[test]
+    fn claims_are_atomic_single_use_and_capped() {
+        let f = Fixture::new();
+        let grant = f.issue(2);
+        let id = Uuid::new_v4().to_string();
+        let session = f.session.clone(); let conversation = f.conversation.clone();
+        let grant_id = grant.id.clone(); let provider = grant.scope.provider.clone();
+        let a = thread::spawn(move || claim(&session,&conversation,&grant_id,&provider,request(&id)).is_ok());
+        let id = Uuid::new_v4().to_string();
+        let session = f.session.clone(); let conversation = f.conversation.clone();
+        let grant_id = grant.id.clone(); let provider = grant.scope.provider.clone();
+        let b = thread::spawn(move || claim(&session,&conversation,&grant_id,&provider,request(&id)).is_ok());
+        assert!(a.join().unwrap()); assert!(b.join().unwrap());
+        assert!(claim(&f.session,&f.conversation,&grant.id,&grant.scope.provider,request(&Uuid::new_v4().to_string())).is_err());
+        let conn = db(f.session.path()).unwrap();
+        let count: i64 = conn.query_row("SELECT count(*) FROM conversation_scoped_grant_claims",[],|r|r.get(0)).unwrap();
+        assert_eq!(count,2);
+    }
+
+    #[test]
+    fn session_owner_provider_and_expiry_fail_closed() {
+        let f = Fixture::new();
+        let grant = f.issue(20);
+        let other = super::super::create(f.session.path(), &f.session.project_id).unwrap().summary.id;
+        assert!(validate(&f.session,&other,&grant.id,&grant.scope.provider).is_err());
+        let mut changed = grant.scope.provider.clone(); changed.model = "another-model".into();
+        assert!(validate(&f.session,&f.conversation,&grant.id,&changed).is_err());
+        assert!(validate(&f.session,&f.conversation,&grant.id,&grant.scope.provider).is_err());
+        let grant = f.issue(20);
+        let conn = db(f.session.path()).unwrap();
+        conn.execute("UPDATE conversation_scoped_grants SET expires_at='2000-01-01T00:00:00Z' WHERE id=?1",[&grant.id]).unwrap();
+        assert!(validate(&f.session,&f.conversation,&grant.id,&grant.scope.provider).is_err());
+        f.session.close().unwrap();
+        assert!(validate(&f.session,&f.conversation,&grant.id,&grant.scope.provider).is_err());
+    }
+
+    #[test]
+    fn context_revision_change_revocation_and_restart_preserve_claim_history() {
+        let f = Fixture::new();
+        let grant = f.issue(20);
+        let id = Uuid::new_v4().to_string();
+        claim(&f.session,&f.conversation,&grant.id,&grant.scope.provider,request(&id)).unwrap();
+        revoke(&f.session,&f.conversation,&grant.id,"explicit").unwrap();
+        assert!(validate(&f.session,&f.conversation,&grant.id,&grant.scope.provider).is_err());
+        let next = f.issue(20);
+        let conn = db(f.session.path()).unwrap();
+        conn.execute("INSERT INTO conversation_persistent_context VALUES (?1,1,1,'[]')",[&f.conversation]).unwrap();
+        assert!(validate(&f.session,&f.conversation,&next.id,&next.scope.provider).is_err());
+        drop(conn);
+        recover(&db(f.session.path()).unwrap()).unwrap();
+        let conn = db(f.session.path()).unwrap();
+        let count: i64 = conn.query_row("SELECT count(*) FROM conversation_scoped_grant_claims WHERE grant_id=?1",[&grant.id],|r|r.get(0)).unwrap();
+        assert_eq!(count,1);
+    }
+
+    #[test]
+    fn limits_duplicate_claims_and_unknown_scope_versions_fail_closed() {
+        let f = Fixture::new();
+        assert!(issue(&f.session,&f.conversation,&f.scope(),9,20,true).is_err());
+        assert!(issue(&f.session,&f.conversation,&f.scope(),8,21,true).is_err());
+        assert!(issue(&f.session,&f.conversation,&f.scope(),8,20,false).is_err());
+        let grant = f.issue(3);
+        let id = Uuid::new_v4().to_string();
+        claim(&f.session,&f.conversation,&grant.id,&grant.scope.provider,request(&id)).unwrap();
+        assert!(claim(&f.session,&f.conversation,&grant.id,&grant.scope.provider,request(&id)).is_err());
+        let conn = db(f.session.path()).unwrap();
+        let count: i64 = conn.query_row("SELECT claim_count FROM conversation_scoped_grants WHERE id=?1",[&grant.id],|r|r.get(0)).unwrap();
+        assert_eq!(count,1);
+        conn.execute("UPDATE conversation_scoped_grants SET schema_version=2 WHERE id=?1",[&grant.id]).unwrap_err();
+        conn.execute("UPDATE conversation_scoped_grants SET scope_digest='bad' WHERE id=?1",[&grant.id]).unwrap();
+        assert!(validate(&f.session,&f.conversation,&grant.id,&grant.scope.provider).is_err());
+    }
+
+    #[test]
+    fn changed_source_revision_and_projection_expansion_need_new_consent() {
+        let f = Fixture::new();
+        let csv = f.root.join("sales.csv");
+        fs::write(&csv,"category,amount\nA,18\n").unwrap();
+        let dataset = crate::register_csv_inner(f.session.path(),csv.to_str().unwrap()).unwrap();
+        let selection = Selection::Dataset { id: dataset.id };
+        persistent::add(f.session.path(),&f.session.project_id,&f.conversation,selection,0).unwrap();
+        let conn = db(f.session.path()).unwrap();
+        let (revision, selected) = persistent::grant_scope(&conn,&f.session.project_id,&f.conversation).unwrap();
+        let mut scope = f.scope(); scope.context_revision=revision;
+        scope.resources.push(ResourceScope { selection:selected[0].0.clone(),source_revision:selected[0].1.clone(),projection:"metadata".into() });
+        let grant = issue(&f.session,&f.conversation,&scope,8,20,true).unwrap();
+        let mut wider = scope.clone(); wider.resources[0].projection="bounded_preview".into();
+        let id=Uuid::new_v4().to_string();
+        let mut expanded=request(&id); expanded.resources=&wider.resources;
+        assert!(claim(&f.session,&f.conversation,&grant.id,&scope.provider,expanded).is_err());
+        fs::write(&csv,"category,amount\nA,19\n").unwrap();
+        assert!(validate(&f.session,&f.conversation,&grant.id,&scope.provider).is_err());
+        assert!(issue(&f.session,&f.conversation,&scope,8,20,true).is_err());
+    }
+
+    #[test]
+    fn close_and_claim_serialize_and_closed_session_never_claims_again() {
+        let f = Fixture::new(); let grant=f.issue(20);
+        let session=f.session.clone(); let conversation=f.conversation.clone();
+        let grant_id=grant.id.clone(); let provider=grant.scope.provider.clone();
+        let worker=thread::spawn(move || {
+            let id=Uuid::new_v4().to_string();
+            claim(&session,&conversation,&grant_id,&provider,request(&id)).is_ok()
+        });
+        f.session.close().unwrap();
+        let succeeded=worker.join().unwrap();
+        let conn=db(f.session.path()).unwrap();
+        let count:i64=conn.query_row("SELECT count(*) FROM conversation_scoped_grant_claims WHERE grant_id=?1",[&grant.id],|r|r.get(0)).unwrap();
+        assert_eq!(count,if succeeded {1} else {0});
+        assert!(claim(&f.session,&f.conversation,&grant.id,&grant.scope.provider,request(&Uuid::new_v4().to_string())).is_err());
+    }
+}
