@@ -1,6 +1,6 @@
 # ADR 0003: Trusted Bring Your Own Harness
 
-Proposed [ADR 0015](0015-chat-experience-polish-authorization.md) considers a time-limited spending attestation within a scoped conversation authorization. This is not accepted or implemented. Fresh subscription admission and the current per-request attestation below remain required.
+Accepted-for-design [ADR 0015](0015-chat-experience-polish-authorization.md) specifies per-grant spending attestation with an 8-hour/20-claim ceiling for future Chat authorization. It is not implemented. Fresh subscription admission and the current per-request attestation below remain required until verified rollout; Audit policy is unchanged.
 
 - Status: Adopt the trusted, analyst-owned Codex harness and native ChatGPT subscription routing for standalone Analytical Audit and separately authorized Chat turns, with guarded, user-managed spending controls. Chat uses Codex exec; App Server conversation work is paused. Custom OAuth, ACP, and strict OS isolation are deferred.
 - Date: 2026-11-12

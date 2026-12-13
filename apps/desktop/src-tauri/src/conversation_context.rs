@@ -12,6 +12,8 @@ use crate::{analytics, error, storage_error, Result};
 mod records;
 #[path = "conversation_context_catalog.rs"]
 pub(crate) mod catalog;
+#[path = "conversation_persistent_context.rs"]
+pub(crate) mod persistent;
 
 const MAX_SELECTIONS: usize = 8;
 const MAX_EVIDENCE_BYTES: usize = 24 * 1024;
