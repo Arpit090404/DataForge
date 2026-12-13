@@ -6,7 +6,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import { open, save } from '@tauri-apps/plugin-dialog';
 import { Button, IconButton } from './components/ui/button';
 import { Input } from './components/ui/input';
-import { PlanTool } from './PlanTool';
+import { PlanTool, type PlanToolAction } from './PlanTool';
 import { ChatSidebar, ChatWorkspace, useChatInvestigation, type PlanTarget } from './ChatWorkspace';
 import type { PinnedEvidence } from './ChatCitation';
 import { useConversations } from './conversations';
@@ -198,8 +198,9 @@ export default function App() {
   const conversations = useConversations(project?.id, projectSession, cause => setError(errorMessage(cause)));
   const chat = { ...conversations, start: () => { selectMode('Chat'); void conversations.create(); } };
   const investigation = useChatInvestigation(chat.active);
-  const { plans } = investigation;
+  const { plans, proposals, context } = investigation;
   const [planTarget, setPlanTarget] = useState<PlanTarget>();
+  const [planAction, setPlanAction] = useState<PlanToolAction>();
   const waitingForPlan = useRef(new Set<string>());
   useEffect(() => {
     const state = plans.activeEntry?.state;
@@ -210,7 +211,7 @@ export default function App() {
       openInspectorTool('plan');
     }
   }, [plans.activeEntry]);
-  useEffect(() => { setPlanTarget(undefined); }, [chat.active?.id, projectSession]);
+  useEffect(() => { setPlanTarget(undefined); setPlanAction(undefined); }, [chat.active?.id, projectSession]);
   const requestSerial = useRef(0);
   const selected = datasets.find(item => item.id === selectedId) ?? null;
 
@@ -431,7 +432,7 @@ export default function App() {
       <main className="main-workspace">
         {error && <div className="error-banner" role="alert"><CircleAlert size={16}/><span>{error}</span><IconButton label="Dismiss error" onClick={() => setError(null)}><X size={16}/></IconButton></div>}
         <div className="workspace-content">
-          <TabsContent value="Chat" keepMounted className="workspace-panel">{!project ? welcome : selected ? <><DatasetWorkspace dataset={selected} inspection={inspection} busy={busy} onRefresh={() => selectDataset(selected.id)} />{inspection && <AnalyticsPanel key={selected.id} dataset={selected} columns={inspection.columns} onSelectExecution={setInspectedExecution} />}</> : <ChatWorkspace key={projectSession} chat={chat} investigation={investigation} target={planTarget} onTargetShown={() => setPlanTarget(undefined)} datasets={datasets} onAddSource={datasets.length ? undefined : registerCsv} onNavigateEvidence={navigateEvidence}
+          <TabsContent value="Chat" keepMounted className="workspace-panel">{!project ? welcome : selected ? <><DatasetWorkspace dataset={selected} inspection={inspection} busy={busy} onRefresh={() => selectDataset(selected.id)} />{inspection && <AnalyticsPanel key={selected.id} dataset={selected} columns={inspection.columns} onSelectExecution={setInspectedExecution} />}</> : <ChatWorkspace key={projectSession} chat={chat} investigation={investigation} target={planTarget} onTargetShown={() => setPlanTarget(undefined)} planAction={planAction} onPlanActionHandled={() => setPlanAction(undefined)} datasets={datasets} onAddSource={datasets.length ? undefined : registerCsv} onNavigateEvidence={navigateEvidence}
             onNotebookResult={(notebookId, blockId) => { setCitationTarget(previous => ({ serial: (previous?.serial ?? 0) + 1, notebookId, cellId: blockId })); setMode('Notebook'); }}
             onOpenSessionResult={id => { setSidebarOpen(true); setSidebarSearch(''); setResultTarget(previous => ({ serial: (previous?.serial ?? 0) + 1, id })); }}
             onSessionResultPublished={id => { setResultRevision(value => value + 1); setSidebarOpen(true); setSidebarSearch(''); setResultTarget(previous => ({ serial: (previous?.serial ?? 0) + 1, id })); }}/>}</TabsContent>
@@ -475,9 +476,27 @@ export default function App() {
             {selected ? <DatasetInspector dataset={selected} inspection={inspection} execution={inspectedExecution?.dataset_id === selected.id ? inspectedExecution : null}/> : <p className="audit-source-picker">Choose a registered source to view its details.</p>}
           </TabsContent>}
           {inspectorToolsState.open.includes('plan') && <TabsContent value="plan" keepMounted className="audit-inspector-panel">
-            {chat.active ? <PlanTool key={`${projectSession}/${chat.active.id}/${plans.activeEntry?.state.investigation_id ?? ''}`} plans={plans} onStep={(investigationId, stepId, revisionId) => {
+            {chat.active ? <PlanTool key={`${projectSession}/${chat.active.id}/${plans.activeEntry?.state.investigation_id ?? ''}`}
+              plans={plans} proposals={proposals} context={context} blocked={chat.pending || !!chat.reply}
+              onSelectResult={executionId => {
+                if (!chat.active || !context.ready || !context.value) return;
+                const selected = context.value.selected.map(item => item.selection);
+                if (selected.some(item => item.kind === 'analytical_result' && item.id === executionId) || selected.length >= context.value.limit) return;
+                chat.setContext(chat.active.id, [...selected, { kind: 'analytical_result', id: executionId }], context.refresh,
+                  cause => setError(errorMessage(cause)));
+              }} onUseResultsOnly={() => {
+                if (!chat.active || !context.ready || !context.value) return;
+                chat.setContext(chat.active.id, context.value.selected.filter(item => item.selection.kind === 'analytical_result')
+                  .map(item => item.selection), context.refresh, cause => setError(errorMessage(cause)));
+              }} onAction={action => {
+              selectMode('Chat');
+              setPlanAction(previous => ({ ...action, serial: (previous?.serial ?? 0) + 1 }));
+            }} onStep={(investigationId, stepId, revisionId) => {
               selectMode('Chat');
               setPlanTarget({ investigationId, stepId, revisionId });
+            }} onProposal={(investigationId, stepId, revisionId, proposalId) => {
+              selectMode('Chat');
+              setPlanTarget({ investigationId, stepId, revisionId, proposalId });
             }} onSynthesis={(investigationId, synthesisId) => {
               selectMode('Chat');
               setPlanTarget({ investigationId, synthesisId });

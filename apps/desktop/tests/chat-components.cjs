@@ -84,7 +84,7 @@ async function inspect() {
       throw Error(`${mode}: ${result?.failure ?? 'timed out'}\n${detail.result?.result?.value ?? ''}`);
     }
     process.stdout.write(`${mode}: passed\n`);
-    if (mode === 'synthesis' || mode === 'synthesis&incomplete' || mode === 'plan-tool' || mode === 'plan-tool&plan-progress' || mode === 'bigmart' || mode === 'proposal-run' || mode === 'proposal-fail' || mode === 'proposal-reopen' || mode === 'result-delivery' || mode === 'chart-result' || mode === 'chart-time' || mode === 'message-actions' || mode === 'plan' || mode === 'plan-step' || mode === 'plan-progress') {
+    if (mode === 'synthesis' || mode === 'synthesis&incomplete' || mode === 'plan-tool' || mode === 'plan-tool&plan-progress' || mode === 'bigmart' || mode === 'proposal-run' || mode === 'proposal-fail' || mode === 'proposal-reopen' || mode === 'result-delivery' || mode === 'chart-result' || mode === 'chart-time' || mode === 'message-actions' || mode === 'plan' || mode === 'plan-step' || mode.startsWith('plan-step&inspect-') || mode === 'plan-progress') {
       if (mode === 'plan') {
         await call('Runtime.evaluate', { expression: '(() => { const viewport = document.querySelector(".chat-transcript"); viewport.dispatchEvent(new WheelEvent("wheel", { bubbles: true })); viewport.scrollTop = 0; })()' });
         await pause(300);

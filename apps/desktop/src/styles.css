@@ -642,8 +642,10 @@ input[type="checkbox"]{accent-color:var(--color-accent)}
 .investigation-plan-eyebrow{color:var(--color-text-muted);font-size:var(--font-size-meta);font-weight:var(--font-weight-semibold)}
 .investigation-plan-objective{margin:0;color:var(--color-text);font-size:var(--font-size-component);font-weight:var(--font-weight-semibold);line-height:1.5;overflow-wrap:anywhere}
 .investigation-plan-trace{margin-top:var(--space-1)}
+.investigation-plan-trace [data-slot="trace-collapsible-content-inner"],.plan-tool-progress [data-slot="trace-collapsible-content-inner"]{margin-left:0;border-left:0;padding-left:0;padding-right:0}
 .investigation-plan-steps{gap:var(--space-3)}
 .investigation-plan-step{display:flex;min-width:0;flex-direction:column;align-items:flex-start;gap:var(--space-1)}
+.investigation-plan-step+.investigation-plan-step{margin-top:var(--space-1)}
 .investigation-plan-step [data-slot="trace-title"]{white-space:normal;overflow:visible;text-overflow:clip;color:var(--color-text-secondary)}
 .investigation-plan-outcome,.investigation-plan-dependency,.investigation-plan-empty{margin:0 0 0 var(--space-6);font-size:var(--font-size-secondary);line-height:1.5;overflow-wrap:anywhere}
 .investigation-plan-outcome{color:var(--color-text-secondary)}
@@ -651,6 +653,49 @@ input[type="checkbox"]{accent-color:var(--color-accent)}
 .investigation-plan-warning{margin:0;color:var(--color-warning);font-size:var(--font-size-secondary)}
 .investigation-plan-decisions{display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap}
 .investigation-plan-limits{margin:var(--space-1) 0 0;font-size:var(--font-size-meta);font-weight:var(--font-weight-normal)}
+.plan-tool{display:flex;flex-direction:column;gap:var(--space-section);min-width:0}
+.plan-tool-revision-select{height:auto;min-height:var(--control-height-default);justify-content:space-between;text-align:left;white-space:normal;border-color:transparent;background:transparent}
+.plan-tool-revision-select:hover{background:var(--color-hover)}
+.plan-tool>select{border-color:transparent;background:transparent}
+.plan-tool-revision-copy,.plan-tool-revision-option{display:flex;min-width:0;flex-direction:column;gap:var(--space-1);line-height:1.3}
+.plan-tool-revision-copy strong,.plan-tool-revision-option strong{font-size:var(--font-size-body);font-weight:var(--font-weight-semibold);color:var(--color-text)}
+.plan-tool-revision-copy small,.plan-tool-revision-option small{font-size:var(--font-size-meta);color:var(--color-text-muted)}
+.plan-tool-actions{display:flex;flex-wrap:wrap;gap:var(--space-2)}
+.plan-tool-actions .ui-button{max-width:100%;white-space:normal;text-align:left}
+.plan-tool-progress-label{margin:0;color:var(--color-text-muted);font-size:var(--font-size-secondary)}
+.plan-tool-steps{display:flex;flex-direction:column;gap:var(--space-1);min-width:0}
+.plan-tool-step{min-width:0;border:0;border-radius:var(--radius-small);background:transparent}
+.plan-tool-step[data-current="true"]{background:transparent}
+.plan-tool-step .ui-accordion-trigger{padding:var(--space-2);border:0;background:transparent;align-items:flex-start}
+.plan-tool-step .ui-accordion-trigger:hover{background:transparent}
+.plan-tool-step .ui-accordion-trigger:focus:not(:focus-visible){outline:none;box-shadow:none}
+.plan-tool-step .ui-accordion-trigger:focus-visible{outline:var(--focus-width) solid var(--color-focus-ring);outline-offset:2px}
+.plan-tool-step .ui-accordion-panel:not([hidden]){padding:0 var(--space-2) var(--space-3) var(--space-6);gap:var(--space-2)}
+.plan-tool-step-heading{display:flex;align-items:flex-start;gap:var(--space-2);min-width:0;text-align:left}
+.plan-tool-step-heading-copy{display:flex;flex-direction:column;gap:var(--space-1);min-width:0}
+.plan-tool-step-icon{display:inline-flex;color:var(--color-text-muted)}
+.plan-tool-step-icon svg{width:var(--icon-size-default);height:var(--icon-size-default)}
+.plan-tool-step[data-current="true"] .plan-tool-step-icon{color:var(--color-accent)}
+.plan-tool-step[data-status="succeeded"] .plan-tool-step-icon{color:var(--color-success)}
+.plan-tool-step-title{display:block;line-height:1.4;white-space:normal;overflow-wrap:anywhere;color:var(--color-text-secondary)}
+.plan-tool-step[data-current="true"] .plan-tool-step-title{color:var(--color-text)}
+.plan-tool-step-status,.plan-tool-step-dependency{margin:0;font-size:var(--font-size-secondary);line-height:1.4;color:var(--color-text-muted);overflow-wrap:anywhere}
+.plan-tool-step-outcome,.plan-tool-proposal-title{margin:0;line-height:1.45;overflow-wrap:anywhere}
+.plan-tool-step-outcome{color:var(--color-text-secondary);font-size:var(--font-size-secondary)}
+.plan-tool-proposal{display:flex;flex-direction:column;gap:var(--space-2);padding-block:var(--space-2)}
+.plan-tool-proposal+.plan-tool-proposal{margin-top:var(--space-2)}
+.plan-tool-proposal-state{display:inline-flex;align-items:center;gap:var(--space-2);color:var(--color-text-secondary);font-size:var(--font-size-secondary);line-height:1.4}
+.plan-tool-proposal-state svg{width:var(--icon-size-default);height:var(--icon-size-default);flex:none}
+.plan-tool-proposal-state:has(svg:not([role="status"])){color:var(--color-success)}
+.plan-tool-results-popover{display:flex;flex-direction:column;align-items:flex-start;gap:var(--space-1)}
+.plan-tool-results-popover .ui-button{justify-content:flex-start}
+.plan-tool-proposal-title{color:var(--color-text);font-size:var(--font-size-secondary);font-weight:var(--font-weight-semibold)}
+.plan-tool-recommendation{display:flex;flex-direction:column;gap:var(--space-1);min-width:0}
+.plan-tool-recommendation+.plan-tool-recommendation{margin-top:var(--space-3)}
+.plan-tool-limits{margin:0;color:var(--color-text-muted);font-size:var(--font-size-meta);line-height:1.5;overflow-wrap:anywhere}
+.plan-tool .inspector-group{display:flex;flex-direction:column;gap:var(--space-2)}
+.plan-tool .inspector-group dl{margin:0}
+.plan-tool .inspector-group dl div{margin:0;padding-block:var(--space-1)}
 .investigation-editor-dialog{width:min(72ch,100%)}
 .investigation-editor-dialog .ui-dialog-body{display:flex;flex-direction:column;gap:var(--space-3)}
 .investigation-editor-intro{margin:0;color:var(--color-text-secondary)}

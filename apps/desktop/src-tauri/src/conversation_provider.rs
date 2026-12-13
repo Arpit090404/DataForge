@@ -395,7 +395,7 @@ fn conversation_markdown_mode_for(project: Option<&Path>, conn: &Connection, pro
         block
     }
 
-    let omit_history = omit_history || mode == ReplyMode::Synthesis;
+    let omit_history = omit_history || matches!(mode, ReplyMode::Plan | ReplyMode::Synthesis);
     let latest = section("Latest user message", question);
     let mut synthesis_binding = None;
     let plan_context = if mode == ReplyMode::Plan {
@@ -923,6 +923,25 @@ mod tests {
             "depends_on":[],"capability":capability,"dataset_id":id},{"key":"review",
             "step_id":null,"title":"Review evidence","intended_outcome":"Check limitations",
             "depends_on":["compare"],"capability":"evidence_review","dataset_id":null}]}}))
+    }
+
+    #[test]
+    fn plan_disclosure_excludes_prior_turn_citations_without_hiding_ordinary_chat_history() {
+        let (_, grant, _) = synthetic_plan(false);
+        let prior = format!("Earlier result [EV-chat-{}]", "a".repeat(64));
+        save_message(&grant.project, &grant.project_id, &grant.conversation_id,
+            &Uuid::new_v4().to_string(), &prior).unwrap();
+        let conn = connected(&grant.project, &grant.project_id).unwrap();
+        let (plan, includes_history, evidence) = conversation_markdown_mode(Some(&grant.project), &conn,
+            &grant.project_id, &grant.conversation_id, "Suggest a plan.", false, ReplyMode::Plan, None).unwrap();
+        assert!(!includes_history, "Plan disclosed a prior citation that cannot be cited by this turn");
+        assert!(!plan.contains(&prior));
+        assert!(evidence.pins.is_empty());
+        let (ask, includes_history, _) = conversation_markdown_mode(Some(&grant.project), &conn,
+            &grant.project_id, &grant.conversation_id, "What happened?", false, ReplyMode::Ask, None).unwrap();
+        assert!(includes_history && ask.contains(&prior));
+        let invalid = plan_response(None).replace("Initial objective", &format!("Initial objective {}", &prior[15..]));
+        assert_eq!(parse_plan_reply(&invalid, &evidence).unwrap_err().code, "conversation_plan_citation");
     }
 
     #[test]

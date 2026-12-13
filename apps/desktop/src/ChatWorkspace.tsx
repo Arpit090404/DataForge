@@ -6,6 +6,7 @@ import { ChatContextAttachments, ChatContextPicker } from './ChatContextPicker';
 import { CitedMarkdown, type NavigateEvidence } from './ChatCitation';
 import { ChatProposal, useChatProposals, type AnalyticalProposal } from './ChatProposal';
 import { InvestigationPlan, InvestigationRecommendation, useInvestigationPlans, type PlanEntry, type Synthesis } from './InvestigationPlan';
+import type { PlanToolAction } from './PlanTool';
 import { ChatTurnContext } from './ChatTurnContext';
 import { contextKey, useChatContext, type ContextOption } from './chatContext';
 import { conversationError } from './conversations';
@@ -215,7 +216,7 @@ function buildChatTimeline(
   return timeline;
 }
 
-export type PlanTarget = { investigationId: string; stepId: string; revisionId: string }
+export type PlanTarget = { investigationId: string; stepId: string; revisionId: string; proposalId?: string }
   | { investigationId: string; synthesisId: string };
 
 function SynthesisReview({ entry, item, busy, error, onComplete, children }: {
@@ -249,17 +250,19 @@ export function useChatInvestigation(active: Conversations['active']) {
   const proposals = useChatProposals(active?.project_id, active?.id, active?.updated_at);
   const plans = useInvestigationPlans(active?.project_id, active?.id,
     `${active?.updated_at ?? ''}/${proposals.items.map(item => `${item.id}:${item.run_status ?? item.status}`).join(',')}`);
-  return { proposals, plans };
+  const context = useChatContext(active?.project_id, active?.id);
+  return { proposals, plans, context };
 }
 
-export function ChatWorkspace({ chat, investigation, target, onTargetShown, datasets, onAddSource, onNavigateEvidence, onNotebookResult,
+export function ChatWorkspace({ chat, investigation, target, onTargetShown, planAction, onPlanActionHandled, datasets, onAddSource, onNavigateEvidence, onNotebookResult,
   onOpenSessionResult, onSessionResultPublished }: { chat: ChatActions; investigation: ReturnType<typeof useChatInvestigation>; target?: PlanTarget; onTargetShown?: () => void; datasets: { id: string; name: string }[];
+  planAction?: PlanToolAction; onPlanActionHandled?: () => void;
   onAddSource?: () => void; onNavigateEvidence: NavigateEvidence;
   onNotebookResult: (notebookId: string, blockId: string) => void;
   onOpenSessionResult: (id: string) => void; onSessionResultPublished: (id: string) => void;
 }) {
   const active = chat.active;
-  const { proposals, plans } = investigation;
+  const { proposals, plans, context } = investigation;
   const activeEntry = plans.activeEntry;
   const activePlan = activeEntry?.state;
   const latestDraft = activePlan?.drafts.at(-1);
@@ -272,7 +275,6 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, data
     modelRequestsUsed: activePlan.model_requests_used,
     steps: activeEntry?.investigation?.plan_steps.map(step => [step.id, step.status]),
   });
-  const context = useChatContext(active?.project_id, active?.id);
   const contextBinding = JSON.stringify(context.value?.selected.map(item => [item.selection, item.status, item.limitations]));
   const [pickerOpen, setPickerOpen] = useState(false);
   const [contextError, setContextError] = useState<string>();
@@ -293,6 +295,39 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, data
   const promptActions = useRef<HTMLButtonElement>(null);
   const priorReply = useRef(false);
   const reply = chat.reply;
+  useEffect(() => {
+    if (!planAction) return;
+    onPlanActionHandled?.();
+    if (!active || !plans.ready || plans.busy || chat.pending || reply || activeEntry?.state.investigation_id !== planAction.investigationId) {
+      setContextError('The active investigation changed. Review the Plan tool again.');
+      return;
+    }
+    const currentRevision = activeEntry.state.revisions.at(-1);
+    if (planAction.revisionId && planAction.revisionId !== currentRevision?.id ||
+      planAction.kind === 'step_proposal' && (!currentRevision || !planAction.stepId ||
+        !currentRevision.steps.some(step => step.step_id === planAction.stepId))) {
+      setContextError('The selected plan step or revision changed. Review the Plan tool again.');
+      return;
+    }
+    if (planAction.kind === 'progress' || planAction.kind === 'synthesis') {
+      if (!context.ready || !context.value?.selected.some(item => item.selection.kind === 'analytical_result')) {
+        setContextError('Attach a saved result from a completed step before requesting progress or synthesis.');
+        return;
+      }
+    }
+    if (planAction.kind === 'synthesis' && context.value?.selected.some(item => item.selection.kind !== 'analytical_result')) {
+      setContextError('Keep only saved results from completed steps in this investigation attached for synthesis.');
+      return;
+    }
+    const question = chat.draft.trim() ? chat.draft : planAction.kind === 'plan'
+      ? 'Propose an ordered plan for the current investigation objective.'
+      : planAction.kind === 'step_proposal' ? `Suggest a typed analytical operation for “${planAction.title}”.`
+      : planAction.kind === 'progress' ? 'Evaluate the completed investigation steps and recommend the next action.'
+      : 'Synthesize the completed investigation steps using the selected results.';
+    setContextError(undefined);
+    setDisclosure({ id: active.id, investigationId: planAction.investigationId, question,
+      originalDraft: chat.draft, mode: planAction.kind, targetStepId: planAction.stepId });
+  }, [planAction?.serial]);
   const replyToken = reply?.token;
   const empty = active?.messages.length === 0 && !reply && plans.entries.length === 0;
   useEffect(() => { setMode('ask'); }, [active?.id]);
@@ -342,8 +377,10 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, data
       const nodes = [...thread.current?.querySelectorAll<HTMLElement>('[data-plan-step-id], [data-synthesis-id]') ?? []]
         .filter(node => node.dataset.investigationId === target.investigationId &&
           ('synthesisId' in target ? node.dataset.synthesisId === target.synthesisId
-            : node.dataset.planStepId === target.stepId && node.dataset.revisionId === target.revisionId));
-      const destination = nodes.filter(node => node.querySelector('.chat-result-delivery')).at(-1) ?? nodes.at(-1);
+            : node.dataset.planStepId === target.stepId && node.dataset.revisionId === target.revisionId &&
+              (!target.proposalId || node.dataset.proposalId === target.proposalId)));
+      const destination = 'proposalId' in target && target.proposalId ? nodes.at(-1)
+        : nodes.filter(node => node.querySelector('.chat-result-delivery')).at(-1) ?? nodes.at(-1);
       destination?.focus({ preventScroll: true });
       destination?.scrollIntoView({ block: 'synthesisId' in target ? 'start' : 'center' });
       onTargetShown?.();
@@ -507,7 +544,6 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, data
                 if (node.kind === 'plan') {
                   const entry = node.entry;
                   const entryId = entry.state.investigation_id;
-                  const isActivePlan = plans.ready && activeEntry?.state.investigation_id === entryId;
                   const resultStepIds = proposals.items
                     .filter(item => item.investigation_id === entryId && item.run_status === 'succeeded' && item.preview && (item.planned_step_id || item.step_id))
                     .map(item => (item.planned_step_id ?? item.step_id)!);
@@ -520,39 +556,6 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, data
                       error={entryError}
                       mutate={plans.mutate}
                       resultStepIds={resultStepIds}
-                      onGenerate={isActivePlan && !reply && !chat.pending ? () => setDisclosure({
-                        id: active.id,
-                        investigationId: entryId,
-                        question: chat.draft.trim() ? chat.draft : 'Propose an ordered plan for the current investigation objective.',
-                        originalDraft: chat.draft,
-                        mode: 'plan',
-                      }) : undefined}
-                      onSuggestStep={isActivePlan && !reply && !chat.pending ? (stepId, title) => setDisclosure({
-                        id: active.id,
-                        investigationId: entryId,
-                        question: chat.draft.trim() ? chat.draft : `Suggest a typed analytical operation for “${title}”.`,
-                        originalDraft: chat.draft,
-                        mode: 'step_proposal',
-                        targetStepId: stepId,
-                      }) : undefined}
-                      hasSelectedResult={!!context.value?.selected.some(item => item.selection.kind === 'analytical_result')}
-                      onEvaluate={isActivePlan && !reply && !chat.pending ? () => setDisclosure({
-                        id: active.id,
-                        investigationId: entryId,
-                        question: chat.draft.trim() ? chat.draft : 'Evaluate the completed investigation steps and recommend the next action.',
-                        originalDraft: chat.draft,
-                        mode: 'progress',
-                      }) : undefined}
-                      onSynthesize={isActivePlan && !reply && !chat.pending && context.ready ? () => {
-                        if (context.value?.selected.some(item => item.selection.kind !== 'analytical_result')) {
-                          setContextError('Keep only saved results from completed steps in this investigation attached for synthesis.');
-                          return;
-                        }
-                        setDisclosure({
-                          id: active.id, investigationId: entryId, mode: 'synthesis', originalDraft: chat.draft,
-                          question: chat.draft.trim() ? chat.draft : 'Synthesize the completed investigation steps using the selected results.',
-                        });
-                      } : undefined}
                       onViewResult={stepId => {
                         [...document.querySelectorAll(`[data-investigation-id="${entryId}"][data-plan-step-id="${stepId}"]`)].at(-1)?.scrollIntoView({
                           behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth',

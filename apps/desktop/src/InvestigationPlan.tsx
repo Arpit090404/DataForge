@@ -256,7 +256,7 @@ export function InvestigationRecommendation({ item, investigationId, readOnly = 
   </Item>;
 }
 
-export function InvestigationPlan({ entry, target, busy, error, mutate, resultStepIds, onViewResult, onGenerate, onSuggestStep, onEvaluate, onSynthesize, hasSelectedResult }: {
+export function InvestigationPlan({ entry, target, busy, error, mutate, resultStepIds, onViewResult }: {
   entry: PlanEntry;
   target?: PlanTarget;
   busy: boolean;
@@ -264,11 +264,6 @@ export function InvestigationPlan({ entry, target, busy, error, mutate, resultSt
   mutate: (investigationId: string, command: string, args: Record<string, unknown>) => Promise<boolean>;
   resultStepIds: string[];
   onViewResult: (stepId: string) => void;
-  onGenerate?: () => void;
-  onSuggestStep?: (stepId: string, title: string) => void;
-  onEvaluate?: () => void;
-  onSynthesize?: () => void;
-  hasSelectedResult?: boolean;
 }) {
   const { header, state, investigation } = entry;
   const [editing, setEditing] = useState(false);
@@ -302,7 +297,6 @@ export function InvestigationPlan({ entry, target, busy, error, mutate, resultSt
       dependencies: step.depends_on_step_ids.map(id => displayed?.steps.find(item => item.step_id === id)?.title ?? id),
       status: historical ? 'historical' : investigation?.plan_steps.find(item => item.id === step.step_id)?.status ?? 'proposed' }));
   const done = steps.filter(step => step.status === 'succeeded').length;
-  const canGenerate = !!onGenerate && !inactive && !busy && state.model_requests_used < state.model_requests_limit && state.revisions.length < state.revisions_limit;
   const hasMenu = !inactive || state.revisions.length > 0 || state.drafts.length > 0;
   const terminalLabel = state.investigation_status === 'completed' ? 'Completed' : inactive ? 'Archived' : null;
   return <section className="investigation-plan" aria-label={`Investigation plan: ${state.objective}`}
@@ -311,13 +305,6 @@ export function InvestigationPlan({ entry, target, busy, error, mutate, resultSt
       <span className="investigation-plan-eyebrow">{terminalLabel ? `Investigation · ${terminalLabel}` : 'Investigation'}</span>
       {hasMenu && <DropdownMenu><DropdownMenuTrigger render={<Button type="button" variant="ghost" size="xs" aria-label={inactive ? `Plan actions · ${state.objective}` : 'Plan actions'}/>}><Ellipsis/></DropdownMenuTrigger>
         <DropdownMenuContent align="end">
-          {canGenerate && <DropdownMenuItem onClick={onGenerate}>Suggest plan with Codex</DropdownMenuItem>}
-          {onEvaluate && !inactive && current && done > 0 && state.model_requests_used < state.model_requests_limit &&
-            <DropdownMenuItem disabled={!hasSelectedResult} title={!hasSelectedResult ? 'Add a saved analytical result to context first' : undefined} onClick={onEvaluate}>Evaluate progress with Codex</DropdownMenuItem>}
-          {onSynthesize && !inactive && current && !state.objective_stale && !historical && !draftVisible && done > 0 &&
-            <DropdownMenuItem disabled={busy || !hasSelectedResult || state.model_requests_used >= state.model_requests_limit}
-              title={state.model_requests_used >= state.model_requests_limit ? 'Model request limit reached' : !hasSelectedResult ? 'Attach a saved result from a completed step first' : undefined}
-              onClick={onSynthesize}>Request synthesis</DropdownMenuItem>}
           {!inactive && <DropdownMenuItem onClick={() => setEditing(true)}><Pencil/> {current ? 'Revise plan' : 'Draft plan'}</DropdownMenuItem>}
           {!inactive && <DropdownMenuItem onClick={() => { setObjectiveText(state.objective); setObjectiveEdit(true); }}><Pencil/> Edit objective</DropdownMenuItem>}
           {draft && !inactive && <DropdownMenuItem onClick={() => void mutate(state.investigation_id, 'cancel_investigation_plan_draft_v2', { draftId: draft.id })}>Discard draft</DropdownMenuItem>}
@@ -350,10 +337,6 @@ export function InvestigationPlan({ entry, target, busy, error, mutate, resultSt
           <p className="investigation-plan-outcome">{step.outcome}</p>
           {step.dependencies.length > 0 && <p className="investigation-plan-dependency">After {step.dependencies.join(', ')}</p>}
           {step.status === 'succeeded' && resultStepIds.includes(step.id) && <Button type="button" variant="ghost" size="xs" onClick={() => onViewResult(step.id)}>View result</Button>}
-          {!inactive && !historical && !draftVisible && !state.objective_stale && onSuggestStep &&
-            ['awaiting_review', 'failed', 'cancelled', 'interrupted'].includes(step.status) &&
-            state.model_requests_used < state.model_requests_limit &&
-            <Button type="button" variant="ghost" size="xs" disabled={busy} onClick={() => onSuggestStep(step.id, step.title)}>Suggest operation</Button>}
         </div>)}
         {!steps.length && <p className="investigation-plan-empty">{inactive ? 'This historical investigation has no accepted plan.' : 'Add ordered analytical steps, then review and accept the draft.'}</p>}
       </Trace></TraceCollapsibleContent>
@@ -364,7 +347,6 @@ export function InvestigationPlan({ entry, target, busy, error, mutate, resultSt
       <Button type="button" size="small" variant="secondary" disabled={busy} onClick={() => void mutate(state.investigation_id, 'decide_investigation_plan_v2', { draftId: draft!.id, accept: true })}><Check/> Accept plan</Button>
     </div>}
     {!draftVisible && !current && !inactive && <Button type="button" size="small" variant="ghost" onClick={() => setEditing(true)}><Plus/> Draft plan</Button>}
-    {!draftVisible && !current && canGenerate && <Button type="button" size="small" variant="secondary" onClick={onGenerate}>Suggest plan</Button>}
     <p className="investigation-plan-limits">{state.steps_used}/{state.steps_limit} steps · {state.revisions.length}/{state.revisions_limit} revisions · {state.model_requests_used}/{state.model_requests_limit} model requests{terminalLabel ? ` · ${terminalLabel}` : ''}</p>
     {error && <p className="inline-error" role="alert">{error}</p>}
     {editing && !inactive && <PlanEditor key={draft?.id ?? current?.id ?? 'new'} state={state} busy={busy} onClose={() => setEditing(false)}
