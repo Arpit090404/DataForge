@@ -3,12 +3,13 @@ import type { ReactNode } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { ArrowDown, ArrowUp, Check, ChevronDown, CircleCheck, Copy, Ellipsis, MessageSquare, Pencil, Plus, RotateCcw, Square, Trash2 } from 'lucide-react';
 import { ChatContextAttachments, ChatContextPicker } from './ChatContextPicker';
+import { ChatPersistentSources } from './ChatPersistentSources';
 import { CitedMarkdown, type NavigateEvidence } from './ChatCitation';
 import { ChatProposal, useChatProposals, type AnalyticalProposal } from './ChatProposal';
 import { InvestigationPlan, InvestigationRecommendation, useInvestigationPlans, type PlanEntry, type Synthesis } from './InvestigationPlan';
 import type { PlanToolAction } from './PlanTool';
 import { ChatTurnContext } from './ChatTurnContext';
-import { contextKey, useChatContext, type ContextOption } from './chatContext';
+import { contextKey, useChatContext, usePersistentChatContext, type ContextOption } from './chatContext';
 import { conversationError } from './conversations';
 import type { Conversations, ConversationMessage, ConversationSummary, ConversationTurn } from './conversations';
 import { ConversationDisclosureDialog, type DisclosureMode } from './ConversationDisclosureDialog';
@@ -251,7 +252,8 @@ export function useChatInvestigation(active: Conversations['active']) {
   const plans = useInvestigationPlans(active?.project_id, active?.id,
     `${active?.updated_at ?? ''}/${proposals.items.map(item => `${item.id}:${item.run_status ?? item.status}`).join(',')}`);
   const context = useChatContext(active?.project_id, active?.id);
-  return { proposals, plans, context };
+  const persistent = usePersistentChatContext(active?.project_id, active?.id);
+  return { proposals, plans, context, persistent };
 }
 
 export function ChatWorkspace({ chat, investigation, target, onTargetShown, planAction, onPlanActionHandled, datasets, onAddSource, onNavigateEvidence, onNotebookResult,
@@ -262,7 +264,11 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
   onOpenSessionResult: (id: string) => void; onSessionResultPublished: (id: string) => void;
 }) {
   const active = chat.active;
-  const { proposals, plans, context } = investigation;
+  const { proposals, plans, context, persistent } = investigation;
+  const persistentItems: ContextOption[] = persistent.value?.selected.map(item => ({ selection: item.selection,
+    status: item.current_status, label: item.label, detail: item.detail })) ?? [];
+  const allContextItems = [...persistentItems, ...(context.value?.selected ?? []).filter(item =>
+    !persistentItems.some(saved => contextKey(saved.selection) === contextKey(item.selection)))];
   const activeEntry = plans.activeEntry;
   const activePlan = activeEntry?.state;
   const latestDraft = activePlan?.drafts.at(-1);
@@ -275,7 +281,7 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
     modelRequestsUsed: activePlan.model_requests_used,
     steps: activeEntry?.investigation?.plan_steps.map(step => [step.id, step.status]),
   });
-  const contextBinding = JSON.stringify(context.value?.selected.map(item => [item.selection, item.status, item.limitations]));
+  const contextBinding = JSON.stringify(allContextItems.map(item => [item.selection, item.status, item.limitations]));
   const [pickerOpen, setPickerOpen] = useState(false);
   const [contextError, setContextError] = useState<string>();
   const [disclosure, setDisclosure] = useState<{ id: string; investigationId?: string; question: string; mode: DisclosureMode; targetStepId?: string; regenerateFrom?: string; originalDraft?: string } | null>(null);
@@ -298,7 +304,8 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
   useEffect(() => {
     if (!planAction) return;
     onPlanActionHandled?.();
-    if (!active || !plans.ready || plans.busy || chat.pending || reply || activeEntry?.state.investigation_id !== planAction.investigationId) {
+    if (!active || !plans.ready || plans.busy || chat.pending || reply || !context.ready || !persistent.ready || persistent.busy ||
+      activeEntry?.state.investigation_id !== planAction.investigationId) {
       setContextError('The active investigation changed. Review the Plan tool again.');
       return;
     }
@@ -310,12 +317,12 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
       return;
     }
     if (planAction.kind === 'progress' || planAction.kind === 'synthesis') {
-      if (!context.ready || !context.value?.selected.some(item => item.selection.kind === 'analytical_result')) {
+      if (!context.ready || !persistent.ready || !allContextItems.some(item => item.selection.kind === 'analytical_result')) {
         setContextError('Attach a saved result from a completed step before requesting progress or synthesis.');
         return;
       }
     }
-    if (planAction.kind === 'synthesis' && context.value?.selected.some(item => item.selection.kind !== 'analytical_result')) {
+    if (planAction.kind === 'synthesis' && allContextItems.some(item => item.selection.kind !== 'analytical_result')) {
       setContextError('Keep only saved results from completed steps in this investigation attached for synthesis.');
       return;
     }
@@ -491,7 +498,7 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
     const selection = context.value.selected.map(option => option.selection);
     const key = contextKey(item.selection);
     const attached = selection.some(option => contextKey(option) === key);
-    if (!attached && selection.length >= context.value.limit) return;
+    if (!attached && allContextItems.length >= context.value.limit && !persistentItems.some(option => contextKey(option.selection) === key)) return;
     setContextError(undefined);
     setDisclosure(null);
     void chat.setContext(active.id, attached ? selection.filter(option => contextKey(option) !== key) : [...selection, item.selection],
@@ -503,8 +510,8 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
       !proposal.execution_id || !proposal.preview || !context.ready || !context.value || chat.pending || reply) return;
     const selection = { kind: 'analytical_result' as const, id: proposal.execution_id };
     const selected = context.value.selected.map(item => item.selection);
-    if (selected.some(item => contextKey(item) === contextKey(selection))) { composer.current?.focus(); return; }
-    if (selected.length >= context.value.limit) {
+    if (allContextItems.some(item => contextKey(item.selection) === contextKey(selection))) { composer.current?.focus(); return; }
+    if (allContextItems.length >= context.value.limit) {
       setContextError('Remove an attachment before discussing this result.'); return;
     }
     setDisclosure(null); setContextError(undefined);
@@ -521,8 +528,9 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
   }
 
   const canSave = !chat.pending && !reply && !!chat.draft.trim();
-  const hasDatasetContext = !!context.value?.selected.some(item => item.selection.kind === 'dataset');
-  const canSend = canSave && context.ready && (mode === 'ask' || mode === 'analyze' && hasDatasetContext);
+  const hasDatasetContext = allContextItems.some(item => item.selection.kind === 'dataset');
+  const canSend = canSave && context.ready && persistent.ready && !persistent.busy &&
+    (mode === 'ask' || mode === 'analyze' && hasDatasetContext);
   const pendingVisible = !!reply && !active.messages.some(message => message.role === 'user' && message.turn_id === reply.token);
   const timeline = buildChatTimeline(active.messages, active.turns, plans.entries, proposals.items);
   const planByInvestigation = new Map(plans.entries.map(entry => [entry.state.investigation_id, entry]));
@@ -665,7 +673,7 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
       <form className="chat-composer" onSubmit={event => {
         event.preventDefault();
         if (mode === 'investigate' && canSave && plans.ready && !plans.error) {
-          if (activePlan && !activePlanExhausted) {
+          if (activePlan && !activePlanExhausted && context.ready && persistent.ready && !persistent.busy) {
             setDisclosure({ id: active.id, investigationId: activePlan.investigation_id, question: chat.draft, mode: 'plan' });
           } else if (!activePlan) {
             chat.createPlan(active.id, chat.draft, () => { chat.setDraft(''); plans.refresh(); }, cause => setContextError(conversationError(cause)));
@@ -707,7 +715,13 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
               if ((event.ctrlKey || event.metaKey) && canSave) save();
               else event.currentTarget.form?.requestSubmit();
             }}/>
-          <InputGroupAddon align="block-end">
+          <InputGroupAddon align="block-end" className="chat-composer-controls">
+            <ChatPersistentSources projectId={active.project_id} id={active.id} context={persistent.value}
+              ready={persistent.ready} busy={persistent.busy} disabled={chat.pending || !!reply} error={persistent.error}
+              onRetry={persistent.refresh} onChange={(selection, remove) => {
+                setDisclosure(null);
+                void persistent.change(selection, remove);
+              }}/>
             <Combobox items={['Attach context', 'Save locally']} value={null} onValueChange={action => {
               if (action === 'Attach context' && !reply) {
                 setContextError(undefined);
@@ -738,7 +752,7 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
               title="Stop reply" disabled={!reply.ready || reply.stopping} onClick={() => void chat.stopReply()}>
               <Square aria-hidden="true"/>
             </InputGroupButton> : <InputGroupButton size="icon-sm" className="rounded-full" type="submit" variant="default" aria-label={mode === 'investigate' ? activePlan ? 'Review plan disclosure' : 'Start investigation' : 'Send to Codex'}
-              title={mode === 'investigate' ? activePlan ? 'Review plan disclosure' : 'Start local investigation' : 'Review and send to Codex'} disabled={mode === 'investigate' ? !canSave || !plans.ready || !!plans.error || plans.busy || activePlanExhausted : !canSend}>
+              title={mode === 'investigate' ? activePlan ? 'Review plan disclosure' : 'Start local investigation' : 'Review and send to Codex'} disabled={mode === 'investigate' ? !canSave || !plans.ready || !!plans.error || plans.busy || activePlanExhausted || !!activePlan && (!context.ready || !persistent.ready || persistent.busy) : !canSend}>
               <ArrowUp aria-hidden="true"/>
             </InputGroupButton>}
           </InputGroupAddon>
@@ -746,13 +760,14 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
       </form>
     </div>
     {pickerOpen && <ChatContextPicker projectId={active.project_id} id={active.id} context={context.value} pending={chat.pending} ready={context.ready}
+      persistentSelections={persistent.value?.selected.map(item => item.selection)}
       error={contextError || context.error} onRetry={context.error ? context.refresh : undefined} onToggle={toggleContext}
       returnFocus={promptActions} onClose={() => setPickerOpen(false)}/>}
     {disclosure?.id === active.id && <ConversationDisclosureDialog projectId={active.project_id} id={active.id}
       investigationId={disclosure.investigationId}
       question={disclosure.question} mode={disclosure.mode} targetStepId={disclosure.targetStepId} regeneration={!!disclosure.regenerateFrom} preferredModel={model?.id}
       onModelSelected={(id, label) => setModel({ id, label })}
-      contextItems={context.value?.selected ?? []}
+      contextItems={allContextItems}
       onClose={() => setDisclosure(null)}
       onAuthorize={(grant, reloadOff) => {
         const isPlanned = disclosure.mode !== 'ask' && disclosure.mode !== 'analyze';
@@ -762,7 +777,7 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
           return;
         }
         if (chat.startReply(active.id, disclosure.question, grant, reloadOff,
-          (grant.evidence ?? []).map(evidence => context.value?.selected.find(item => contextKey(item.selection) === contextKey(evidence.selection))?.label ?? evidence.selection.kind),
+          (grant.evidence ?? []).map(evidence => allContextItems.find(item => contextKey(item.selection) === contextKey(evidence.selection))?.label ?? evidence.selection.kind),
           disclosure.originalDraft ?? (disclosure.regenerateFrom ? '' : disclosure.question), context.refresh)) {
           followBottom.current = true;
           setHiddenDraftToken(grant.token);

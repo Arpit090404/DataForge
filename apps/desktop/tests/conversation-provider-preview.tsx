@@ -39,6 +39,9 @@ const attachments: ContextOption[] = [
   { selection: { kind: 'analytical_result', id: 'result' }, label: 'Regional totals' },
 ];
 const savedContext = new Map<string, ContextSelection[]>();
+const persistentContext = new Map<string, ContextSelection[]>();
+const persistentRevision = new Map<string, number>();
+if (fixtureMode.has('persistent-race')) persistentContext.set(id, [{ kind: 'dataset', id: 'dataset' }]);
 if (fixtureMode.has('sent-attachment')) savedContext.set(id, [{ kind: 'notebook_cell', id: 'cell' }]);
 if (fixtureMode.has('preflight')) savedContext.set(id, [{ kind: 'notebook_cell', id: 'cell' }]);
 if (fixtureMode.has('attachment-wrap')) savedContext.set(id, attachments.map(item => item.selection));
@@ -50,6 +53,16 @@ if (synthesisMode) savedContext.set(id, [{ kind: 'analytical_result', id: 'resul
 let contextRevision = 0;
 const selectedContext = (owner: string) => (savedContext.get(owner) ?? []).map(selection =>
   attachments.find(item => contextKey(item.selection) === contextKey(selection)) ?? { selection, label: 'Removed dataset', status: 'missing' });
+const persistentState = (owner: string) => ({ revision: persistentRevision.get(owner) ?? 0, limit: 8,
+  selected: (persistentContext.get(owner) ?? []).map(selection => {
+    const option = attachments.find(item => contextKey(item.selection) === contextKey(selection));
+    return { selection, source_revision: 'a'.repeat(64), current_status: fixtureMode.has('persistent-changed') ? 'changed'
+      : option?.status ?? 'missing', label: option?.label ?? 'Missing project record', detail: option?.detail ?? null };
+  }) });
+const requestContext = (owner: string) => {
+  const all = [...persistentState(owner).selected.map(item => ({ ...item, status: item.current_status })), ...selectedContext(owner)];
+  return all.filter((item, index) => all.findIndex(other => contextKey(other.selection) === contextKey(item.selection)) === index);
+};
 let messages: ConversationMessage[] = [];
 let turns: ConversationTurn[] = [];
 const evidenceId = `EV-chat-${'a'.repeat(64)}`;
@@ -368,6 +381,30 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
         return { result_id: proposals[0].result_id, notebooks: [{ notebook_id: 'notebook-1', block_id: 'block-1' }] };
       }
       case 'get_conversation_context_state_v1': return { selected: selectedContext(String(args?.id)), limit: 8 };
+      case 'list_persistent_conversation_context_v1': {
+        if (fixtureMode.has('persistent-race') && args?.id === id) await new Promise(resolve => setTimeout(resolve, 250));
+        return persistentState(String(args?.id));
+      }
+      case 'add_persistent_conversation_context_v1':
+      case 'remove_persistent_conversation_context_v1': {
+        const owner = String(args?.id);
+        const current = persistentState(owner);
+        if (args?.projectId !== projectId || args?.expectedRevision !== current.revision) throw Error('Persistent context revision or owner changed');
+        const selection = args.selection as ContextSelection;
+        const old = persistentContext.get(owner) ?? [];
+        const next = command === 'remove_persistent_conversation_context_v1'
+          ? old.filter(item => contextKey(item) !== contextKey(selection))
+          : old.some(item => contextKey(item) === contextKey(selection)) ? old : [...old, selection];
+        persistentContext.set(owner, next);
+        persistentRevision.set(owner, current.revision + 1);
+        contextRevision++;
+        return persistentState(owner);
+      }
+      case 'resolve_persistent_conversation_context_v1': {
+        const item = persistentState(String(args?.id)).selected.find(item => contextKey(item.selection) === contextKey(args?.selection as ContextSelection));
+        if (!item) throw Error('Persistent resource missing');
+        return { ...item, snapshot: { status: item.current_status } };
+      }
       case 'get_conversation_turn_evidence_v1': return planProgressMode || synthesisMode ? [{ evidence_id: evidenceId,
         selection: { kind: 'analytical_result', id: 'result' }, current_status: 'current',
         snapshot: { status: 'current', name: 'Regional totals', limitations: [], table: resultPreview } }]
@@ -396,7 +433,7 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
         if (fixtureMode.has('blocked')) {
           throw { code: 'conversation_provider_unverified', message: 'Codex Chat is unavailable until this installation has been verified.' };
         }
-        const evidence = selectedContext(String(args?.id)).map(item => ({ ...item, limitations: ['record_truncated_by_context_budget'] }));
+        const evidence = requestContext(String(args?.id)).map(item => ({ ...item, limitations: ['record_truncated_by_context_budget'] }));
         if (planStepMode && args?.mode === 'step_proposal' && args?.targetStepId !== 'step-2') throw Error('Wrong plan step disclosure');
         const markdown = args?.mode === 'synthesis'
           ? `## Investigation synthesis\n${planState.objective}\nPlan revision ID: revision-1\nCompleted step: step-1\n${evidence.map(item => item.label).join('\n')}\n${args.text}`
@@ -493,7 +530,7 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
 function Preview() {
   const conversations = useConversations(projectId, 1, error => { throw error; });
   return <div className="flex h-screen flex-col">
-    {(fixtureMode.has('attachments') || fixtureMode.has('result-delivery') || fixtureMode.has('chart-result') || fixtureMode.has('chart-time') || planSwitchMode) && <div>
+    {(fixtureMode.has('attachments') || fixtureMode.has('persistent-context') || fixtureMode.has('persistent-race') || fixtureMode.has('result-delivery') || fixtureMode.has('chart-result') || fixtureMode.has('chart-time') || planSwitchMode) && <div>
       <button type="button" onClick={() => conversations.open(id)}>Open first</button>
       <button type="button" onClick={() => conversations.open(other.id)}>Open second</button>
     </div>}
@@ -577,6 +614,48 @@ if (fixtureMode.has('verify')) {
     (await waitFor('request new disclosure', () => !button('Send to Codex')?.disabled && button('Send to Codex'))).click();
     await waitFor('new disclosure without removed attachment', () => document.querySelector('pre[aria-label="Message to send"]')?.textContent === question);
     check(button('Authorize and send')?.disabled, 'New request reused a previous approval');
+  }
+
+  async function verifyPersistent(composer: HTMLTextAreaElement) {
+    const controls = document.querySelector<HTMLElement>('.chat-composer-controls');
+    check(controls && controls.scrollWidth <= controls.clientWidth, 'Compact composer overflowed at narrow width');
+    const sourceButton = () => button('Conversation sources, 0 selected') ?? button('Conversation sources, 1 selected');
+    (await waitFor('source selector', sourceButton)).click();
+    const search = await waitFor('source search', () => document.querySelector<HTMLInputElement>('input[aria-label="Search conversation sources"]'));
+    type(search, 'sale');
+    search.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+    const option = await waitFor('searchable source', () => [...document.querySelectorAll<HTMLElement>('[role="option"]')]
+      .find(item => item.textContent?.includes('Sales.csv')));
+    option.click();
+    await waitFor('saved persistent source', () => button('Conversation sources, 1 selected'));
+    if (fixtureMode.has('persistent-changed')) {
+      check(document.querySelector('.chat-sources-status')?.textContent?.includes('Changed'), 'Changed revision status is hidden');
+    }
+    check(!document.querySelector('[aria-label="Attached context"]'), 'Persistent source appeared as a one-turn attachment');
+    button('Ask')?.click();
+    button('Analyze')?.click();
+    button('Ask')?.click();
+    check(!!button('Conversation sources, 1 selected'), 'Mode switch lost saved source');
+    button('Open second')?.click();
+    await waitFor('second conversation', () => document.querySelector('#chat-title')?.textContent === other.title);
+    check(!!button('Conversation sources, 0 selected'), 'Persistent source leaked into another conversation');
+    button('Open first')?.click();
+    await waitFor('first conversation sources restored', () => button('Conversation sources, 1 selected'));
+    type(composer, 'Check the saved source.');
+    (await waitFor('ready to send', () => !button('Send to Codex')?.disabled && button('Send to Codex'))).click();
+    const preview = await waitFor('persistent source in disclosure', () => document.querySelector('pre[aria-label="Message to send"]')?.textContent?.includes('Sales.csv'));
+    check(preview && button('Authorize and send')?.disabled && dispatches === 0, 'Persistent context bypassed per-turn disclosure');
+    check(document.querySelectorAll('[role="dialog"] input[type="checkbox"]').length === 2, 'Per-turn consent controls missing');
+  }
+
+  async function verifyPersistentRace() {
+    button('Open second')?.click();
+    await waitFor('second conversation opened', () => document.querySelector('#chat-title')?.textContent === other.title);
+    await waitFor('second context loaded', () => button('Conversation sources, 0 selected'));
+    await new Promise(resolve => setTimeout(resolve, 350));
+    check(!!button('Conversation sources, 0 selected'), 'Late first-conversation context leaked into second');
+    button('Open first')?.click();
+    await waitFor('first context restored', () => button('Conversation sources, 1 selected'));
   }
 
   void (async () => {
@@ -1298,6 +1377,8 @@ if (fixtureMode.has('verify')) {
       button('Ask')?.click();
       return;
     }
+    if (fixtureMode.has('persistent-race')) return verifyPersistentRace();
+    if (fixtureMode.has('persistent-context')) return verifyPersistent(composer);
     if (fixtureMode.has('attachments')) return verifyAttachments(composer);
     if (fixtureMode.has('analyze') || bigmartMode) {
       button('Analyze')?.click();

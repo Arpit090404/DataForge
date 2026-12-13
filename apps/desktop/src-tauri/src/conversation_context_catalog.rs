@@ -69,6 +69,22 @@ fn selection_kind(selection: &Selection) -> &'static str {
     }
 }
 
+pub(super) fn label_for(conn: &rusqlite::Connection, project_id: &str, item: &Selection) -> Result<(String, Option<String>)> {
+    let sql = format!("{CATALOG} SELECT label,detail FROM options WHERE kind=?2 AND id=?3 LIMIT 1");
+    let label = conn.query_row(&sql, params![project_id, selection_kind(item), item.id()], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+    }).optional().map_err(|_| storage_error())?;
+    Ok(label.unwrap_or_else(|| {
+        let kind = match item {
+            Selection::Dataset { .. } => "Missing dataset",
+            Selection::NotebookCell { .. } => "Missing Notebook cell",
+            Selection::RetainedOutput { .. } => "Missing retained output",
+            Selection::AnalyticalResult { .. } => "Missing session result",
+        };
+        (kind.to_owned(), Some(item.id()[..8].to_owned()))
+    }))
+}
+
 fn from_row(row: &Row<'_>) -> rusqlite::Result<ContextOption> {
     let id = row.get(1)?;
     let selection = match row.get::<_, String>(0)?.as_str() {

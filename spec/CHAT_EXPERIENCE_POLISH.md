@@ -1,6 +1,6 @@
 # Phase 9 — Chat Experience Polish
 
-**Status:** ADR 0015's design defaults are accepted. H1's host-only persistent-context foundation is implemented in schema 31; scoped grants, provider use of persistent selections, and frontend management remain pending. Phase 7 and 8 disclosure, admission, and operation approvals remain active. Complete Phase 8.7 acceptance before enabling the new authorization path. Notebook 2.0 follows this phase.
+**Status:** ADR 0015's design defaults are accepted. Schema 31 persistent context now has a compact Chat selector and participates in exact request preparation; scoped grants remain pending. Phase 7 and 8 per-turn disclosure, admission, and operation approvals remain active. Complete Phase 8.7 acceptance before enabling the new authorization path. Notebook 2.0 follows this phase.
 
 ## Purpose
 
@@ -54,12 +54,12 @@ Existing conversations migrate with **no standing authorization**. Preserve sche
 
 | Slice | Owner | Small deliverable and proof |
 | --- | --- | --- |
-| H1 — host foundation implemented | Rust host | Schema 31 keeps persistent selections separate from schema 18 one-turn attachments and pins. Host list/add/remove/resolve commands use stable typed IDs, revision checks, and current/missing/changed/stale status. Focused migration, reopen, isolation, and disclosure-separation tests pass. Frontend use and provider inclusion remain pending. |
+| H1 — host foundation and request integration implemented | Rust host | Schema 31 keeps persistent selections separate from schema 18 one-turn attachments and pins. Host list/add/remove/resolve commands use stable typed IDs and revision checks. Request preparation merges and deduplicates both lists under the existing eight-record and byte limits, and the claim rechecks the exact payload and pins. Local notes use only one-turn attachments. Scoped grants remain pending. |
 | H2 | Rust host | Grant table, exact validated scope, 8-hour/20-claim ceilings, attestation and session identity. Test forged/foreign scope, expiry, cap, and no migrated authority. |
 | H3 | Rust host | Project-close, restart reconciliation, explicit, superseding, and provider/config-change revocation. Test claim/revoke races and crash before the revocation write. |
 | H4 | Rust host | Exact payload snapshot and single-use claim with context/source/purpose/plan checks; consume grant and investigation budgets atomically. Test expanded exposure, changed revisions, duplicate/failed/uncertain claims, and immutable pins. |
 | H5 | Rust host | Silent fresh subscription admission immediately before dispatch; verify native route, usage, purchased credits and attestation. Test denial without claim, changed provider/configuration, no retry, and existing provider-slot enforcement. |
-| F1 | React frontend | Persistent context manager and separate one-turn additions using host state; show stale/blocked items and keep chips across sends/reopen. Rendered keyboard and narrow-layout fixtures. |
+| F1 — compact selector implemented | React frontend | Popover and searchable multi-select manage persistent records through schema 31 commands. Changed/stale/missing/unverifiable status, per-conversation loading and mutations, separate one-turn chips, exact disclosure, and 900 px rendered fixtures are verified. Native WebView2 acceptance remains pending. |
 | F2 | React frontend | Explicit grant creation, scope review, status, revoke and renew controls; exact one-turn disclosure fallback and a visible per-turn payload record. Fixtures for expanded exposure, attestation loss, expiry, and denial. |
 | F3 | React frontend | Unified message states and Plan/Trace presentation from genuine host events only; preserve inline proposal approval and separate Run. Rendered and reduced-motion fixtures. |
 | A1 | Integration | Migration, authorization, concurrency, cancellation/recovery, and native WebView2 acceptance with synthetic data. Live inference requires separate authorization. |

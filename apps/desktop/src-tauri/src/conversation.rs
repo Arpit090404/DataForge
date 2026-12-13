@@ -413,7 +413,7 @@ pub(super) fn save_message(
     }
     let turn_id = Uuid::new_v4().to_string();
     let timestamp = now();
-    let evidence = context::assemble(&tx, project_id, id, 24 * 1024)?;
+    let evidence = context::assemble_temporary(&tx, project_id, id, 24 * 1024)?;
     tx.execute(
         "INSERT INTO conversation_turns(id, conversation_id, sequence, status, created_at, updated_at)
          SELECT ?1,?2,COALESCE(MAX(sequence), 0) + 1,'local_only',?3,?3

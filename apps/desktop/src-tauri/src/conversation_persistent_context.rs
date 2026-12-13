@@ -20,6 +20,8 @@ pub(crate) struct PersistentItem {
     selection: Selection,
     source_revision: String,
     current_status: String,
+    label: String,
+    detail: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -82,11 +84,20 @@ fn status(snapshot: &Value, saved_revision: &str, current_revision: &str) -> Str
 fn resolve_entry(conn: &Connection, project_id: &str, entry: Entry) -> Result<ResolvedResource> {
     let snapshot = records::resolve(conn, project_id, &entry.selection)?;
     let revision = source_revision(&entry.selection, &snapshot)?;
+    let (label, detail) = super::catalog::label_for(conn, project_id, &entry.selection)?;
     Ok(ResolvedResource {
         item: PersistentItem { selection: entry.selection, source_revision: entry.source_revision.clone(),
-            current_status: status(&snapshot, &entry.source_revision, &revision) },
+            current_status: status(&snapshot, &entry.source_revision, &revision), label, detail },
         snapshot,
     })
+}
+
+pub(super) fn selected(conn: &Connection, id: &str) -> Result<Vec<(Selection, String)>> {
+    Ok(read(conn, id)?.1.into_iter().map(|entry| (entry.selection, entry.source_revision)).collect())
+}
+
+pub(super) fn current_status(snapshot: &Value, selection: &Selection, saved_revision: &str) -> Result<String> {
+    Ok(status(snapshot, saved_revision, &source_revision(selection, snapshot)?))
 }
 
 fn state(conn: &Connection, project_id: &str, id: &str) -> Result<PersistentState> {
@@ -211,9 +222,12 @@ mod tests {
         assert!(super::super::get(&fixture.path, &fixture.project_id, &fixture.conversation_id).unwrap().is_empty());
         let conn = crate::db(&fixture.path).unwrap();
         let outbound = super::super::assemble(&conn, &fixture.project_id, &fixture.conversation_id, 24 * 1024).unwrap();
-        assert!(outbound.pins.is_empty() && outbound.markdown.is_empty());
+        assert_eq!(outbound.pins.len(), 1);
+        assert!(outbound.markdown.contains(&outbound.pins[0].evidence_id));
 
         super::super::set(&fixture.path, &fixture.project_id, &fixture.conversation_id, vec![selection.clone()]).unwrap();
+        let deduplicated = super::super::assemble(&conn, &fixture.project_id, &fixture.conversation_id, 24 * 1024).unwrap();
+        assert_eq!(deduplicated.pins.len(), 1);
         conversation::save_message(&fixture.path, &fixture.project_id, &fixture.conversation_id,
             &Uuid::new_v4().to_string(), "Keep this as a local note").unwrap();
         assert!(super::super::get(&fixture.path, &fixture.project_id, &fixture.conversation_id).unwrap().is_empty());
@@ -230,6 +244,8 @@ mod tests {
 
         fs::write(&csv, "category,amount\nA,19\n").unwrap();
         assert_eq!(list(&fixture.path, &fixture.project_id, &fixture.conversation_id).unwrap().selected[0].current_status, "stale");
+        let changed = super::super::assemble(&conn, &fixture.project_id, &fixture.conversation_id, 24 * 1024).unwrap();
+        assert_eq!(changed.pins[0].snapshot["status"], "stale");
         let old = super::super::get_evidence_views(&fixture.path, &fixture.project_id,
             &fixture.conversation_id, &turn_id).unwrap();
         assert_eq!(old[0].pin.snapshot, pinned);
@@ -260,6 +276,10 @@ mod tests {
         assert_eq!(remove(&fixture.path, &fixture.project_id, &fixture.conversation_id, cell.clone(), 0).unwrap_err().code, "persistent_context_changed");
         conn.execute("UPDATE notebook_blocks SET content='Changed' WHERE id=?1", [cell.id()]).unwrap();
         assert_eq!(list(&fixture.path, &fixture.project_id, &fixture.conversation_id).unwrap().selected[0].current_status, "changed");
+        let disclosure = super::super::assemble(&conn, &fixture.project_id, &fixture.conversation_id, 24 * 1024).unwrap();
+        assert_eq!(disclosure.pins[0].snapshot["status"], "changed");
+        assert!(disclosure.pins[0].snapshot["limitations"].as_array().unwrap()
+            .contains(&json!("persistent_source_revision_changed")));
         let refreshed = add(&fixture.path, &fixture.project_id, &fixture.conversation_id, cell.clone(), 1).unwrap();
         assert_eq!(refreshed.revision, 2);
         assert_eq!(refreshed.selected[0].current_status, "current");
@@ -279,5 +299,19 @@ mod tests {
         crate::open_project_inner(fixture.path.to_str().unwrap()).unwrap();
         assert!(list(&fixture.path, &fixture.project_id, &fixture.conversation_id).unwrap().selected.is_empty());
         assert_eq!(super::super::get(&fixture.path, &fixture.project_id, &fixture.conversation_id).unwrap(), vec![selection]);
+    }
+
+    #[test]
+    fn local_note_does_not_pin_persistent_sources_without_temporary_attachment() {
+        let fixture = Fixture::new();
+        let (selection, _) = fixture.dataset();
+        add(&fixture.path, &fixture.project_id, &fixture.conversation_id, selection, 0).unwrap();
+        conversation::save_message(&fixture.path, &fixture.project_id, &fixture.conversation_id,
+            &Uuid::new_v4().to_string(), "Local note without a message attachment").unwrap();
+        let conn = crate::db(&fixture.path).unwrap();
+        let turn_id: String = conn.query_row("SELECT id FROM conversation_turns WHERE conversation_id=?1",
+            [&fixture.conversation_id], |row| row.get(0)).unwrap();
+        assert!(super::super::get_pins(&fixture.path, &fixture.project_id, &fixture.conversation_id, &turn_id).unwrap().is_empty());
+        assert_eq!(list(&fixture.path, &fixture.project_id, &fixture.conversation_id).unwrap().selected.len(), 1);
     }
 }

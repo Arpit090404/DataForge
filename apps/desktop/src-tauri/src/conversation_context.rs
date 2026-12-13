@@ -186,22 +186,39 @@ impl Pin {
 }
 
 pub(super) fn assemble(conn: &Connection, project_id: &str, id: &str, available: usize) -> Result<EvidenceContext> {
-    assemble_inner(conn, None, project_id, id, available, false)
+    assemble_inner(conn, None, project_id, id, available, false, true)
+}
+
+pub(super) fn assemble_temporary(conn: &Connection, project_id: &str, id: &str, available: usize) -> Result<EvidenceContext> {
+    assemble_inner(conn, None, project_id, id, available, false, false)
 }
 
 pub(super) fn assemble_for_analysis(conn: &Connection, project: &Path, project_id: &str, id: &str,
     available: usize) -> Result<EvidenceContext> {
-    assemble_inner(conn, Some(project), project_id, id, available, true)
+    assemble_inner(conn, Some(project), project_id, id, available, true, true)
 }
 
 pub(super) fn assemble_for_plan(conn: &Connection, project: &Path, project_id: &str, id: &str,
     available: usize) -> Result<EvidenceContext> {
-    assemble_inner(conn, Some(project), project_id, id, available, false)
+    assemble_inner(conn, Some(project), project_id, id, available, false, true)
 }
 
 fn assemble_inner(conn: &Connection, analysis_project: Option<&Path>, project_id: &str, id: &str,
-    available: usize, require_dataset: bool) -> Result<EvidenceContext> {
-    let (revision, selected) = read(conn, id)?;
+    available: usize, require_dataset: bool, include_persistent: bool) -> Result<EvidenceContext> {
+    let (revision, temporary) = read(conn, id)?;
+    let persistent = if include_persistent { persistent::selected(conn, id)? } else { Vec::new() };
+    let mut selected = Vec::new();
+    let mut revisions = std::collections::HashMap::new();
+    for (selection, source_revision) in persistent {
+        revisions.insert(selection.clone(), source_revision);
+        selected.push(selection);
+    }
+    for selection in temporary {
+        if !revisions.contains_key(&selection) { selected.push(selection); }
+    }
+    if selected.len() > MAX_SELECTIONS {
+        return Err(error("conversation_context_limit", "Use up to eight distinct persistent and one-turn records together."));
+    }
     let mut evidence = EvidenceContext { revision, ..EvidenceContext::default() };
     if selected.is_empty() {
         return if require_dataset {
@@ -217,6 +234,15 @@ fn assemble_inner(conn: &Connection, analysis_project: Option<&Path>, project_id
     let mut eligible_datasets = 0;
     for selection in selected {
         let mut snapshot = records::resolve(conn, project_id, &selection)?;
+        if let Some(saved_revision) = revisions.get(&selection) {
+            let status = persistent::current_status(&snapshot, &selection, saved_revision)?;
+            if status == "changed" {
+                snapshot["status"] = json!("changed");
+                if let Some(limitations) = snapshot["limitations"].as_array_mut() {
+                    limitations.push(json!("persistent_source_revision_changed"));
+                }
+            }
+        }
         if let (Some(project), Selection::Dataset { id }) = (analysis_project, &selection) {
             if snapshot["status"] == "current" {
                 if snapshot["cached_schema"].is_null() {

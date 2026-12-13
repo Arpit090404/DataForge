@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type RefObject } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { Check, FileCode2, FileSpreadsheet, NotebookPen, Plus, Table2, X } from 'lucide-react';
-import { contextKey, contextKinds, contextNotices, type ContextCatalog, type ContextOption, type ContextState } from './chatContext';
+import { contextKey, contextKinds, contextNotices, type ContextCatalog, type ContextOption, type ContextSelection, type ContextState } from './chatContext';
 import { Attachment, AttachmentAction, AttachmentActions, AttachmentContent, AttachmentDescription, AttachmentGroup, AttachmentMedia, AttachmentTitle } from './components/ui/attachment';
 import { Badge } from './components/ui/badge';
 import { Button } from './components/ui/button';
@@ -36,10 +36,11 @@ export function ChatContextAttachments({ items, disabled, onRemove }: {
   </AttachmentGroup>;
 }
 
-export function ChatContextPicker({ projectId, id, context, pending, ready, error, returnFocus, onRetry, onToggle, onClose }: {
+export function ChatContextPicker({ projectId, id, context, persistentSelections, pending, ready, error, returnFocus, onRetry, onToggle, onClose }: {
   projectId: string;
   id: string;
   context?: ContextState;
+  persistentSelections?: ContextSelection[];
   pending: boolean;
   ready: boolean;
   error?: string;
@@ -65,7 +66,9 @@ export function ChatContextPicker({ projectId, id, context, pending, ready, erro
   }, [projectId, id, query, retry]);
 
   const selected = new Map(context?.selected.map(item => [contextKey(item.selection), item]));
-  const atLimit = !!context && selected.size >= context.limit;
+  const persistentKeys = new Set((persistentSelections ?? []).map(contextKey));
+  const combinedCount = new Set([...selected.keys(), ...persistentKeys]).size;
+  const atLimit = !!context && combinedCount >= context.limit;
   const catalog = results?.query === query ? results.catalog : undefined;
   const items = new Map(catalog?.items.map(item => [contextKey(item.selection), item]));
   const text = query.trim().toLowerCase();
@@ -104,7 +107,7 @@ export function ChatContextPicker({ projectId, id, context, pending, ready, erro
                 return <Button key={key} type="button" variant="ghost" className="chat-context-option"
                   aria-label={item.detail ? `${item.label}, ${item.detail}` : item.label}
                   aria-description={notices.join(', ') || undefined}
-                  aria-pressed={checked} disabled={pending || !ready || (atLimit && !checked)} onClick={() => onToggle(item)}>
+                  aria-pressed={checked} disabled={pending || !ready || (atLimit && !checked && !persistentKeys.has(key))} onClick={() => onToggle(item)}>
                   {checked ? <Check aria-hidden="true"/> : <Plus aria-hidden="true"/>}
                   <span className="chat-context-option-copy">
                     <span className="truncate" title={item.label}>{item.label}</span>
@@ -119,7 +122,7 @@ export function ChatContextPicker({ projectId, id, context, pending, ready, erro
         {catalog?.has_more && <p role="status">More records are available. Narrow your search to find them.</p>}
       </DialogBody>
       <DialogFooter>
-        {context && <span className="chat-context-count" role="status">{selected.size} of {context.limit} attached{atLimit ? ' · Limit reached' : ''}</span>}
+        {context && <span className="chat-context-count" role="status">{selected.size} one-turn · {combinedCount} of {context.limit} total{atLimit ? ' · Limit reached' : ''}</span>}
         <Button type="button" variant="primary" disabled={pending} onClick={onClose}>Done</Button>
       </DialogFooter>
     </DialogContent>
