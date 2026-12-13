@@ -1,6 +1,5 @@
-//! Dormant host ledger for ADR 0015. The provider dispatch path still requires its
-//! existing exact, single-use per-turn disclosure. No command issues these grants yet.
-#![allow(dead_code)] // Claim/consent entry points remain dormant until dispatch integration.
+//! Host ledger for ADR 0015. The frontend still uses exact per-turn disclosure;
+//! no frontend command issues or silently uses a scoped grant yet.
 use std::{path::{Path, PathBuf}, sync::{Arc, Mutex}};
 
 use chrono::{DateTime, Duration, Utc};
@@ -30,6 +29,7 @@ impl ProjectSession {
     }
 
     pub(crate) fn path(&self) -> &Path { &self.path }
+    pub(crate) fn project_id(&self) -> &str { &self.project_id }
 
     /// Invalidate memory before attempting the durable revocation write. A failed
     /// write cannot make this session usable again.
@@ -38,12 +38,12 @@ impl ProjectSession {
         *live = false;
         let conn = db(&self.path)?;
         conn.execute("UPDATE conversation_scoped_grants SET status='revoked',revoked_at=?1,revocation_reason='project_closed'
-            WHERE project_id=?2 AND session_id=?3 AND status='active'", params![now(), self.project_id, self.id])
+            WHERE project_id=?2 AND session_id=?3 AND status IN ('active','exhausted')", params![now(), self.project_id, self.id])
             .map_err(|_| storage_error())?;
         Ok(())
     }
 
-    fn guard(&self) -> Result<std::sync::MutexGuard<'_, bool>> {
+    pub(crate) fn guard(&self) -> Result<std::sync::MutexGuard<'_, bool>> {
         let guard = self.live.lock().map_err(|_| storage_error())?;
         if !*guard { return Err(denied()); }
         Ok(guard)
@@ -66,7 +66,7 @@ impl ProviderBinding {
     /// Only a freshly admitted native diagnostic can create a production binding.
     /// The harness identity includes the Codex binary, version and credential store;
     /// the configuration digest identifies the enforced read-only launch profile.
-    pub(super) fn verified(diagnostic: &crate::audit::advisory::codex::Diagnostic,
+    pub(crate) fn verified(diagnostic: &crate::audit::advisory::codex::Diagnostic,
         model: &str, effort: &str, service_tier: &str) -> Result<Self> {
         let identity = crate::audit::advisory::codex::chat_admission(diagnostic, model)?;
         if !matches!(effort, "low" | "medium" | "high") || service_tier != "auto" { return Err(denied()); }
@@ -80,9 +80,9 @@ impl ProviderBinding {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ResourceScope {
-    pub(super) selection: Selection,
-    pub(super) source_revision: String,
-    pub(super) projection: String,
+    pub(crate) selection: Selection,
+    pub(crate) source_revision: String,
+    pub(crate) projection: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -96,15 +96,31 @@ pub(super) struct Scope {
     pub(super) resources: Vec<ResourceScope>,
 }
 
+#[derive(Debug)]
 pub(super) struct Grant {
     pub(super) id: String,
     pub(super) scope: Scope,
     pub(super) claims: i64,
-    pub(super) limit: i64,
-    pub(super) expires_at: String,
 }
 
-fn denied() -> crate::AppError { error("conversation_grant_unavailable", "Conversation authorization is unavailable or changed. Review it again.") }
+pub(super) fn check_prepared(grant: &Grant, provider: &ProviderBinding, purpose: &str,
+    investigation: Option<&str>, history_policy: &str, resources: &[ResourceScope]) -> Result<()> {
+    if &grant.scope.provider != provider || !grant.scope.purposes.iter().any(|p| p == purpose)
+        || grant.scope.investigation_id.as_deref() != investigation
+        || grant.scope.history_policy != history_policy || resources.len() > grant.scope.resources.len()
+        || resources.iter().any(|resource| !grant.scope.resources.contains(resource)) { return Err(denied()); }
+    Ok(())
+}
+
+fn denied() -> crate::AppError { error("conversation_grant_consent_required", "Review conversation authorization for this exact request.") }
+fn unavailable(status: &str) -> crate::AppError {
+    match status {
+        "expired" => error("conversation_grant_expired", "Conversation authorization expired. Review and renew it."),
+        "revoked" => error("conversation_grant_revoked", "Conversation authorization was revoked. Review it again."),
+        "exhausted" => error("conversation_grant_insufficient", "Conversation authorization has no requests left. Review a renewal."),
+        _ => denied(),
+    }
+}
 fn expire(conn: &Connection) -> Result<()> {
     conn.execute("UPDATE conversation_scoped_grants SET status='expired',revoked_at=?1,revocation_reason='expired'
         WHERE status='active' AND expires_at<=?1", [now()]).map_err(|_| storage_error())?;
@@ -167,7 +183,7 @@ pub(crate) fn create_tables(conn: &Connection) -> Result<()> {
 
 pub(crate) fn recover(conn: &Connection) -> Result<()> {
     conn.execute("UPDATE conversation_scoped_grants SET status='revoked',revoked_at=?1,revocation_reason='app_restart'
-        WHERE status='active'", [now()]).map_err(|_| storage_error())?;
+        WHERE status IN ('active','exhausted')", [now()]).map_err(|_| storage_error())?;
     Ok(())
 }
 
@@ -189,14 +205,14 @@ pub(super) fn issue(session: &ProjectSession, conversation_id: &str, scope: &Sco
     let scope_digest = digest(scope_json.as_bytes());
     if scope_json.len() > 8192 { return Err(denied()); }
     tx.execute("UPDATE conversation_scoped_grants SET status='revoked',revoked_at=?1,revocation_reason='superseded'
-        WHERE project_id=?2 AND conversation_id=?3 AND session_id=?4 AND status='active'",
+        WHERE project_id=?2 AND conversation_id=?3 AND session_id=?4 AND status IN ('active','exhausted')",
         params![created.to_rfc3339(), session.project_id, conversation_id, session.id]).map_err(|_| storage_error())?;
     tx.execute("INSERT INTO conversation_scoped_grants VALUES (?1,1,?2,?3,?4,?5,?6,?7,?8,?9,0,?10,'active',NULL,NULL)",
         params![id, session.project_id, conversation_id, session.id, scope_json, scope_digest,
             created.to_rfc3339(), expires.to_rfc3339(), claim_limit, created.to_rfc3339()])
         .map_err(|_| storage_error())?;
     tx.commit().map_err(|_| storage_error())?;
-    Ok(Grant { id, scope: scope.clone(), claims: 0, limit: claim_limit, expires_at: expires.to_rfc3339() })
+    Ok(Grant { id, scope: scope.clone(), claims: 0 })
 }
 
 fn load(tx: &Connection, session: &ProjectSession, conversation_id: &str, id: &str) -> Result<(Grant, String)> {
@@ -206,18 +222,21 @@ fn load(tx: &Connection, session: &ProjectSession, conversation_id: &str, id: &s
             Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?,r.get(8)?,r.get(9)?)))
         .optional().map_err(|_| storage_error())?;
     let Some((version,json,scope_hash,status,claims,limit,expires,attested,project,session_id)) = row else { return Err(denied()); };
-    if version != 1 || status != "active" || project != session.project_id || session_id != session.id
-        || claims >= limit || limit > MAX_CLAIMS || digest(json.as_bytes()) != scope_hash { return Err(denied()); }
+    if version != 1 || project != session.project_id || session_id != session.id
+        || limit > MAX_CLAIMS || digest(json.as_bytes()) != scope_hash { return Err(denied()); }
+    if status != "active" { return Err(unavailable(&status)); }
+    if claims >= limit { return Err(unavailable("exhausted")); }
     let scope: Scope = serde_json::from_str(&json).map_err(|_| denied())?;
     validate_scope(&scope)?;
     let expiry = DateTime::parse_from_rfc3339(&expires).map_err(|_| denied())?;
     let attestation = DateTime::parse_from_rfc3339(&attested).map_err(|_| denied())?;
     let created: String = tx.query_row("SELECT created_at FROM conversation_scoped_grants WHERE id=?1",[id],|r|r.get(0)).map_err(|_| storage_error())?;
     let creation = DateTime::parse_from_rfc3339(&created).map_err(|_| denied())?;
-    if expiry <= Utc::now() || expiry > creation + Duration::hours(MAX_HOURS)
+    if expiry <= Utc::now() { return Err(unavailable("expired")); }
+    if expiry > creation + Duration::hours(MAX_HOURS)
         || attestation < creation || attestation > Utc::now() + Duration::minutes(1) { return Err(denied()); }
     current_resources(tx, &session.project_id, conversation_id, &scope)?;
-    Ok((Grant { id: id.to_owned(), scope, claims, limit, expires_at: expires }, scope_hash))
+    Ok((Grant { id: id.to_owned(), scope, claims }, scope_hash))
 }
 
 pub(super) fn validate(session: &ProjectSession, conversation_id: &str, id: &str, current_provider: &ProviderBinding) -> Result<Grant> {
@@ -238,35 +257,60 @@ pub(super) struct Claim<'a> {
     pub(super) request_id: &'a str,
     pub(super) purpose: &'a str,
     pub(super) investigation_id: Option<&'a str>,
+    pub(super) revision_id: Option<&'a str>,
+    pub(super) revision_digest: Option<&'a str>,
     pub(super) history_policy: &'a str,
     pub(super) resources: &'a [ResourceScope],
     pub(super) payload: &'a str,
     pub(super) evidence_digest: &'a str,
 }
 
+#[cfg(test)]
 pub(super) fn claim(session: &ProjectSession, conversation_id: &str, grant_id: &str,
     current_provider: &ProviderBinding, request: Claim<'_>) -> Result<Grant> {
     let _live = session.guard()?;
     if Uuid::parse_str(request.request_id).is_err() || request.payload.is_empty()
         || request.payload.len() > MAX_PAYLOAD || !valid_digest(request.evidence_digest) { return Err(denied()); }
-    // Planned turns still require the established exact investigation request binding.
-    // CP.4.2/4.3 must join that claim to this ledger before enabling them here.
-    if request.investigation_id.is_some() || matches!(request.purpose, "plan" | "step_proposal" | "progress" | "synthesis") { return Err(denied()); }
+    // Standalone claims are test-only. Planned claims require the existing turn
+    // and plan-budget records in the provider's shared transaction.
+    if request.investigation_id.is_some() { return Err(denied()); }
     let mut conn = super::connected(&session.path, &session.project_id)?;
     expire(&conn)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|_| storage_error())?;
-    summary(&tx, &session.project_id, conversation_id)?;
-    let (grant, scope_digest) = load(&tx, session, conversation_id, grant_id)?;
+    tx.execute("INSERT OR IGNORE INTO conversation_turns(id,conversation_id,sequence,status,created_at,updated_at)
+        SELECT ?1,?2,COALESCE(MAX(sequence),0)+1,'running',?3,?3 FROM conversation_turns WHERE conversation_id=?2",
+        params![request.request_id,conversation_id,now()]).map_err(|_| storage_error())?;
+    let grant = claim_in_tx(&tx,session,conversation_id,grant_id,current_provider,request)?;
+    tx.commit().map_err(|_| storage_error())?;
+    Ok(grant)
+}
+
+pub(super) fn claim_in_tx(tx: &Connection, session: &ProjectSession, conversation_id: &str,
+    grant_id: &str, current_provider: &ProviderBinding, request: Claim<'_>) -> Result<Grant> {
+    if Uuid::parse_str(request.request_id).is_err() || request.payload.is_empty()
+        || request.payload.len() > MAX_PAYLOAD || !valid_digest(request.evidence_digest) { return Err(denied()); }
+    summary(tx, &session.project_id, conversation_id)?;
+    let active: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM conversation_turns
+        WHERE id=?1 AND conversation_id=?2 AND status='running')",
+        params![request.request_id,conversation_id],|r|r.get(0)).map_err(|_| storage_error())?;
+    if !active { return Err(denied()); }
+    let (grant, scope_digest) = load(tx, session, conversation_id, grant_id)?;
     if &grant.scope.provider != current_provider {
         tx.execute("UPDATE conversation_scoped_grants SET status='revoked',revoked_at=?1,revocation_reason='provider_changed' WHERE id=?2 AND status='active'",
             params![now(),grant_id]).map_err(|_| storage_error())?;
-        tx.commit().map_err(|_| storage_error())?;
         return Err(denied());
     }
     if !grant.scope.purposes.iter().any(|p| p == request.purpose)
         || grant.scope.investigation_id.as_deref() != request.investigation_id { return Err(denied()); }
     if grant.scope.history_policy != request.history_policy || request.resources.len() > grant.scope.resources.len()
         || request.resources.iter().any(|resource| !grant.scope.resources.contains(resource)) { return Err(denied()); }
+    if let Some(investigation) = request.investigation_id {
+        crate::investigation::plan::require_bound_request(tx,&session.project_id,conversation_id,
+            request.request_id,investigation,request.purpose,request.revision_id,request.revision_digest)?;
+        let payload_hash: String = tx.query_row("SELECT payload_hash FROM investigation_plan_requests WHERE turn_id=?1",
+            [request.request_id],|r|r.get(0)).map_err(|_| storage_error())?;
+        if payload_hash != digest(request.payload.as_bytes()) { return Err(denied()); }
+    } else if request.revision_id.is_some() || request.revision_digest.is_some() { return Err(denied()); }
     let manifest = serde_json::to_string(request.resources).map_err(|_| denied())?;
     if manifest.len() > 8192 { return Err(denied()); }
     tx.execute("INSERT INTO conversation_scoped_grant_claims VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
@@ -276,8 +320,33 @@ pub(super) fn claim(session: &ProjectSession, conversation_id: &str, grant_id: &
     tx.execute("UPDATE conversation_scoped_grants SET claim_count=claim_count+1,
         status=CASE WHEN claim_count+1>=claim_limit THEN 'exhausted' ELSE status END WHERE id=?1 AND status='active' AND claim_count<claim_limit",[grant_id])
         .map_err(|_| storage_error())?;
-    tx.commit().map_err(|_| storage_error())?;
     Ok(Grant { claims: grant.claims+1, ..grant })
+}
+
+pub(super) fn prelaunch_check(session: &ProjectSession, conversation_id: &str,
+    grant_id: &str, request_id: &str, expected_payload: &str) -> Result<()> {
+    let _live = session.guard()?;
+    let conn = super::connected(&session.path,&session.project_id)?;
+    summary(&conn,&session.project_id,conversation_id)?;
+    let row: Option<(String,String,String)> = conn.query_row(
+        "SELECT status,scope_json,scope_digest FROM conversation_scoped_grants
+         WHERE id=?1 AND project_id=?2 AND conversation_id=?3 AND session_id=?4",
+        params![grant_id,session.project_id,conversation_id,session.id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))
+        .optional().map_err(|_| storage_error())?;
+    let Some((status,json,scope_digest))=row else { return Err(denied()); };
+    if !matches!(status.as_str(),"active"|"exhausted") || digest(json.as_bytes())!=scope_digest { return Err(unavailable(&status)); }
+    let scope: Scope=serde_json::from_str(&json).map_err(|_| denied())?;
+    validate_scope(&scope)?;
+    current_resources(&conn,&session.project_id,conversation_id,&scope)?;
+    let evidence_digest: Option<String>=conn.query_row("SELECT evidence_digest FROM conversation_scoped_grant_claims
+        WHERE request_id=?1 AND grant_id=?2 AND project_id=?3 AND conversation_id=?4 AND payload_digest=?5",
+        params![request_id,grant_id,session.project_id,conversation_id,digest(expected_payload.as_bytes())],|r|r.get(0))
+        .optional().map_err(|_| storage_error())?;
+    let pins: Option<String>=conn.query_row("SELECT payload FROM conversation_evidence_pins WHERE turn_id=?1",
+        [request_id],|r|r.get(0)).optional().map_err(|_| storage_error())?;
+    let expected_evidence=digest(pins.as_deref().unwrap_or("[]").as_bytes());
+    if evidence_digest.as_deref()!=Some(expected_evidence.as_str()) { return Err(denied()); }
+    Ok(())
 }
 
 pub(super) fn revoke(session: &ProjectSession, conversation_id: &str, id: &str, reason: &str) -> Result<()> {
@@ -285,9 +354,10 @@ pub(super) fn revoke(session: &ProjectSession, conversation_id: &str, id: &str, 
     if !matches!(reason, "explicit" | "provider_changed" | "superseded") { return Err(denied()); }
     let conn = super::connected(&session.path, &session.project_id)?;
     summary(&conn, &session.project_id, conversation_id)?;
-    conn.execute("UPDATE conversation_scoped_grants SET status='revoked',revoked_at=?1,revocation_reason=?2
-        WHERE id=?3 AND project_id=?4 AND conversation_id=?5 AND session_id=?6 AND status='active'",
+    let changed=conn.execute("UPDATE conversation_scoped_grants SET status='revoked',revoked_at=?1,revocation_reason=?2
+        WHERE id=?3 AND project_id=?4 AND conversation_id=?5 AND session_id=?6 AND status IN ('active','exhausted')",
         params![now(),reason,id,session.project_id,conversation_id,session.id]).map_err(|_| storage_error())?;
+    if changed==0 { return Err(denied()); }
     Ok(())
 }
 
@@ -319,7 +389,8 @@ mod tests {
     impl Drop for Fixture { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.root); } }
 
     fn request<'a>(id: &'a str) -> Claim<'a> {
-        Claim { request_id: id, purpose: "ask", investigation_id: None, history_policy: "none", resources: &[],
+        Claim { request_id: id, purpose: "ask", investigation_id: None, revision_id:None, revision_digest:None,
+            history_policy: "none", resources: &[],
             payload: "bounded exact request", evidence_digest: "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc" }
     }
 
@@ -348,6 +419,8 @@ mod tests {
         let grant_id = grant.id.clone(); let provider = grant.scope.provider.clone();
         let b = thread::spawn(move || claim(&session,&conversation,&grant_id,&provider,request(&id)).is_ok());
         assert!(a.join().unwrap()); assert!(b.join().unwrap());
+        assert_eq!(validate(&f.session,&f.conversation,&grant.id,&grant.scope.provider).unwrap_err().code,
+            "conversation_grant_insufficient");
         assert!(claim(&f.session,&f.conversation,&grant.id,&grant.scope.provider,request(&Uuid::new_v4().to_string())).is_err());
         let conn = db(f.session.path()).unwrap();
         let count: i64 = conn.query_row("SELECT count(*) FROM conversation_scoped_grant_claims",[],|r|r.get(0)).unwrap();
@@ -362,11 +435,13 @@ mod tests {
         assert!(validate(&f.session,&other,&grant.id,&grant.scope.provider).is_err());
         let mut changed = grant.scope.provider.clone(); changed.model = "another-model".into();
         assert!(validate(&f.session,&f.conversation,&grant.id,&changed).is_err());
-        assert!(validate(&f.session,&f.conversation,&grant.id,&grant.scope.provider).is_err());
+        assert_eq!(validate(&f.session,&f.conversation,&grant.id,&grant.scope.provider).unwrap_err().code,
+            "conversation_grant_revoked");
         let grant = f.issue(20);
         let conn = db(f.session.path()).unwrap();
         conn.execute("UPDATE conversation_scoped_grants SET expires_at='2000-01-01T00:00:00Z' WHERE id=?1",[&grant.id]).unwrap();
-        assert!(validate(&f.session,&f.conversation,&grant.id,&grant.scope.provider).is_err());
+        assert_eq!(validate(&f.session,&f.conversation,&grant.id,&grant.scope.provider).unwrap_err().code,
+            "conversation_grant_expired");
         f.session.close().unwrap();
         assert!(validate(&f.session,&f.conversation,&grant.id,&grant.scope.provider).is_err());
     }
@@ -445,5 +520,24 @@ mod tests {
         let count:i64=conn.query_row("SELECT count(*) FROM conversation_scoped_grant_claims WHERE grant_id=?1",[&grant.id],|r|r.get(0)).unwrap();
         assert_eq!(count,if succeeded {1} else {0});
         assert!(claim(&f.session,&f.conversation,&grant.id,&grant.scope.provider,request(&Uuid::new_v4().to_string())).is_err());
+    }
+
+    #[test]
+    fn explicit_revocation_and_claim_serialize_without_replay() {
+        let f=Fixture::new(); let grant=f.issue(2);
+        let session=f.session.clone(); let conversation=f.conversation.clone();
+        let grant_id=grant.id.clone(); let provider=grant.scope.provider.clone();
+        let worker=thread::spawn(move || {
+            let id=Uuid::new_v4().to_string();
+            claim(&session,&conversation,&grant_id,&provider,request(&id)).is_ok()
+        });
+        revoke(&f.session,&f.conversation,&grant.id,"explicit").unwrap();
+        let succeeded=worker.join().unwrap();
+        let conn=db(f.session.path()).unwrap();
+        let count:i64=conn.query_row("SELECT claim_count FROM conversation_scoped_grants WHERE id=?1",
+            [&grant.id],|r|r.get(0)).unwrap();
+        assert_eq!(count,if succeeded {1} else {0});
+        assert_eq!(validate(&f.session,&f.conversation,&grant.id,&grant.scope.provider).unwrap_err().code,
+            "conversation_grant_revoked");
     }
 }

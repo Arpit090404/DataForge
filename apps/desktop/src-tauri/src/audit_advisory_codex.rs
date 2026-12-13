@@ -830,7 +830,7 @@ fn guarded_exec_command(diagnostic: &Diagnostic, selected_model: &str, scratch: 
 }
 
 #[cfg(test)]
-pub(super) fn synthetic_diagnostic(account: Option<&str>, harness: &str, model: &str, blocked: Option<BlockReason>) -> Diagnostic {
+pub(crate) fn synthetic_diagnostic(account: Option<&str>, harness: &str, model: &str, blocked: Option<BlockReason>) -> Diagnostic {
     Diagnostic {
         installed: true, version: Some("0.172.0".into()), authentication: Authentication::Chatgpt,
         route: Route::NativeChatgpt, restrictive_options_verified: true, global_instructions_present: false,
