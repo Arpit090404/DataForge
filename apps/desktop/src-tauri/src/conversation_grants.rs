@@ -1,6 +1,5 @@
-//! Host ledger for ADR 0015. The frontend still uses exact per-turn disclosure;
-//! no frontend command issues or silently uses a scoped grant yet.
-use std::{path::{Path, PathBuf}, sync::{Arc, Mutex}};
+//! Host ledger and consent lifecycle for ADR 0015 conversation authorization.
+use std::{path::{Path, PathBuf}, sync::{Arc, Mutex}, time::{Duration as StdDuration, Instant}};
 
 use chrono::{DateTime, Duration, Utc};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
@@ -14,6 +13,43 @@ use crate::{db, error, now, storage_error, Result};
 const MAX_HOURS: i64 = 8;
 const MAX_CLAIMS: i64 = 20;
 const MAX_PAYLOAD: usize = 128 * 1024;
+const REVIEW_TTL: StdDuration = StdDuration::from_secs(300);
+
+struct Review {
+    token: String,
+    session: ProjectSession,
+    conversation_id: String,
+    scope: Scope,
+    expires: Instant,
+}
+static REVIEW: Mutex<Option<Review>> = Mutex::new(None);
+
+#[derive(Serialize)]
+pub(crate) struct ScopePreview {
+    token: String,
+    model: String,
+    purposes: Vec<String>,
+    investigation_id: Option<String>,
+    history_policy: String,
+    resources: Vec<ResourceScope>,
+    hours: i64,
+    request_limit: i64,
+    expires_in_seconds: u64,
+}
+
+#[derive(Serialize)]
+pub(crate) struct Status {
+    id: String,
+    model: String,
+    status: String,
+    remaining: i64,
+    claim_limit: i64,
+    expires_at: String,
+    purposes: Vec<String>,
+    investigation_id: Option<String>,
+    history_policy: String,
+    resources: Vec<ResourceScope>,
+}
 
 #[derive(Clone)]
 pub(crate) struct ProjectSession {
@@ -106,8 +142,11 @@ pub(super) struct Grant {
 pub(super) fn check_prepared(grant: &Grant, provider: &ProviderBinding, purpose: &str,
     investigation: Option<&str>, history_policy: &str, resources: &[ResourceScope]) -> Result<()> {
     if &grant.scope.provider != provider || !grant.scope.purposes.iter().any(|p| p == purpose)
-        || grant.scope.investigation_id.as_deref() != investigation
-        || grant.scope.history_policy != history_policy || resources.len() > grant.scope.resources.len()
+        || (investigation.is_some() && grant.scope.investigation_id.as_deref()!=investigation)
+        || (investigation.is_none() && !matches!(purpose,"ask"|"analyze"))
+        || !(grant.scope.history_policy==history_policy ||
+            grant.scope.history_policy=="bounded_conversation" && history_policy=="none")
+        || resources.len() > grant.scope.resources.len()
         || resources.iter().any(|resource| !grant.scope.resources.contains(resource)) { return Err(denied()); }
     Ok(())
 }
@@ -159,6 +198,79 @@ fn current_resources(conn: &Connection, project_id: &str, conversation_id: &str,
     Ok(())
 }
 
+fn projection(selection: &Selection) -> &'static str {
+    match selection {
+        Selection::Dataset { .. } | Selection::NotebookCell { .. } => "bounded_preview",
+        Selection::RetainedOutput { .. } | Selection::AnalyticalResult { .. } => "bounded_result",
+    }
+}
+
+pub(crate) fn prepare_review(session: ProjectSession, conversation_id: &str, model: &str,
+    investigation_id: Option<String>) -> Result<ScopePreview> {
+    let _live = session.guard()?;
+    let diagnostic = crate::audit::advisory::probe()?;
+    let provider = ProviderBinding::verified(&diagnostic,model,"low","auto")?;
+    let conn = super::connected(session.path(),session.project_id())?;
+    summary(&conn,session.project_id(),conversation_id)?;
+    if let Some(investigation) = &investigation_id {
+        crate::investigation::plan::request_binding_for(&conn,session.project_id(),conversation_id,investigation)?;
+    }
+    let (context_revision,selected)=persistent::grant_scope(&conn,session.project_id(),conversation_id)?;
+    let resources=selected.into_iter().map(|(selection,source_revision)| ResourceScope {
+        projection:projection(&selection).into(),selection,source_revision
+    }).collect::<Vec<_>>();
+    let scope=Scope { provider,purposes:["ask","analyze","plan","step_proposal","progress","synthesis"]
+        .iter().map(|s|(*s).into()).collect(),investigation_id:investigation_id.clone(),
+        history_policy:"bounded_conversation".into(),context_revision,resources:resources.clone() };
+    validate_scope(&scope)?;
+    let token=Uuid::new_v4().to_string();
+    *REVIEW.lock().map_err(|_| storage_error())?=Some(Review { token:token.clone(),session:session.clone(),
+        conversation_id:conversation_id.into(),scope,expires:Instant::now()+REVIEW_TTL });
+    Ok(ScopePreview { token,model:model.into(),purposes:["ask","analyze","plan","step_proposal","progress","synthesis"]
+        .iter().map(|s|(*s).into()).collect(),investigation_id,history_policy:"bounded_conversation".into(),
+        resources,hours:MAX_HOURS,request_limit:MAX_CLAIMS,expires_in_seconds:REVIEW_TTL.as_secs() })
+}
+
+pub(crate) fn authorize_review(session: &ProjectSession, conversation_id: &str, token: &str,
+    accepted: bool, reload_disabled: bool) -> Result<Status> {
+    if !accepted || !reload_disabled { return Err(denied()); }
+    let review={
+        let mut slot=REVIEW.lock().map_err(|_| storage_error())?;
+        let candidate=slot.as_ref().ok_or_else(denied)?;
+        if candidate.token!=token || candidate.conversation_id!=conversation_id || candidate.session.id!=session.id
+            || Instant::now()>=candidate.expires { return Err(denied()); }
+        slot.take().ok_or_else(denied)?
+    };
+    let diagnostic=crate::audit::advisory::probe()?;
+    let current=ProviderBinding::verified(&diagnostic,&review.scope.provider.model,"low","auto")?;
+    if current!=review.scope.provider { return Err(denied()); }
+    let grant=issue(session,conversation_id,&review.scope,MAX_HOURS,MAX_CLAIMS,true)?;
+    status(session,conversation_id)?.filter(|s|s.id==grant.id).ok_or_else(storage_error)
+}
+
+pub(crate) fn status(session: &ProjectSession, conversation_id: &str) -> Result<Option<Status>> {
+    let _live=session.guard()?;
+    let conn=super::connected(session.path(),session.project_id())?;
+    summary(&conn,session.project_id(),conversation_id)?;
+    expire(&conn)?;
+    let row:Option<(String,String,String,i64,i64,String,String)>=conn.query_row(
+        "SELECT id,scope_json,status,claim_count,claim_limit,expires_at,scope_digest
+        FROM conversation_scoped_grants WHERE project_id=?1 AND conversation_id=?2 AND session_id=?3
+        ORDER BY rowid DESC LIMIT 1",
+        params![session.project_id,conversation_id,session.id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?)))
+        .optional().map_err(|_| storage_error())?;
+    let Some((id,json,mut state,claims,limit,expires_at,scope_digest))=row else { return Ok(None); };
+    if digest(json.as_bytes())!=scope_digest { return Err(denied()); }
+    let scope:Scope=serde_json::from_str(&json).map_err(|_| denied())?;
+    validate_scope(&scope)?;
+    if state=="active" && current_resources(&conn,session.project_id(),conversation_id,&scope).is_err() {
+        state="scope_changed".into();
+    }
+    Ok(Some(Status { id,model:scope.provider.model.clone(),status:state,
+        remaining:(limit-claims).max(0),claim_limit:limit,expires_at,purposes:scope.purposes,
+        investigation_id:scope.investigation_id,history_policy:scope.history_policy,resources:scope.resources }))
+}
+
 pub(crate) fn create_tables(conn: &Connection) -> Result<()> {
     conn.execute_batch("CREATE TABLE IF NOT EXISTS conversation_scoped_grants (
         id TEXT PRIMARY KEY, schema_version INTEGER NOT NULL CHECK(schema_version=1),
@@ -187,8 +299,7 @@ pub(crate) fn recover(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-/// Called only after explicit review and a recorded spending attestation. CP.4.2
-/// must supply that consent; no production caller can mint a grant yet.
+/// Called only after explicit review and a recorded spending attestation.
 pub(super) fn issue(session: &ProjectSession, conversation_id: &str, scope: &Scope,
     hours: i64, claim_limit: i64, spending_attested: bool) -> Result<Grant> {
     let _live = session.guard()?;
@@ -301,8 +412,11 @@ pub(super) fn claim_in_tx(tx: &Connection, session: &ProjectSession, conversatio
         return Err(denied());
     }
     if !grant.scope.purposes.iter().any(|p| p == request.purpose)
-        || grant.scope.investigation_id.as_deref() != request.investigation_id { return Err(denied()); }
-    if grant.scope.history_policy != request.history_policy || request.resources.len() > grant.scope.resources.len()
+        || (request.investigation_id.is_some() && grant.scope.investigation_id.as_deref()!=request.investigation_id)
+        || (request.investigation_id.is_none() && !matches!(request.purpose,"ask"|"analyze")) { return Err(denied()); }
+    if !(grant.scope.history_policy==request.history_policy ||
+        grant.scope.history_policy=="bounded_conversation" && request.history_policy=="none")
+        || request.resources.len() > grant.scope.resources.len()
         || request.resources.iter().any(|resource| !grant.scope.resources.contains(resource)) { return Err(denied()); }
     if let Some(investigation) = request.investigation_id {
         crate::investigation::plan::require_bound_request(tx,&session.project_id,conversation_id,
@@ -349,7 +463,7 @@ pub(super) fn prelaunch_check(session: &ProjectSession, conversation_id: &str,
     Ok(())
 }
 
-pub(super) fn revoke(session: &ProjectSession, conversation_id: &str, id: &str, reason: &str) -> Result<()> {
+pub(crate) fn revoke(session: &ProjectSession, conversation_id: &str, id: &str, reason: &str) -> Result<()> {
     let _live = session.guard()?;
     if !matches!(reason, "explicit" | "provider_changed" | "superseded") { return Err(denied()); }
     let conn = super::connected(&session.path, &session.project_id)?;
@@ -404,6 +518,25 @@ mod tests {
         let version: i64 = conn.pragma_query_value(None,"user_version",|r|r.get(0)).unwrap();
         let count: i64 = conn.query_row("SELECT count(*) FROM conversation_scoped_grants",[],|r|r.get(0)).unwrap();
         assert_eq!((version,count),(32,0));
+    }
+
+    #[test]
+    fn status_reports_remaining_scope_and_revocation_without_cross_conversation_reuse() {
+        let f = Fixture::new();
+        let mut scope = f.scope();
+        scope.purposes = vec!["ask".into(), "analyze".into(), "plan".into()];
+        scope.investigation_id = Some("bound-investigation".into());
+        scope.history_policy = "bounded_conversation".into();
+        let grant = issue(&f.session, &f.conversation, &scope, 8, 20, true).unwrap();
+        assert!(check_prepared(&grant, &scope.provider, "ask", None, "none", &[]).is_ok());
+        assert!(check_prepared(&grant, &scope.provider, "plan", Some("bound-investigation"), "bounded_conversation", &[]).is_ok());
+        assert!(check_prepared(&grant, &scope.provider, "plan", Some("other"), "none", &[]).is_err());
+        let info = status(&f.session, &f.conversation).unwrap().unwrap();
+        assert_eq!((info.status.as_str(), info.remaining, info.claim_limit), ("active", 20, 20));
+        let other = super::super::create(f.session.path(), f.session.project_id()).unwrap().summary.id;
+        assert!(status(&f.session, &other).unwrap().is_none());
+        revoke(&f.session, &f.conversation, &grant.id, "explicit").unwrap();
+        assert_eq!(status(&f.session, &f.conversation).unwrap().unwrap().status, "revoked");
     }
 
     #[test]

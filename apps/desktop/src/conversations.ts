@@ -177,8 +177,8 @@ export function useConversations(projectId: string | undefined, projectSession: 
   }
 
   function startReply(id: string, question: string, disclosure: TurnDisclosure, automaticReloadDisabled: boolean,
-    attachments: string[] = [], originalDraft = question, onContextPinned?: () => void) {
-    if (!projectId || active?.id !== id || locked.current || draft !== originalDraft || !automaticReloadDisabled) return false;
+    attachments: string[] = [], originalDraft = question, onContextPinned?: () => void, scoped = false) {
+    if (!projectId || active?.id !== id || locked.current || draft !== originalDraft || (!scoped && !automaticReloadDisabled)) return false;
     const current = generation.current;
     const request: ReplyRequest = { token: disclosure.token, id, projectId, ready: false, stopping: false };
     let contextPinned = false;
@@ -211,7 +211,7 @@ export function useConversations(projectId: string | undefined, projectSession: 
     void (async () => {
       try {
         const detail = await invoke<Conversation>('start_conversation_turn_v1', {
-          projectId, id, token: request.token, acknowledgedDisclosure: true, automaticReloadDisabled, events,
+          projectId, id, token: request.token, acknowledgedDisclosure: !scoped, automaticReloadDisabled: scoped ? false : automaticReloadDisabled, events,
         });
         request.terminal = true;
         if (current !== generation.current) return;

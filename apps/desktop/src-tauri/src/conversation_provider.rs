@@ -526,8 +526,7 @@ fn prepare_guarded(
     prepare_guarded_mode(active_project, project_id, id, text, model, replace, ReplyMode::Ask, None,None,None)
 }
 
-/// Host-only entry point. Frontend commands keep using the exact per-turn path.
-#[allow(dead_code)]
+/// Scoped preparation reuses the exact bounded payload and evidence assembly path.
 pub(crate) fn prepare_scoped(session: super::grants::ProjectSession, grant_id: String,
     conversation_id: &str, text: String, model: String, replace: bool, mode: ReplyMode,
     target_step_id: Option<String>, investigation_id: Option<String>) -> Result<Preview> {

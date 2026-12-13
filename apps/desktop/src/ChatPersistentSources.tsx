@@ -69,7 +69,7 @@ export function ChatPersistentSources({ projectId, id, context, ready, busy, dis
     </PopoverTrigger>
     <PopoverContent align="start" className="chat-sources-popover">
       <PopoverTitle>Conversation sources</PopoverTitle>
-      <p className="chat-sources-help">Saved for this conversation. Each request still needs its own disclosure approval.</p>
+      <p className="chat-sources-help">Saved for this conversation. New or changed exposure needs conversation consent or exact disclosure.</p>
       {error && <p className="inline-error" role="alert">{error} <Button type="button" size="small" variant="ghost" onClick={onRetry}><RotateCw aria-hidden="true"/> Retry</Button></p>}
       {!ready && !error && <p role="status">Loading sources…</p>}
       {affected.length > 0 && <div className="chat-sources-status" aria-label="Sources needing review">
