@@ -477,7 +477,7 @@ export default function App() {
           </TabsContent>}
           {inspectorToolsState.open.includes('plan') && <TabsContent value="plan" keepMounted className="audit-inspector-panel">
             {chat.active ? <PlanTool key={`${projectSession}/${chat.active.id}/${plans.activeEntry?.state.investigation_id ?? ''}`}
-              plans={plans} proposals={proposals} context={context} blocked={chat.pending || !!chat.reply}
+              plans={plans} proposals={proposals} context={context} datasets={datasets} blocked={chat.pending || !!chat.reply}
               onSelectResult={executionId => {
                 if (!chat.active || !context.ready || !context.value) return;
                 const selected = context.value.selected.map(item => item.selection);
@@ -491,9 +491,6 @@ export default function App() {
               }} onAction={action => {
               selectMode('Chat');
               setPlanAction(previous => ({ ...action, serial: (previous?.serial ?? 0) + 1 }));
-            }} onStep={(investigationId, stepId, revisionId) => {
-              selectMode('Chat');
-              setPlanTarget({ investigationId, stepId, revisionId });
             }} onProposal={(investigationId, stepId, revisionId, proposalId) => {
               selectMode('Chat');
               setPlanTarget({ investigationId, stepId, revisionId, proposalId });

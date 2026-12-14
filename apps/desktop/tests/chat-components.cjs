@@ -50,8 +50,14 @@ async function inspect() {
   });
   let id = 0;
   const pending = new Map();
+  const browserErrors = [];
   socket.addEventListener('message', event => {
     const response = JSON.parse(event.data);
+    if (response.method === 'Runtime.exceptionThrown') {
+      const details = response.params.exceptionDetails;
+      browserErrors.push(details.exception?.description ?? details.text);
+    }
+    if (response.method === 'Log.entryAdded' && response.params.entry.level === 'error') browserErrors.push(response.params.entry.text);
     const resolve = pending.get(response.id);
     if (resolve) {
       pending.delete(response.id);
@@ -65,12 +71,15 @@ async function inspect() {
     socket.send(JSON.stringify({ id: requestId, method, params }));
   });
   await call('Page.enable');
+  await call('Runtime.enable');
+  await call('Log.enable');
 
   for (const mode of (process.env.CHAT_FIXTURE_MODE ? [process.env.CHAT_FIXTURE_MODE] : ['lifecycle', 'lifecycle&analyze', 'lifecycle&investigate', 'lifecycle&cancel', 'lifecycle&analyze&cancel', 'lifecycle&investigate&cancel', 'lifecycle&failed', 'lifecycle&investigate&failed', 'lifecycle&preflight-failed', 'lifecycle&reduced-motion', 'lifecycle&regenerate', 'lifecycle&analyze&regenerate', 'lifecycle&investigate&regenerate', 'plan-tool&sidebar-lifecycle', 'mentions', 'mentions&mentions-removed', 'scope-chat', 'scope-chat&scope-change', 'scope-chat&scope-expired', 'scope-chat&scope-admission', 'scope-chat&scope-race', 'scope-plan&plan-tool', 'empty', 'analyze', 'bigmart', 'analyze-invalid', 'citations', 'attachment-wrap', 'attachments&actions-menu', 'attachments&tile', 'attachments', 'persistent-context', 'persistent-context&persistent-changed', 'persistent-race', 'sent-attachment', 'blocked', 'disclosure', 'replace', 'cancel', 'failed', 'preflight', 'long', 'proposals', 'proposal-run', 'proposal-cancel', 'proposal-fail', 'proposal-reopen', 'result-delivery', 'result-historical', 'result-partial', 'chart-result', 'chart-time', 'message-actions', 'plan', 'plan-step', 'plan-progress', 'plan-tool&plan-progress', 'synthesis', 'synthesis&incomplete', 'synthesis&insufficient', 'synthesis&exhausted', 'plan-create', 'plan-create&create-failed', 'plan-create&create-uncertain', 'plan-timeline', 'plan-history', 'plan-disclosure', 'plan-switch', 'plan-tool', 'plan-error-recovery'])) {
     const narrow = mode.startsWith('persistent-') || mode.startsWith('scope-chat') || mode.startsWith('mentions') || mode.startsWith('lifecycle');
     if (narrow) await call('Emulation.setDeviceMetricsOverride', { width: 900, height: 600, deviceScaleFactor: 1, mobile: false });
     await call('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: mode.includes('reduced-motion') ? 'reduce' : 'no-preference' }] });
     const url = `http://127.0.0.1:1420/tests/conversation-provider-preview.html?${mode}&verify${process.env.CHAT_INSPECT_INITIAL ? '&inspect-initial' : ''}${process.env.CHAT_INSPECT_EDITOR ? '&inspect-editor' : ''}`;
+    browserErrors.length = 0;
     await call('Page.navigate', { url });
     let result;
     for (let attempt = 0; attempt < 150; attempt++) {
@@ -84,7 +93,7 @@ async function inspect() {
     }
     if (result?.status !== 'passed') {
       const detail = await call('Runtime.evaluate', { expression: 'document.body.innerText.slice(0, 1800)', returnByValue: true });
-      throw Error(`${mode}: ${result?.failure ?? 'timed out'}\n${detail.result?.result?.value ?? ''}`);
+      throw Error(`${mode}: ${result?.failure ?? 'timed out'}\n${detail.result?.result?.value ?? ''}\n${browserErrors.slice(-5).join('\n')}`);
     }
     process.stdout.write(`${mode}: passed\n`);
     if (mode === 'lifecycle&investigate' || mode === 'plan-tool&sidebar-lifecycle') {
@@ -118,6 +127,14 @@ async function inspect() {
     if (mode === 'persistent-context&sources-menu') {
       const capture = await call('Page.captureScreenshot', { format: 'png' });
       fs.writeFileSync(path.join(os.tmpdir(), 'dataforge-chat-sources-menu.png'), Buffer.from(capture.result.data, 'base64'));
+      await call('Runtime.evaluate', { expression: 'document.querySelector(".chat-sources-search input").focus()' });
+      let reachedNotebook = false;
+      for (let attempt = 0; attempt < 4 && !reachedNotebook; attempt++) {
+        for (const type of ['keyDown', 'keyUp']) await call('Input.dispatchKeyEvent', { type, key: 'ArrowDown', code: 'ArrowDown', windowsVirtualKeyCode: 40 });
+        const active = await call('Runtime.evaluate', { expression: 'document.getElementById(document.activeElement.getAttribute("aria-activedescendant"))?.textContent', returnByValue: true });
+        reachedNotebook = active.result?.result?.value === 'Forecast cell';
+      }
+      if (!reachedNotebook) throw Error('ArrowDown could not navigate between source groups');
     }
     if (narrow) await call('Emulation.clearDeviceMetricsOverride');
     if (mode === 'synthesis' || mode === 'synthesis&incomplete' || mode === 'plan-tool' || mode === 'plan-tool&plan-progress' || mode === 'bigmart' || mode === 'proposal-run' || mode === 'proposal-fail' || mode === 'proposal-reopen' || mode === 'result-delivery' || mode === 'chart-result' || mode === 'chart-time' || mode === 'message-actions' || mode === 'plan' || mode === 'plan-step' || mode.startsWith('plan-step&inspect-') || mode === 'plan-progress') {
