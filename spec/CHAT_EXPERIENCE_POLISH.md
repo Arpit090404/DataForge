@@ -44,6 +44,8 @@ Show one consistent lifecycle for local notes, queued/prepared sends, awaiting a
 
 ### Plan and motion
 
+CP.6 persists an inline investigation's exact submitted objective as a local analyst message in the same transaction as creation. Schema 33 links that message to the investigation for idempotent retry and pins the temporary attachment snapshot. The selected attachments remain available for the next authorized request. Provider claims save request origin, purpose, exact request text, and bounded outbound payload. A Plan tool request creates an activity turn with its own pins and keeps the composer draft. Existing historical messages and pins retain their original content. The UI reconciles optimistic analyst messages by turn identity and restores the draft when admission fails before a turn is claimed. A saved failed or cancelled turn remains in the transcript and requires a deliberate new action to retry.
+
 Refine the existing Plan tab within the current tab system: compact step states and result popover, exact Chat approval link, actual Run/progress state, next eligible action, historical read-only revisions, and no duplicate action surfaces. Shared motion should use current tokens and reduced-motion preferences for Chat entry, Trace state transitions, disclosure, result popovers, and tool switching. Motion cannot imply that a request was sent, approved, or completed before the host records it. Avoid redesigning the shell.
 
 ## Persistence and migration design

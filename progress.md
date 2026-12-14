@@ -1,5 +1,13 @@
 ﻿# DataForge progress
 
+## Phase 9 CP.6 Chat message lifecycle (2026-12-14)
+
+Chat now reconciles one optimistic message per accepted analyst turn across Ask, Analyze, and Investigate. Inline investigation creation uses schema 33 to save the exact objective, its local attachment snapshot, and its plan atomically. A repeated submission ID returns the existing investigation. The composer clears at acceptance and restores the exact draft, including mentions, after a confirmed pre-claim failure. Saved turns retain their snapshots on cancellation, failure, or reopening. Plan tool requests keep an unrelated draft intact and render as activity with recorded origin and purpose. The claim retains the exact request text and bounded payload for both disclosure paths. Historical rows and evidence keep their original data.
+
+Chat activity stays in place through Sending, Processing, Stopping, and the recorded outcome. The transcript follows content growth near the bottom, releases that follow when the reader scrolls away, and provides a Latest control. Response entrance respects reduced motion. Regeneration opens fresh disclosure for a new turn, retaining the purpose of new Ask, Analyze, and eligible Investigate turns. Scoped consent, fresh admission, investigation limits, and separate analytical approval and Run continue to apply.
+
+Verified with `cargo test -q --lib conversation:: -- --test-threads=1` (96 passed, 5 manual/live cases ignored), `cargo test -q --lib investigation::plan::tests -- --test-threads=1` (17 passed), `node node_modules/typescript/bin/tsc --noEmit`, `node tests/design-system.cjs`, and `node tests/chat-components.cjs`. Rendered fixtures cover accepted submission, all three modes, cancellation, regeneration, failure and reopening, exact objective recovery, Plan activity, stale scoped preparation, mention identity, attachments, and scroll/reduced motion. Native WebView2 acceptance remains pending. No live inference ran.
+
 ## Phase 9 CP.5 dataset mentions in Chat (2026-12-14)
 
 The Chat composer now completes registered datasets when `@` is typed at the caret. A compact searchable Popover supports Arrow Up/Down, Enter or Tab selection, Escape dismissal, pointer selection, duplicate filename disambiguation, and multiple inline mentions. The textarea remains the editor; its visual mirror colors typed references without an editor dependency or attachment chips. Drafts and saved messages retain canonical typed dataset IDs and the label seen at insertion. Editing a mention's text removes its binding; edits elsewhere retain it. Saved missing references show an unavailable state. Conversation switching resets suggestion state and ignores stale option loads.

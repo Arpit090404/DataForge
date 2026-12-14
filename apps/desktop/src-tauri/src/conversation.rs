@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use rusqlite::{params, Connection, OptionalExtension, Row, TransactionBehavior};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{db, error, investigation, now, storage_error, Result};
@@ -84,6 +84,20 @@ enum TurnStatus {
     OutcomeUnknown,
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum RequestOrigin {
+    #[default]
+    Analyst,
+    PlanTool,
+}
+
+impl RequestOrigin {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self { Self::Analyst => "analyst", Self::PlanTool => "plan_tool" }
+    }
+}
+
 #[derive(Debug, Serialize)]
 struct ConversationTurn {
     id: String,
@@ -93,6 +107,41 @@ struct ConversationTurn {
     status: TurnStatus,
     created_at: String,
     updated_at: String,
+    request_origin: RequestOrigin,
+    purpose: String,
+}
+
+pub(crate) fn create_lifecycle_columns(conn: &Connection) -> Result<()> {
+    let columns = conn.prepare("PRAGMA table_info(conversation_turns)").map_err(|_| storage_error())?
+        .query_map([], |r| r.get::<_,String>(1)).map_err(|_| storage_error())?
+        .collect::<rusqlite::Result<Vec<_>>>().map_err(|_| storage_error())?;
+    if !columns.iter().any(|name| name == "request_origin") {
+        conn.execute_batch("ALTER TABLE conversation_turns ADD COLUMN request_origin TEXT NOT NULL DEFAULT 'analyst'
+            CHECK(request_origin IN ('analyst','plan_tool'));
+            ALTER TABLE conversation_turns ADD COLUMN purpose TEXT NOT NULL DEFAULT 'ask'
+            CHECK(purpose IN ('local_note','investigation_objective','ask','analyze','plan','step_proposal','progress','synthesis'));
+            UPDATE conversation_turns SET purpose='local_note' WHERE status='local_only';
+            UPDATE conversation_turns SET purpose=(SELECT purpose FROM investigation_plan_requests r WHERE r.turn_id=conversation_turns.id)
+                WHERE EXISTS(SELECT 1 FROM investigation_plan_requests r WHERE r.turn_id=conversation_turns.id);")
+            .map_err(|_| storage_error())?;
+    }
+    if !columns.iter().any(|name| name == "request_text") {
+        conn.execute_batch("ALTER TABLE conversation_turns ADD COLUMN request_text TEXT
+            CHECK(request_text IS NULL OR length(CAST(request_text AS BLOB)) <= 16384);
+            ALTER TABLE conversation_turns ADD COLUMN payload_snapshot TEXT
+            CHECK(payload_snapshot IS NULL OR length(CAST(payload_snapshot AS BLOB)) <= 49152)
+            CHECK((request_text IS NULL AND payload_snapshot IS NULL) OR (request_text IS NOT NULL AND payload_snapshot IS NOT NULL));")
+            .map_err(|_| storage_error())?;
+    }
+    let columns = conn.prepare("PRAGMA table_info(investigation_plans)").map_err(|_| storage_error())?
+        .query_map([], |r| r.get::<_,String>(1)).map_err(|_| storage_error())?
+        .collect::<rusqlite::Result<Vec<_>>>().map_err(|_| storage_error())?;
+    if !columns.iter().any(|name| name == "origin_turn_id") {
+        conn.execute_batch("ALTER TABLE investigation_plans ADD COLUMN origin_turn_id TEXT REFERENCES conversation_turns(id);
+            CREATE UNIQUE INDEX investigation_plan_origin_turn ON investigation_plans(origin_turn_id) WHERE origin_turn_id IS NOT NULL;")
+            .map_err(|_| storage_error())?;
+    }
+    Ok(())
 }
 
 pub(super) fn create_tables(conn: &Connection) -> Result<()> {
@@ -212,6 +261,12 @@ fn turn_from_row(row: &Row<'_>) -> rusqlite::Result<ConversationTurn> {
         status,
         created_at: row.get(5)?,
         updated_at: row.get(6)?,
+        request_origin: match row.get::<_,String>(7)?.as_str() {
+            "analyst" => RequestOrigin::Analyst,
+            "plan_tool" => RequestOrigin::PlanTool,
+            _ => return Err(rusqlite::Error::InvalidQuery),
+        },
+        purpose: row.get(8)?,
     })
 }
 
@@ -250,7 +305,7 @@ fn detail(conn: &Connection, summary: ConversationSummary) -> Result<Conversatio
     }
     let mut turns = conn
         .prepare(
-            "SELECT id, conversation_id, sequence, schema_version, status, created_at, updated_at
+            "SELECT id, conversation_id, sequence, schema_version, status, created_at, updated_at, request_origin, purpose
              FROM conversation_turns WHERE conversation_id=?1 ORDER BY sequence",
         )
         .map_err(|_| storage_error())?;
@@ -377,6 +432,39 @@ fn validate_message(text: &str) -> Result<()> {
     Ok(())
 }
 
+/// Save the exact locally submitted objective and its one-turn attachment snapshot
+/// in the same transaction as investigation creation. Selections remain available
+/// for the next explicitly authorized plan request.
+pub(crate) fn record_investigation_objective(tx: &rusqlite::Transaction<'_>, project_id: &str,
+    id: &str, message_id: &str, text: &str) -> Result<()> {
+    if !Uuid::parse_str(message_id).is_ok_and(|uuid| uuid.to_string() == message_id) {
+        return Err(error("invalid_message_id", "Use a canonical message UUID."));
+    }
+    validate_message(text)?;
+    summary(tx,project_id,id)?;
+    let (count,running): (i64,bool) = tx.query_row("SELECT
+        (SELECT COUNT(*) FROM conversation_messages WHERE conversation_id=?1),
+        EXISTS(SELECT 1 FROM conversation_turns WHERE conversation_id=?1 AND status IN ('prepared','running','cancel_requested'))",
+        [id],|r|Ok((r.get(0)?,r.get(1)?))).map_err(|_| storage_error())?;
+    if running { return Err(error("conversation_busy", "Wait for the active Codex turn to end before starting an investigation.")); }
+    if count >= MAX_MESSAGES { return Err(error("conversation_message_limit", "This conversation has reached its message limit. Start a new conversation.")); }
+    let collision: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM conversation_messages WHERE id=?1)
+        OR EXISTS(SELECT 1 FROM conversation_turns WHERE id=?1)",[message_id],|r|r.get(0)).map_err(|_| storage_error())?;
+    if collision { return Err(error("conversation_message_conflict", "That message ID is already in use.")); }
+    let evidence = context::assemble_temporary(tx,project_id,id,24 * 1024)?;
+    let timestamp = now();
+    tx.execute("INSERT INTO conversation_turns(id,conversation_id,sequence,status,created_at,updated_at,purpose)
+        SELECT ?1,?2,COALESCE(MAX(sequence),0)+1,'local_only',?3,?3,'investigation_objective'
+        FROM conversation_turns WHERE conversation_id=?2",params![message_id,id,timestamp]).map_err(|_| storage_error())?;
+    tx.execute("INSERT INTO conversation_messages(id,conversation_id,turn_id,sequence,role,status,body,created_at)
+        SELECT ?1,?2,?1,COALESCE(MAX(sequence),0)+1,'user','saved',?3,?4
+        FROM conversation_messages WHERE conversation_id=?2",params![message_id,id,text,timestamp]).map_err(|_| storage_error())?;
+    context::pin(tx,message_id,&evidence)?;
+    tx.execute("UPDATE conversations SET updated_at=?1 WHERE project_id=?2 AND id=?3",
+        params![timestamp,project_id,id]).map_err(|_| storage_error())?;
+    Ok(())
+}
+
 pub(super) fn save_message(
     project: &Path, project_id: &str, id: &str, message_id: &str, text: &str,
 ) -> Result<ConversationDetail> {
@@ -419,8 +507,8 @@ pub(super) fn save_message(
     let timestamp = now();
     let evidence = context::assemble_temporary(&tx, project_id, id, 24 * 1024)?;
     tx.execute(
-        "INSERT INTO conversation_turns(id, conversation_id, sequence, status, created_at, updated_at)
-         SELECT ?1,?2,COALESCE(MAX(sequence), 0) + 1,'local_only',?3,?3
+        "INSERT INTO conversation_turns(id, conversation_id, sequence, status, created_at, updated_at,purpose)
+         SELECT ?1,?2,COALESCE(MAX(sequence), 0) + 1,'local_only',?3,?3,'local_note'
          FROM conversation_turns WHERE conversation_id=?2",
         params![turn_id, id, timestamp],
     ).map_err(|_| storage_error())?;

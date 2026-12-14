@@ -517,7 +517,7 @@ mod tests {
         let conn = db(f.session.path()).unwrap();
         let version: i64 = conn.pragma_query_value(None,"user_version",|r|r.get(0)).unwrap();
         let count: i64 = conn.query_row("SELECT count(*) FROM conversation_scoped_grants",[],|r|r.get(0)).unwrap();
-        assert_eq!((version,count),(32,0));
+        assert_eq!((version,count),(crate::SCHEMA_VERSION,0));
     }
 
     #[test]

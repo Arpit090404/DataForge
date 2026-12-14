@@ -603,7 +603,7 @@ input[type="checkbox"]{accent-color:var(--color-accent)}
 .chat-first-prompt [data-slot="empty-title"]{font-size:var(--font-size-section);font-weight:var(--font-weight-semibold);text-wrap:balance}
 .chat-conversation[data-empty="true"] .chat-composer{padding-bottom:0}
 .chat-transcript-frame{flex:1;min-height:0}
-.chat-transcript{scrollbar-gutter:stable both-edges;overflow-anchor:none}
+.chat-transcript{scrollbar-gutter:stable both-edges;overflow-anchor:auto}
 .chat-jump-bottom{position:absolute;bottom:var(--space-4);left:50%;transform:translateX(-50%);z-index:1}
 
 .chat-empty{padding:var(--space-section) var(--space-panel)}
@@ -737,7 +737,8 @@ input[type="checkbox"]{accent-color:var(--color-accent)}
 .chat-message[data-role="user"] .chat-turn-context [data-slot="attachment-group"]{justify-content:flex-end}
 .chat-turn-trace{max-width:100%}
 .chat-activity-message{margin-top:var(--space-2)}
-@media (prefers-reduced-motion: no-preference){.chat-message[data-arrival="response"],[data-slot="chat-analytical-proposal"][data-arrival="proposal"],.chat-result-delivery[data-arrival="result"]{animation:chat-content-arrive 300ms cubic-bezier(.2,.8,.2,1) both}.chat-composer [data-slot="input-group"]{transition:background-color 220ms ease-out,box-shadow 220ms ease-out}.chat-composer textarea[data-slot="input-group-control"]{transition:height 220ms ease-out}@keyframes chat-content-arrive{from{opacity:.55}to{opacity:1}}}
+.chat-thread [data-activity-turn]+[data-response-turn]{margin-block-start:calc(var(--space-2) - var(--space-section))}
+@media (prefers-reduced-motion: no-preference){.chat-message[data-arrival="response"],[data-slot="chat-analytical-proposal"][data-arrival="proposal"],.chat-result-delivery[data-arrival="result"]{animation:chat-content-arrive 300ms cubic-bezier(.2,.8,.2,1) both}.chat-composer [data-slot="input-group"]{transition:background-color 220ms ease-out,box-shadow 220ms ease-out}@keyframes chat-content-arrive{from{opacity:.55;transform:translateY(var(--space-1))}to{opacity:1;transform:translateY(0)}}}
 @media (prefers-reduced-motion: reduce){.chat-workspace [data-slot="trace-collapsible-content"]{transition:none}}
 .chat-composer [data-slot="input-group"]:has(>textarea:focus-visible){border-color:transparent;box-shadow:none}
 .chat-composer textarea:focus-visible{background:transparent}

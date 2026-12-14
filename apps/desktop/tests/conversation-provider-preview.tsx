@@ -22,8 +22,9 @@ const planTimelineMode = fixtureMode.has('plan-timeline');
 const planDisclosureMode = fixtureMode.has('plan-disclosure');
 const planSwitchMode = fixtureMode.has('plan-switch');
 const planErrorMode = fixtureMode.has('plan-error-recovery');
-const planMode = fixtureMode.has('plan') || planStepMode || planProgressMode || planHistoryMode || planTimelineMode || planDisclosureMode || planSwitchMode || planErrorMode;
+const planMode = fixtureMode.has('plan') || planStepMode || planProgressMode || planHistoryMode || planTimelineMode || planDisclosureMode || planSwitchMode || planErrorMode || fixtureMode.has('lifecycle') && fixtureMode.has('investigate');
 const planCreateMode = fixtureMode.has('plan-create');
+const lifecycleMode = fixtureMode.has('lifecycle');
 let planCreated = false;
 let readsAfterPlanCreation = 0;
 let delayedPlanReads = 0;
@@ -59,6 +60,8 @@ if (fixtureMode.has('scope-plan')) {
   persistentContext.set(id, [{ kind: 'dataset', id: 'dataset' }]);
 }
 if (fixtureMode.has('scope-change')) persistentContext.set(id, [{ kind: 'dataset', id: 'dataset' }]);
+if (lifecycleMode || planCreateMode) savedContext.set(id, [{ kind: 'notebook_cell', id: 'cell' }]);
+if (lifecycleMode) persistentContext.set(id, [{ kind: 'dataset', id: 'dataset' }]);
 let contextRevision = 0;
 const selectedContext = (owner: string) => (savedContext.get(owner) ?? []).map(selection =>
   attachments.find(item => contextKey(item.selection) === contextKey(selection)) ?? { selection, label: 'Removed dataset', status: 'missing' });
@@ -141,12 +144,15 @@ let conversationRevision = 0;
 const detail = () => ({ ...summary, updated_at: new Date(Date.parse(now) + conversationRevision * 1000).toISOString(), messages, turns });
 const callbacks = new Map<number, (event: unknown) => void>();
 let callbackId = 0;
-let grant: { text: string; question: string; token: string; revision: number; mode?: string; scoped?: boolean } | null = null;
+let grant: { text: string; question: string; token: string; revision: number; mode?: string; scoped?: boolean;
+  requestOrigin?: 'analyst' | 'plan_tool' } | null = null;
 let scope: { id: string; model: string; status: string; remaining: number; claim_limit: number; expires_at: string;
   purposes: string[]; investigation_id: string | null; history_policy: string; resources: unknown[] } | null = null;
 let scopeReview: { token: string; investigationId: string | null } | null = null;
 let scopeExpiredOnce = false;
+let scopedPreparationPending = false;
 let lastMentionEvidenceIds: string[] = [];
+const turnSnapshots = new Map<string, ContextOption[]>();
 let stopped = false;
 let finish: (() => void) | undefined;
 let dispatches = 0;
@@ -217,11 +223,13 @@ if (planProgressMode) messages = messages.map(message => ({ ...message, citation
   verified: true, selection: { kind: 'analytical_result' as const, id: 'result' }, label: 'Regional totals', status: 'current' }] }));
 Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (value: string) => { clipboardText = value; } } });
 
-function persistUser(text: string, status: ConversationTurn['status'], turnId = 'turn-' + turns.length) {
+function persistUser(text: string, status: ConversationTurn['status'], turnId = 'turn-' + turns.length,
+  requestOrigin: 'analyst' | 'plan_tool' = 'analyst', purpose: ConversationTurn['purpose'] = 'ask', messageId?: string) {
   turns = [...turns, { id: turnId, conversation_id: id, status, sequence: turns.length + 1,
-    schema_version: 1, created_at: now, updated_at: now }];
-  messages = [...messages, { id: 'message-' + messages.length, conversation_id: id, turn_id: turnId,
+    schema_version: 1, created_at: now, updated_at: now, request_origin: requestOrigin, purpose }];
+  if (requestOrigin === 'analyst') messages = [...messages, { id: messageId ?? 'message-' + messages.length, conversation_id: id, turn_id: turnId,
     role: 'user', status: 'saved', text, sequence: messages.length + 1, schema_version: 1, created_at: now, citations: [] }];
+  turnSnapshots.set(turnId, (status === 'local_only' ? selectedContext(id) : requestContext(id)).map(item => ({ ...item })));
   conversationRevision++;
   return turnId;
 }
@@ -257,9 +265,15 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
       case 'create_investigation_plan_v2':
         if (!planCreateMode || planCreated || !String(args?.objective).trim()) throw Error('Invalid plan creation');
         if (args?.conversationId !== id) throw Error('Creation changed conversations');
+        if (typeof args?.messageId !== 'string') throw Error('Investigation creation did not bind the exact submitted message');
+        await new Promise(resolve => setTimeout(resolve, 120));
+        if (fixtureMode.has('create-failed')) throw { code: 'synthetic_save_failed', message: 'The investigation could not be saved. Try again.' };
         planCreated = true;
+        persistUser(String(args.objective), 'local_only', String(args.messageId), 'analyst', 'plan', String(args.messageId));
+        savedContext.delete(id); contextRevision++;
         planState = { ...planState, conversation_id: id, investigation_id: 'planned-investigation',
           objective: String(args?.objective), investigation_status: 'draft', steps_used: 0, revisions: [], drafts: [] };
+        if (fixtureMode.has('create-uncertain')) throw { code: 'synthetic_transport_failure', message: 'The local response was interrupted.' };
         return planState;
       case 'get_investigation_v1': return args?.id === historicalState.investigation_id ? { plan_steps: [] } : { plan_steps: [
         { id: 'step-1', status: 'succeeded' }, { id: 'step-2', status: planStepMode ? proposals.find(item => item.id === 'proposal-2')?.run_status ?? 'awaiting_review' : 'proposed' },
@@ -419,7 +433,10 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
         if (!item) throw Error('Persistent resource missing');
         return { ...item, snapshot: { status: item.current_status } };
       }
-      case 'get_conversation_turn_evidence_v1': return planProgressMode || synthesisMode ? [{ evidence_id: evidenceId,
+      case 'get_conversation_turn_evidence_v1': return (lifecycleMode || planCreateMode) && turnSnapshots.has(String(args?.turnId))
+        ? turnSnapshots.get(String(args?.turnId))!.map((item, index) => ({ evidence_id: `${evidenceId}-${index}`, selection: item.selection,
+          current_status: item.status ?? 'current', snapshot: { status: item.status ?? 'current', name: item.label, limitations: [] } }))
+        : planProgressMode || synthesisMode ? [{ evidence_id: evidenceId,
         selection: { kind: 'analytical_result', id: 'result' }, current_status: 'current',
         snapshot: { status: 'current', name: 'Regional totals', limitations: [], table: resultPreview } }]
         : bigmartMode ? [{ evidence_id: evidenceId,
@@ -433,7 +450,7 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
         selection: { kind: 'dataset', id: 'dataset' }, current_status: 'stale', snapshot: { status: 'current', name: 'Sales.csv',
           cached_schema: { columns: [{ name: 'revenue', data_type: 'integer' }] }, limitations: [] } }] : [];
       case 'list_conversation_context_options_v1': return { has_more: false,
-        items: (fixtureMode.has('mentions') ? mentionOptions : attachments)
+        items: (fixtureMode.has('mentions') || fixtureMode.has('scope-race') || lifecycleMode ? mentionOptions : attachments)
           .filter(item => item.label.toLowerCase().includes(String(args?.query).trim().toLowerCase())) };
       case 'set_conversation_context_v1':
         savedContext.set(String(args?.id), args?.selections as ContextSelection[]);
@@ -463,6 +480,11 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
         scope = { ...scope, status: 'revoked' };
         return;
       case 'prepare_scoped_conversation_turn_v1': {
+        if (fixtureMode.has('scope-race') && dispatches === 1) {
+          scopedPreparationPending = true;
+          await new Promise(resolve => setTimeout(resolve, 350));
+          scopedPreparationPending = false;
+        }
         if (!scope || scope.status !== 'active' || args?.grantId !== scope.id) throw { code: 'conversation_grant_revoked', message: 'Review consent again.' };
         if (args?.model !== scope.model || (args?.investigationId ?? null) !== (['ask', 'analyze'].includes(String(args?.mode)) ? null : scope.investigation_id))
           throw { code: 'conversation_grant_consent_required', message: 'Scope changed.' };
@@ -472,7 +494,7 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
         }
         const evidence = requestContext(id).map(item => ({ ...item, limitations: [] }));
         grant = { text: String(args?.text), question: String(args?.text), token: `scoped-turn-${++callbackId}`, revision: contextRevision,
-          mode: String(args?.mode), scoped: true };
+          mode: String(args?.mode), scoped: true, requestOrigin: args?.requestOrigin as 'analyst' | 'plan_tool' | undefined };
         return { ...grant, evidence, model: scope.model, recipient: 'Synthetic recipient', includes_history: true };
       }
       case 'prepare_conversation_turn_v2':
@@ -500,7 +522,8 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
           : args?.mode === 'analyze'
           ? `## Analyst-requested typed analysis\nReturn a typed rows or grouped-summary proposal.\n\n${evidence.length ? `## Selected analytical evidence\n${evidence.map(item => item.label).join('\n')}\n\n` : ''}## Latest user message\n\n    ${args?.text}\n`
           : evidence.length ? `## Selected analytical evidence\n${evidence.map(item => item.label + (item.selection.id === 'execution-1' ? `\n${JSON.stringify(resultPreview)}` : '')).join('\n')}\n\n${visibleMentionText(String(args?.text))}` : visibleMentionText(String(args?.text));
-        grant = { text: markdown, question: String(args?.text), token: 'fixture-grant-' + callbackId, revision: contextRevision, mode: String(args?.mode) };
+        grant = { text: markdown, question: String(args?.text), token: 'fixture-grant-' + callbackId, revision: contextRevision,
+          mode: String(args?.mode), requestOrigin: args?.requestOrigin as 'analyst' | 'plan_tool' | undefined };
         return { ...grant, evidence, model: args?.model, recipient: 'Synthetic recipient', includes_history: !args?.replaceThread };
       }
       case 'start_conversation_turn_v1': {
@@ -521,18 +544,22 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
         if (grant.scoped && scope) scope = { ...scope, remaining: scope.remaining - 1 };
         const question = grant.question;
         const responseMode = grant.mode;
+        const requestOrigin = grant.requestOrigin ?? 'analyst';
         const grantId = grant.token;
         grant = null;
         const events = args.events as { id: number };
         const callback = callbacks.get(events.id);
         if (fixtureMode.has('sent-attachment')) await new Promise(resolve => setTimeout(resolve, 400));
         callback?.({ index: 0, message: { kind: 'waiting' } });
+        if (lifecycleMode) await new Promise(resolve => setTimeout(resolve, 120));
+        if (fixtureMode.has('preflight-failed')) throw { code: 'synthetic_admission_failure', message: 'Subscription admission failed before dispatch.' };
         if (!fixtureMode.has('preflight')) {
           callback?.({ index: 1, message: { kind: 'stage', stage: 'subscription_admitted' } });
-          persistUser(question, 'running', grantId);
+          persistUser(question, 'running', grantId, requestOrigin, responseMode as ConversationTurn['purpose']);
           savedContext.delete(id);
           contextRevision++;
           callback?.({ index: 2, message: { kind: 'stage', stage: 'context_saved' } });
+          if (lifecycleMode) await new Promise(resolve => setTimeout(resolve, 120));
           callback?.({ index: 3, message: { kind: 'stage', stage: 'provider_starting' } });
         }
         await new Promise<void>(resolve => { finish = resolve; });
@@ -549,8 +576,13 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
         const turnId = grantId;
         turns = turns.map(turn => turn.id === turnId ? { ...turn, status } : turn);
         if (status === 'completed') {
-          messages = [...messages, { id: 'final-reply', conversation_id: id, turn_id: turnId, role: 'assistant',
+          messages = [...messages, { id: 'final-reply-' + turnId, conversation_id: id, turn_id: turnId, role: 'assistant',
             status: 'saved', text: '**Final** fixture reply.', sequence: messages.length + 1, schema_version: 1, created_at: now, citations: [] }];
+          if (lifecycleMode && responseMode === 'plan') planState = { ...planState, drafts: [...planState.drafts, {
+            id: `lifecycle-draft-${turnId}`, source: 'model', origin_turn_id: turnId, status: 'proposed', created_at: now,
+            input: { schema_version: 1, expected_plan_digest: planState.revisions.at(-1)?.digest ?? null, reason: 'Review the selected source.',
+              steps: [{ key: 'review', step_id: null, title: 'Review source', intended_outcome: 'Inspect the selected dataset.', depends_on: [] }] },
+          }] };
           if (responseMode === 'synthesis') {
             const complete = !fixtureMode.has('incomplete');
             const sufficient = !fixtureMode.has('insufficient');
@@ -595,12 +627,12 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
 function Preview() {
   const conversations = useConversations(projectId, 1, error => { throw error; });
   return <div className="flex h-screen flex-col">
-    {(scopedMode || fixtureMode.has('mentions') || fixtureMode.has('attachments') || fixtureMode.has('persistent-context') || fixtureMode.has('persistent-race') || fixtureMode.has('result-delivery') || fixtureMode.has('chart-result') || fixtureMode.has('chart-time') || planSwitchMode) && <div>
+    {(scopedMode || lifecycleMode || planCreateMode || fixtureMode.has('mentions') || fixtureMode.has('attachments') || fixtureMode.has('persistent-context') || fixtureMode.has('persistent-race') || fixtureMode.has('result-delivery') || fixtureMode.has('chart-result') || fixtureMode.has('chart-time') || planSwitchMode) && <div>
       <button type="button" onClick={() => conversations.open(id)}>Open first</button>
       <button type="button" onClick={() => conversations.open(other.id)}>Open second</button>
     </div>}
     <ChatWorkspace investigation={useChatInvestigation(conversations.active)} chat={{ ...conversations, start: () => {} }}
-      datasets={fixtureMode.has('mentions') ? mentionIds.map(id => ({ id, name: 'Sales.csv' })) : [{ id: 'dataset', name: bigmartMode ? 'BigMart_Sales.csv' : 'Sales.csv' }]}
+      datasets={fixtureMode.has('mentions') || fixtureMode.has('scope-race') || lifecycleMode ? mentionIds.map(id => ({ id, name: 'Sales.csv' })) : [{ id: 'dataset', name: bigmartMode ? 'BigMart_Sales.csv' : 'Sales.csv' }]}
       onNavigateEvidence={() => { document.documentElement.dataset.navigated = 'true'; }}
       onNotebookResult={(notebookId, blockId) => { document.documentElement.dataset.notebook = `${notebookId}/${blockId}`; }}
       onOpenSessionResult={resultId => { document.documentElement.dataset.sessionResult = resultId; }}
@@ -734,6 +766,120 @@ if (fixtureMode.has('verify')) {
   }
 
   void (async () => {
+    if (lifecycleMode) {
+      const composer = await waitFor('lifecycle composer', () => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]'));
+      await waitFor('lifecycle context', () => button('Remove Forecast cell') && button('Conversation sources, 1 selected'));
+      const mode = fixtureMode.has('investigate') ? 'Investigate' : fixtureMode.has('analyze') ? 'Analyze' : 'Ask';
+      if (mode === 'Investigate') await waitFor('loaded investigation', () => document.querySelector('[data-slot="investigation-plan"]'));
+      button(mode)?.click();
+      type(composer, '  Inspect @');
+      await waitFor('lifecycle mention', () => document.querySelectorAll('[role="listbox"] [role="option"]').length === 2);
+      composer.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }));
+      await waitFor('selected lifecycle mention', () => document.querySelector('.chat-mention-mirror .chat-inline-mention'));
+      const exactDisplay = composer.value;
+      const originalUserCount = messages.filter(message => message.role === 'user').length;
+      (await waitFor('lifecycle send', () => {
+        const action = button(mode === 'Investigate' ? 'Review plan disclosure' : 'Send to Codex');
+        return action && !action.disabled && action;
+      })).click();
+      await waitFor('lifecycle disclosure', () => document.querySelector('pre[aria-label="Message to send"]'));
+      check(composer.value === exactDisplay && !dispatches, 'Disclosure preparation cleared or sent the draft');
+      document.querySelectorAll<HTMLInputElement>('[role="dialog"] input[type="checkbox"]').forEach(box => box.click());
+      (await waitFor('lifecycle authorization', () => !button('Authorize and send')?.disabled && button('Authorize and send'))).click();
+      const optimistic = await waitFor('optimistic exact bubble', () => {
+        const user = [...document.querySelectorAll<HTMLElement>('.chat-message[data-role="user"]')].at(-1);
+        return user?.querySelector('.chat-message-body')?.textContent === exactDisplay && user;
+      });
+      check(composer.value === '' && optimistic.dataset.messageState === 'pending' &&
+        optimistic.querySelector('.chat-inline-mention')?.getAttribute('data-resource-id') === mentionIds[0],
+        'Accepted submission did not clear the composer or preserve optimistic mention identity');
+      await waitFor('sending lifecycle state', () => document.querySelector('[data-slot="chat-turn-trace"][data-state="sending"]'));
+      if (fixtureMode.has('preflight-failed')) {
+        await waitFor('preclaim failure recovery', () => composer.value === exactDisplay &&
+          document.body.textContent?.includes('Subscription admission failed before dispatch'));
+        check(messages.filter(message => message.role === 'user').length === originalUserCount &&
+          !!button('Remove Forecast cell') && !!document.querySelector('.chat-mention-mirror .chat-inline-mention'),
+          'Preclaim failure lost draft, attachment, or mention identity');
+        return;
+      }
+      await waitFor('processing lifecycle state', () => document.querySelector('[data-slot="chat-turn-trace"][data-state="processing"]'));
+      check(optimistic.isConnected && document.querySelectorAll('.chat-message[data-role="user"]').length === originalUserCount + 1 &&
+        messages.filter(message => message.role === 'user').length === originalUserCount + 1,
+        'Claim reconciliation remounted or duplicated the analyst bubble');
+      check(datasetMentions(messages.at(-1)?.text ?? '')[0]?.id === mentionIds[0] && !!optimistic.querySelector('[data-slot="attachment"]') &&
+        !button('Remove Forecast cell') && !!button('Conversation sources, 1 selected'),
+        'Claim lost exact mention or attachment snapshot, or cleared persistent context');
+      if (fixtureMode.has('cancel')) {
+        (await waitFor('lifecycle Stop', () => !button('Stop reply')?.disabled && button('Stop reply'))).click();
+        await waitFor('cancelling lifecycle state', () => document.querySelector('[data-slot="chat-turn-trace"][data-state="cancelling"]'));
+        check(!turns.some(turn => turn.status === 'cancelled'), 'Stop acknowledgement fabricated completion');
+      }
+      await waitFor('synthetic response completion', () => finish);
+      finish?.();
+      const expected = fixtureMode.has('cancel') ? 'cancelled' : fixtureMode.has('failed') ? 'outcome_unknown' : 'completed';
+      await waitFor('terminal lifecycle state', () => document.querySelector(`[data-slot="chat-turn-trace"][data-state="${expected}"]`));
+      check(optimistic.isConnected && document.querySelectorAll('.chat-message[data-role="user"]').length === originalUserCount + 1 &&
+        composer.value === '' && dispatches === 1, 'Terminal reconciliation duplicated or lost a submitted message');
+      if (fixtureMode.has('reduced-motion')) {
+        const answer = document.querySelector<HTMLElement>('.chat-message[data-role="assistant"]');
+        check(!!answer && getComputedStyle(answer).animationName === 'none', 'Reduced motion replayed a response entrance');
+      }
+      button('Open second')?.click();
+      await waitFor('lifecycle conversation isolation', () => document.querySelector('#chat-title')?.textContent === other.title);
+      check(!document.querySelector('.chat-message[data-role="user"]'), 'Saved message leaked into another conversation');
+      button('Open first')?.click();
+      await waitFor('reopened lifecycle history', () => document.querySelector(`[data-slot="chat-turn-trace"][data-state="${expected}"]`));
+      check(document.querySelectorAll('.chat-message[data-role="user"]').length === originalUserCount + 1 &&
+        !!document.querySelector('.chat-message[data-role="user"] .chat-inline-mention') && dispatches === 1,
+        'Reopening lost saved mention history or resent the request');
+      if (fixtureMode.has('regenerate')) {
+        const originalAnswer = messages.find(message => message.role === 'assistant')!;
+        const originalQuestion = messages.find(message => message.role === 'user')!;
+        (await waitFor('lifecycle regenerate', () => button('Regenerate as a new turn'))).click();
+        await waitFor('fresh lifecycle regeneration disclosure', () => document.querySelector('pre[aria-label="Message to send"]'));
+        check(grant?.mode === (mode === 'Investigate' ? 'plan' : mode.toLowerCase()) &&
+          grant.question === originalQuestion.text && button('Authorize and send')?.disabled && dispatches === 1,
+          'Regeneration lost mode, exact mention identity, or fresh consent');
+        document.querySelectorAll<HTMLInputElement>('[role="dialog"] input[type="checkbox"]').forEach(box => box.click());
+        (await waitFor('lifecycle regenerate authorization', () => !button('Authorize and send')?.disabled && button('Authorize and send'))).click();
+        await waitFor('lifecycle regenerated processing', () => dispatches === 2 &&
+          document.querySelector('[data-slot="chat-turn-trace"][data-state="processing"]'));
+        finish?.();
+        await waitFor('lifecycle regenerated answer', () => messages.filter(message => message.role === 'assistant').length === 2 &&
+          !document.querySelector('[data-slot="chat-turn-trace"][data-state="processing"]'));
+        check(messages.some(message => message.id === originalAnswer.id && message.text === originalAnswer.text) &&
+          document.querySelectorAll('.chat-message[data-role="user"]').length === originalUserCount + 2,
+          'Regeneration replaced history or duplicated optimistic messages');
+      }
+      return;
+    }
+    if (fixtureMode.has('sidebar-lifecycle')) {
+      (await waitFor('sidebar lifecycle project', () => button('Open project'))).click();
+      if (!document.querySelector('[data-slot="plan-tool"]')) {
+        button('Open sidebar tool')?.click();
+        (await waitFor('sidebar lifecycle Plan menu', () => menuItem('Plan'))).click();
+      }
+      const composer = await waitFor('sidebar lifecycle composer', () => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]'));
+      const draft = 'An unrelated draft must stay in the composer.';
+      type(composer, draft);
+      const priorUsers = messages.filter(message => message.role === 'user').length;
+      (await waitFor('sidebar lifecycle suggestion', () => !button('Suggest operation')?.disabled && button('Suggest operation'))).click();
+      const preview = await waitFor('sidebar action disclosure', () => document.querySelector('pre[aria-label="Message to send"]'));
+      check(preview.textContent?.includes('Suggest a typed analytical operation') && !preview.textContent.includes(draft) &&
+        composer.value === draft, 'Sidebar action consumed or impersonated the composer draft');
+      document.querySelectorAll<HTMLInputElement>('[role="dialog"] input[type="checkbox"]').forEach(box => box.click());
+      (await waitFor('sidebar lifecycle authorization', () => !button('Authorize and send')?.disabled && button('Authorize and send'))).click();
+      await waitFor('genuine sidebar activity', () => document.querySelector('[data-slot="chat-turn-trace"][data-origin="plan_tool"][data-state="processing"]'));
+      check(composer.value === draft && messages.filter(message => message.role === 'user').length === priorUsers &&
+        document.querySelectorAll('.chat-message[data-role="user"]').length === priorUsers &&
+        document.body.textContent?.includes('Operation suggestion requested'),
+        'Sidebar request fabricated an analyst message or cleared the draft');
+      finish?.();
+      await waitFor('saved sidebar activity', () => document.querySelector('[data-slot="chat-turn-trace"][data-origin="plan_tool"][data-state="completed"]'));
+      check(composer.value === draft && dispatches === 1 && messages.filter(message => message.role === 'user').length === priorUsers,
+        'Completed sidebar action lost its origin or changed the draft');
+      return;
+    }
     if (fixtureMode.has('mentions')) {
       const composer = await waitFor('mention composer', () => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]'));
       type(composer, 'Compare @');
@@ -848,6 +994,20 @@ if (fixtureMode.has('verify')) {
       const composer = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]')!;
       type(composer, 'Compare categories.');
       (await waitFor('second send', () => !button('Send to Codex')?.disabled && button('Send to Codex'))).click();
+      if (fixtureMode.has('scope-race')) {
+        await waitFor('delayed scoped preparation', () => scopedPreparationPending);
+        type(composer, 'Revised question using @');
+        await waitFor('race draft mention suggestions', () => document.querySelectorAll('[role="listbox"] [role="option"]').length === 2);
+        composer.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }));
+        await waitFor('race draft mention identity', () => document.querySelector('.chat-mention-mirror .chat-inline-mention'));
+        const changedDraft = composer.value;
+        await waitFor('changed draft blocks scoped dispatch', () => document.body.textContent?.includes('The conversation or draft changed'));
+        check(dispatches === 1 && composer.value === changedDraft &&
+          document.querySelector('.chat-mention-mirror .chat-inline-mention')?.getAttribute('data-resource-id') === mentionIds[0] &&
+          !messages.some(message => message.role === 'user' && message.text === 'Compare categories.'),
+          'Delayed preparation sent the stale message or destroyed the newer draft identity');
+        return;
+      }
       await waitFor('direct second dispatch', () => dispatches === 2 && !!finish);
       check(!document.body.textContent?.includes('Authorize this conversation'), 'Valid scope reopened consent');
       finish?.();
@@ -1178,22 +1338,47 @@ if (fixtureMode.has('verify')) {
       check(document.querySelector('#chat-title')?.textContent === summary.title, 'Wrong starting conversation');
       button('Investigate')?.click();
       const composer = await waitFor('objective composer', () => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]'));
-      type(composer, 'Compare regional revenue');
+      const objective = '  Compare regional revenue\nusing the registered sources.  ';
+      type(composer, objective);
       button('Ask')?.click();
       await waitFor('Ask mode without draft loss', () => button('Ask')?.getAttribute('aria-pressed') === 'true');
-      check(composer.value === 'Compare regional revenue', 'Changing mode cleared the draft');
+      check(composer.value === objective, 'Changing mode cleared the draft');
       button('Investigate')?.click();
       await waitFor('restored Investigate mode', () => button('Investigate')?.getAttribute('aria-pressed') === 'true');
       check(!!button('Start investigation') && !button('Send to Codex'), 'Investigate mode still exposed provider send');
       button('Start investigation')?.click();
+      await waitFor('immediate local submission', () => composer.value === '' &&
+        document.querySelector('.chat-message[data-role="user"] .chat-message-body')?.textContent === objective);
+      check(document.querySelector('.chat-message[data-role="user"][data-message-state="pending"]'),
+        'Local investigation submission did not expose pending state');
+      if (fixtureMode.has('create-failed')) {
+        await waitFor('failed objective draft recovery', () => composer.value === objective &&
+          document.body.textContent?.includes('The investigation could not be saved'));
+        check(!messages.length && !planCreated && !document.querySelector('.chat-message[data-role="user"]'),
+          'Failed objective left a fabricated saved message');
+        return;
+      }
       await waitFor('inline plan in same conversation', () => document.querySelector('[data-slot="investigation-plan"]')?.textContent?.includes('Compare regional revenue'));
-      check(planCreated && readsAfterPlanCreation === 0 && planState.revisions.length === 0 && dispatches === 0 &&
+      check(planCreated && readsAfterPlanCreation === 1 && planState.revisions.length === 0 && dispatches === 0 &&
         !document.querySelector('pre[aria-label="Message to send"]'), 'Plan creation dispatched inference or accepted a plan');
       check(document.querySelector('#chat-title')?.textContent === summary.title &&
         document.querySelector('[data-slot="investigation-plan"]')?.getAttribute('data-investigation-id') === 'planned-investigation',
         'Plan creation switched or rebound the conversation');
       await waitFor('Investigate mode and draft action', () => button('Investigate')?.getAttribute('aria-pressed') === 'true' && button('Draft plan'));
       check(composer.value === '', 'Objective remained in the new conversation composer');
+      check(messages.length === 1 && messages[0].text === objective &&
+        document.querySelectorAll('.chat-message[data-role="user"]').length === 1 &&
+        document.querySelector('.chat-message[data-role="user"] .chat-message-body')?.textContent === objective,
+        'Investigation objective did not persist exactly once as analyst text');
+      check(!!document.querySelector('.chat-message[data-role="user"] [data-slot="attachment"]') && !button('Remove Forecast cell'),
+        'Investigation creation did not transfer the one-turn attachment into saved history');
+      button('Open second')?.click();
+      await waitFor('local objective isolation', () => document.querySelector('#chat-title')?.textContent === other.title);
+      check(!document.querySelector('.chat-message[data-role="user"]'), 'Local objective leaked to a second conversation');
+      button('Open first')?.click();
+      await waitFor('local objective reopened', () => document.querySelector('.chat-message[data-role="user"] .chat-message-body')?.textContent === objective);
+      check(document.querySelectorAll('.chat-message[data-role="user"]').length === 1 && dispatches === 0,
+        'Reopening duplicated the objective or sent inference');
       return;
     }
     if (planMode) {
@@ -1523,7 +1708,8 @@ if (fixtureMode.has('verify')) {
     }
     if (fixtureMode.has('long')) {
       const viewport = await waitFor('long conversation viewport', () => document.querySelector<HTMLElement>('.chat-transcript'));
-      await waitFor('long conversation rendered', () => document.querySelectorAll('.chat-message').length === 90);
+      await waitFor('long conversation rendered', () => document.querySelectorAll('.chat-message[data-role="user"],.chat-message[data-role="assistant"]').length === 90);
+      check(document.querySelectorAll('[data-slot="chat-turn-trace"]').length === 45, 'Historical turns duplicated or omitted activity traces');
       check(viewport.scrollHeight > viewport.clientHeight * 3, 'Long conversation did not scroll');
       check(!document.querySelector('.chat-message[data-arrival]'), 'Historical messages replayed entrance motion');
       await new Promise(resolve => setTimeout(resolve, 330));
@@ -1536,6 +1722,13 @@ if (fixtureMode.has('verify')) {
       await waitFor('expanded historical activity', () => firstTrace?.getAttribute('aria-expanded') === 'true');
       check(viewport.scrollTop < 30, 'Expanding an earlier trace moved the reading position');
       check(!!document.querySelector('[data-slot="message-scroller-button"]'), 'Jump to latest control is missing');
+      (document.querySelector<HTMLElement>('[data-slot="message-scroller-button"]'))?.click();
+      await new Promise(resolve => requestAnimationFrame(resolve));
+      viewport.dispatchEvent(new WheelEvent('wheel', { deltaY: -200, bubbles: true }));
+      viewport.scrollTop = 0;
+      viewport.dispatchEvent(new Event('scroll'));
+      await new Promise(resolve => setTimeout(resolve, 350));
+      check(viewport.scrollTop < 30, 'Cancelled smooth follow snapped back to the latest message');
       (document.querySelector<HTMLElement>('[data-slot="message-scroller-button"]'))?.click();
       await waitFor('jumped to latest', () => viewport.scrollTop > viewport.scrollHeight - viewport.clientHeight - 30);
       const content = document.querySelector<HTMLElement>('.chat-thread')!;
@@ -1722,7 +1915,7 @@ if (fixtureMode.has('verify')) {
       check(document.querySelector('.chat-response strong')?.textContent === 'Final', 'Assistant reply was not rendered as Markdown');
       check(!!document.querySelector('.chat-message[data-role="assistant"][data-arrival="response"]'),
         'Newly completed assistant response did not enter as one unit');
-      const trace = await waitFor('worked duration', () => document.querySelector<HTMLElement>('.chat-message[data-role="assistant"] [data-slot="chat-turn-trace"]'));
+      const trace = await waitFor('worked duration', () => document.querySelector<HTMLElement>('[data-slot="chat-turn-trace"][data-state="completed"]'));
       const response = document.querySelector<HTMLElement>('.chat-response');
       check(!!response && trace.getBoundingClientRect().bottom <= response.getBoundingClientRect().top, 'Activity is not above the assistant reply');
       (await waitFor('recorded activity', () => button('Worked for 0s'))).click();

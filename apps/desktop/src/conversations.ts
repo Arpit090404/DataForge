@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import { Channel, invoke } from '@tauri-apps/api/core';
 import type { ContextEvidence, ContextSelection } from './chatContext';
+import { visibleMentionText } from './chatMentions';
 
 export type ConversationCitation = { evidence_id: string; verified: boolean; selection: ContextSelection | null; label: string | null; status: string | null };
 
@@ -34,6 +35,8 @@ export type ConversationTurn = {
   status: 'local_only' | 'prepared' | 'running' | 'cancel_requested' | 'completed' | 'failed' | 'cancelled' | 'interrupted' | 'outcome_unknown';
   created_at: string;
   updated_at: string;
+  request_origin?: 'analyst' | 'plan_tool';
+  purpose?: 'ask' | 'analyze' | 'plan' | 'step_proposal' | 'progress' | 'synthesis' | 'local_note' | 'investigation_objective';
 };
 
 type Conversation = ConversationSummary & { messages: ConversationMessage[]; turns: ConversationTurn[] };
@@ -51,7 +54,9 @@ export type TurnDisclosure = {
 type TurnStage = 'subscription_check' | 'subscription_admitted' | 'context_saved' | 'provider_starting';
 type TurnEvent = { kind: 'progress'; text: string } | { kind: 'waiting' } | { kind: 'stage'; stage: Exclude<TurnStage, 'subscription_check'> };
 type ReplyRequest = { token: string; id: string; projectId: string; ready: boolean; stopping: boolean; terminal?: boolean };
-type ActiveReply = ReplyRequest & { question: string; attachments: string[]; stage: TurnStage; startedAt: number };
+type ActiveReply = ReplyRequest & { question: string; attachments: string[]; stage: TurnStage; startedAt: number;
+  origin: 'analyst' | 'plan_tool'; purpose: 'ask' | 'analyze' | 'plan' | 'step_proposal' | 'progress' | 'synthesis' };
+type LocalSubmission = { id: string; token: string; question: string; attachments: string[]; startedAt: number };
 
 export function conversationError(failure: unknown): string {
   if (failure && typeof failure === 'object' && 'message' in failure && typeof failure.message === 'string') {
@@ -80,6 +85,7 @@ export function useConversations(projectId: string | undefined, projectSession: 
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [reply, setReply] = useState<ActiveReply | null>(null);
   const [replyError, setReplyError] = useState<{ id: string; message: string; code?: string } | null>(null);
+  const [localSubmission, setLocalSubmission] = useState<LocalSubmission | null>(null);
   const replyRequest = useRef<ReplyRequest | null>(null);
   const generation = useRef(0);
   const locked = useRef(false);
@@ -94,6 +100,7 @@ export function useConversations(projectId: string | undefined, projectSession: 
     setDrafts({});
     setReply(null);
     setReplyError(null);
+    setLocalSubmission(null);
     replyRequest.current = null;
     setLoadError(false);
     submission.current = null;
@@ -161,6 +168,8 @@ export function useConversations(projectId: string | undefined, projectSession: 
   }
 
   const draft = active ? drafts[active.id] ?? '' : '';
+  const liveDraft = useRef({ projectId, id: active?.id, draft });
+  liveDraft.current = { projectId, id: active?.id, draft };
   function submit() {
     if (!active || !draft.trim() || locked.current) return;
     const id = active.id;
@@ -177,8 +186,10 @@ export function useConversations(projectId: string | undefined, projectSession: 
   }
 
   function startReply(id: string, question: string, disclosure: TurnDisclosure, automaticReloadDisabled: boolean,
-    attachments: string[] = [], originalDraft = question, onContextPinned?: () => void, scoped = false) {
-    if (!projectId || active?.id !== id || locked.current || draft !== originalDraft || (!scoped && !automaticReloadDisabled)) return false;
+    attachments: string[] = [], originalDraft = question, onContextPinned?: () => void, scoped = false,
+    origin: ActiveReply['origin'] = 'analyst', purpose: ActiveReply['purpose'] = 'ask') {
+    if (!projectId || liveDraft.current.projectId !== projectId || liveDraft.current.id !== id || locked.current ||
+      (origin === 'analyst' && liveDraft.current.draft !== originalDraft) || (!scoped && !automaticReloadDisabled)) return false;
     const current = generation.current;
     const request: ReplyRequest = { token: disclosure.token, id, projectId, ready: false, stopping: false };
     let contextPinned = false;
@@ -186,16 +197,17 @@ export function useConversations(projectId: string | undefined, projectSession: 
       if (!contextPinned) { contextPinned = true; onContextPinned?.(); }
     };
     replyRequest.current = request;
-    setReply({ ...request, question, attachments, stage: 'subscription_check', startedAt: Date.now() });
+    setReply({ ...request, question, attachments, stage: 'subscription_check', startedAt: Date.now(), origin, purpose });
     setReplyError(null);
-    setDrafts(previous => ({ ...previous, [id]: '' }));
+    if (origin === 'analyst') setDrafts(previous => ({ ...previous, [id]: '' }));
     const events = new Channel<TurnEvent>(event => {
       if (current !== generation.current || replyRequest.current !== request) return;
       request.ready = true;
-      setReply(previous => previous?.token === request.token ? {
-        ...previous, ready: true, stage: event.kind === 'waiting' ? 'subscription_check'
-          : event.kind === 'stage' ? event.stage : previous.stage,
-      } : previous);
+      setReply(previous => {
+        if (previous?.token !== request.token) return previous;
+        const stage = event.kind === 'waiting' ? 'subscription_check' : event.kind === 'stage' ? event.stage : previous.stage;
+        return previous.ready && previous.stage === stage ? previous : { ...previous, ready: true, stage };
+      });
       if (event.kind === 'stage' && event.stage === 'context_saved') {
         reconcileContext();
         void invoke<Conversation>('open_conversation_v1', { projectId, id }).then(detail => {
@@ -218,7 +230,7 @@ export function useConversations(projectId: string | undefined, projectSession: 
         updateSummary(detail);
         select(detail);
         if (detail.turns.some(turn => turn.id === request.token)) reconcileContext();
-        if (!detail.turns.some(turn => turn.id === request.token)) {
+        if (origin === 'analyst' && !detail.turns.some(turn => turn.id === request.token)) {
           setDrafts(previous => ({ ...previous, [id]: previous[id] || originalDraft }));
         }
       } catch (failure) {
@@ -231,11 +243,11 @@ export function useConversations(projectId: string | undefined, projectSession: 
           updateSummary(detail);
           select(detail);
           if (detail.turns.some(turn => turn.id === request.token)) reconcileContext();
-          if (!detail.turns.some(turn => turn.id === request.token)) {
+          if (origin === 'analyst' && !detail.turns.some(turn => turn.id === request.token)) {
             setDrafts(previous => ({ ...previous, [id]: previous[id] || originalDraft }));
           }
         } catch {
-          if (current === generation.current) setDrafts(previous => ({ ...previous, [id]: previous[id] || originalDraft }));
+          if (current === generation.current && origin === 'analyst') setDrafts(previous => ({ ...previous, [id]: previous[id] || originalDraft }));
         }
       } finally {
         if (current === generation.current) { locked.current = false; setPending(false); }
@@ -266,6 +278,7 @@ export function useConversations(projectId: string | undefined, projectSession: 
 
   return {
     list, active, pending, draft, loadError,
+    localSubmission: localSubmission?.id === active?.id ? localSubmission : null,
     reply: reply?.id === active?.id && reply?.projectId === projectId ? reply : null,
     replyError: replyError?.id === active?.id ? replyError : null,
     startReply, stopReply,
@@ -275,20 +288,41 @@ export function useConversations(projectId: string | undefined, projectSession: 
     retryLoad: () => setReload(value => value + 1),
     setDraft: (text: string) => { if (active) setDrafts(previous => ({ ...previous, [active.id]: text })); },
     create: () => run<Conversation>('create_conversation_v1', {}, detail => { updateSummary(detail); select(detail); setLoadError(false); }),
-    createPlan: async (conversationId: string, objective: string, after: () => void, onError: (error: unknown) => void) => {
+    createPlan: async (conversationId: string, objective: string, after: () => void, onError: (error: unknown) => void,
+      attachments: string[] = []) => {
       if (!projectId || active?.id !== conversationId || locked.current) return;
-      const title = objective.trim().slice(0, 120);
+      const title = Array.from(visibleMentionText(objective).trim()).slice(0, 120).join('');
       const current = generation.current;
       locked.current = true;
       setPending(true);
+      const prior = submission.current;
+      const messageId = prior?.conversationId === conversationId && prior.text === objective ? prior.messageId : crypto.randomUUID();
+      submission.current = { conversationId, text: objective, messageId };
+      setLocalSubmission({ id: conversationId, token: messageId, question: objective, attachments, startedAt: Date.now() });
+      setDrafts(previous => ({ ...previous, [conversationId]: '' }));
       try {
-        await invoke('create_investigation_plan_v2', { projectId, conversationId, title, objective });
+        await invoke('create_investigation_plan_v2', { projectId, conversationId, title, objective, messageId });
         if (current !== generation.current) return;
+        const detail = await invoke<Conversation>('open_conversation_v1', { projectId, id: conversationId });
+        if (current !== generation.current) return;
+        updateSummary(detail); select(detail);
+        submission.current = null;
         after();
       } catch (cause) {
-        if (current === generation.current) onError(cause);
+        if (current !== generation.current) return;
+        // A failed transport can follow a committed local save. Reconcile before offering recovery.
+        try {
+          const detail = await invoke<Conversation>('open_conversation_v1', { projectId, id: conversationId });
+          if (current !== generation.current) return;
+          updateSummary(detail); select(detail);
+          if (detail.messages.some(message => message.id === messageId)) { submission.current = null; after(); return; }
+        } catch { /* Preserve the exact draft for a deliberate retry with the same idempotency key. */ }
+        if (current === generation.current) {
+          setDrafts(previous => ({ ...previous, [conversationId]: previous[conversationId] || objective }));
+          onError(cause);
+        }
       } finally {
-        if (current === generation.current) { locked.current = false; setPending(false); }
+        if (current === generation.current) { locked.current = false; setPending(false); setLocalSubmission(null); }
       }
     },
     open: (id: string) => {
