@@ -740,6 +740,7 @@ input[type="checkbox"]{accent-color:var(--color-accent)}
 .chat-message[data-role="user"] .chat-turn-context{align-self:flex-end;max-width:80%}
 .chat-message[data-role="user"] .chat-turn-context [data-slot="attachment-group"]{justify-content:flex-end}
 .chat-turn-trace{max-width:100%}
+.chat-trace-note{white-space:pre-wrap;overflow-wrap:anywhere;font-size:var(--font-size-body);color:var(--color-text-secondary)}
 .chat-activity-message{margin-top:var(--space-2)}
 .chat-thread [data-activity-turn]+[data-response-turn]{margin-block-start:calc(var(--space-2) - var(--space-section))}
 @media (prefers-reduced-motion: no-preference){.chat-message[data-arrival="response"],[data-slot="chat-analytical-proposal"][data-arrival="proposal"],.chat-result-delivery[data-arrival="result"]{animation:chat-content-arrive 300ms cubic-bezier(.2,.8,.2,1) both}.chat-composer [data-slot="input-group"]{transition:background-color 220ms ease-out,box-shadow 220ms ease-out}@keyframes chat-content-arrive{from{opacity:.55;transform:translateY(var(--space-1))}to{opacity:1;transform:translateY(0)}}}

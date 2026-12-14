@@ -1,10 +1,20 @@
 ﻿# DataForge progress
 
+## Phase 9 CP.7 analytical Trace (2026-12-14)
+
+Trace opens during a request and collapses after its recorded outcome. It shows the pinned context count and observed Codex checkpoints as they arrive. Saved traces can also show evidence links matched to the disclosure, host-validated analytical artifacts, and published plan or recommendation rationale. Routine admission and launch checks recede. Actionable failures remain visible when the trace is opened.
+
+Schema 34 adds bounded trace storage to conversation turns. Codex exec 0.172.0 can supply a completed reasoning summary through its verified JSONL format. The host saves that text only with a successfully published reply. Updates, raw reasoning, and tool output stay outside Trace. Other CLI versions still show observed checkpoints. Existing turns and evidence retain their original records. Authorization and dispatch use the existing provider path.
+
+Verified with `cargo test --locked --offline --lib cp7_ -- --test-threads=1` (2 passed), the same command filtered to `conversation::provider::tests` (58 passed, 5 ignored) and `audit::advisory::` (31 passed, 1 ignored), `node tests/chat-components.cjs`, and `npm.cmd run build -- --configLoader runner`. The rendered suite covers active checkpoints, successful publication with and without summaries, failure, cancellation, and reopening. Rust fixtures also cover migration and rejection of raw, oversized, partial, and duplicate events. No live inference ran. Native WebView2 acceptance remains pending.
+
 ## Phase 9 Plan task list (2026-12-14)
 
 Plan uses short display titles and a thin completion bar in the existing sidebar tool tabs. Each Accordion row shows an accessible status icon and opens in place. Step details preserve the stored title, intended outcome, dependencies, and typed operation parameters. Suggest operation, Run, and Stop stay in Plan. Review approval opens the exact Chat proposal for the separate approval decision. View Result appears only for a successful saved execution and opens that result. The overflow menu holds secondary model requests and context actions. The footer shows remaining model requests and retains the other limits as supporting detail.
 
 The rendered `plan-tool`, `plan-step`, and `plan-step&inspect-ready` fixtures passed. They cover the 250 px sidebar, tab switching, read-only history, accurate progress, technical details, approval handoff, execution controls, saved result navigation, and evidence selection. The production frontend build passed. No live inference ran.
+
+The Windows release build with the simplified Plan tool passed. The executable at `apps/desktop/src-tauri/target/release/dataforge.exe` is 46,406,144 bytes with SHA-256 `7E981A61DBCD1915AC406873DDF44E9CA9DAFC81952773405A154007E9587757`.
 
 ## Phase 9 Sources picker layout (2026-12-14)
 

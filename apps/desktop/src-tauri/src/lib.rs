@@ -18,7 +18,7 @@ mod conversation;
 #[cfg(test)]
 mod conversation_rpc;
 
-const SCHEMA_VERSION: i64 = 33;
+const SCHEMA_VERSION: i64 = 34;
 const MAX_SCAN_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_SCAN_ROWS: usize = 20_000;
 const MAX_COLUMNS: usize = 128;
@@ -129,6 +129,7 @@ fn db(project: &Path) -> Result<Connection> {
         if current < 31 { conversation::context::persistent::create_tables(&conn)?; }
         if current < 32 { conversation::grants::create_tables(&conn)?; }
         if current < 33 { conversation::create_lifecycle_columns(&conn)?; }
+        if current < 34 { conversation::trace::create_column(&conn)?; }
         if (24..28).contains(&current) {
             let damaged: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM pragma_foreign_key_check)",[],|r|r.get(0))
                 .map_err(|_| storage_error())?;
@@ -207,6 +208,7 @@ fn create_project_inner(name: &str, location: &str) -> Result<ProjectState> {
     investigation::plan::create_syntheses(&conn)?;
     conversation::grants::create_tables(&conn)?;
     conversation::create_lifecycle_columns(&conn)?;
+    conversation::trace::create_column(&conn)?;
     conn.pragma_update(None, "user_version", SCHEMA_VERSION).map_err(|_| storage_error())?;
     conn.execute_batch("COMMIT").map_err(|_| storage_error())?;
     conn.execute("INSERT INTO project (id,name,created_at) VALUES (?1,?2,?3)",

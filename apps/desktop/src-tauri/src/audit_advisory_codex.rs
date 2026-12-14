@@ -806,6 +806,11 @@ pub(crate) fn chat_command(diagnostic: &Diagnostic, selected_model: &str, scratc
     Ok(command)
 }
 
+pub(crate) fn supports_chat_reasoning_summary(diagnostic: &Diagnostic) -> bool {
+    // Reviewed release: exec projects only the app-server `summary` field into JSONL reasoning.text.
+    diagnostic.version.as_deref() == Some("0.172.0")
+}
+
 fn guarded_exec_command(diagnostic: &Diagnostic, selected_model: &str, scratch: &Path) -> Result<Command> {
     if may_load_global_instructions(&diagnostic.environment) {
         return Err(error("audit_provider_configuration", "Codex can load global instructions outside the approved audit package."));
@@ -1089,11 +1094,17 @@ mod tests {
         };
         assert!(diagnostic.supports_model("codex-low"));
         assert!(!diagnostic.supports_model("other"));
+        assert!(supports_chat_reasoning_summary(&diagnostic));
         let command = review_command(&diagnostic, "codex-low", &scratch.0, &scratch.0.join("schema.json")).unwrap();
         let args: Vec<_> = command.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect();
         assert!(args.windows(2).any(|pair| pair == ["--model", "codex-low"]));
         assert!(args.iter().any(|arg| arg == "service_tier=\"default\""));
         assert!(args.iter().any(|arg| arg == "model_reasoning_effort=\"low\""));
+        for version in [None, Some("0.171.0"), Some("0.172.0-alpha.1"), Some("0.172.1")] {
+            let mut diagnostic = synthetic_diagnostic(None, "synthetic-harness", "codex-low", None);
+            diagnostic.version = version.map(str::to_owned);
+            assert!(!supports_chat_reasoning_summary(&diagnostic));
+        }
     }
 
     #[test]

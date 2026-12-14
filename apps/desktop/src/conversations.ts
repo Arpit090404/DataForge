@@ -37,7 +37,17 @@ export type ConversationTurn = {
   updated_at: string;
   request_origin?: 'analyst' | 'plan_tool';
   purpose?: 'ask' | 'analyze' | 'plan' | 'step_proposal' | 'progress' | 'synthesis' | 'local_note' | 'investigation_objective';
+  trace?: TraceActivity[];
 };
+
+export type TraceCheckpoint = { kind: 'context_pinned'; records: number }
+  | { kind: 'provider_started' | 'response_received' };
+
+export type TraceActivity = TraceCheckpoint
+  | { kind: 'reasoning_summary'; text: string }
+  | { kind: 'proposal_validated'; count: number }
+  | { kind: 'plan_draft_validated' | 'recommendation_validated' | 'synthesis_validated' }
+  | { kind: 'issue'; message: string };
 
 type Conversation = ConversationSummary & { messages: ConversationMessage[]; turns: ConversationTurn[] };
 
@@ -52,10 +62,12 @@ export type TurnDisclosure = {
 };
 
 type TurnStage = 'subscription_check' | 'subscription_admitted' | 'context_saved' | 'provider_starting';
-type TurnEvent = { kind: 'progress'; text: string } | { kind: 'waiting' } | { kind: 'stage'; stage: Exclude<TurnStage, 'subscription_check'> };
+type TurnEvent = { kind: 'progress'; text: string } | { kind: 'waiting' } | { kind: 'stage'; stage: Exclude<TurnStage, 'subscription_check'> }
+  | { kind: 'activity'; activity: TraceCheckpoint };
 type ReplyRequest = { token: string; id: string; projectId: string; ready: boolean; stopping: boolean; terminal?: boolean };
 type ActiveReply = ReplyRequest & { question: string; attachments: string[]; stage: TurnStage; startedAt: number;
-  origin: 'analyst' | 'plan_tool'; purpose: 'ask' | 'analyze' | 'plan' | 'step_proposal' | 'progress' | 'synthesis' };
+  origin: 'analyst' | 'plan_tool'; purpose: 'ask' | 'analyze' | 'plan' | 'step_proposal' | 'progress' | 'synthesis';
+  trace: TraceCheckpoint[] };
 type LocalSubmission = { id: string; token: string; question: string; attachments: string[]; startedAt: number };
 
 export function conversationError(failure: unknown): string {
@@ -197,14 +209,20 @@ export function useConversations(projectId: string | undefined, projectSession: 
       if (!contextPinned) { contextPinned = true; onContextPinned?.(); }
     };
     replyRequest.current = request;
-    setReply({ ...request, question, attachments, stage: 'subscription_check', startedAt: Date.now(), origin, purpose });
+    setReply({ ...request, question, attachments, stage: 'subscription_check', startedAt: Date.now(), origin, purpose, trace: [] });
     setReplyError(null);
     if (origin === 'analyst') setDrafts(previous => ({ ...previous, [id]: '' }));
     const events = new Channel<TurnEvent>(event => {
-      if (current !== generation.current || replyRequest.current !== request) return;
+      if (current !== generation.current || replyRequest.current !== request || request.terminal) return;
       request.ready = true;
       setReply(previous => {
         if (previous?.token !== request.token) return previous;
+        if (event.kind === 'activity') {
+          const activity = event.activity;
+          if (!['context_pinned', 'provider_started', 'response_received'].includes(activity.kind) ||
+            previous.trace.some(item => item.kind === activity.kind)) return previous;
+          return { ...previous, ready: true, trace: [...previous.trace, activity] };
+        }
         const stage = event.kind === 'waiting' ? 'subscription_check' : event.kind === 'stage' ? event.stage : previous.stage;
         return previous.ready && previous.stage === stage ? previous : { ...previous, ready: true, stage };
       });
