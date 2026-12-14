@@ -98,6 +98,26 @@ async function inspect() {
       const imagePath = path.join(os.tmpdir(), mode === 'mentions' ? 'dataforge-chat-mentions.png' : 'dataforge-chat-mention-menu.png');
       fs.writeFileSync(imagePath, Buffer.from(capture.result.data, 'base64'));
       process.stdout.write(`Mentions screenshot: ${imagePath}\n`);
+      if (mode === 'mentions&mentions-menu') {
+        async function press(key, windowsVirtualKeyCode) {
+          for (const type of ['keyDown', 'keyUp']) await call('Input.dispatchKeyEvent', { type, key, code: key, windowsVirtualKeyCode });
+        }
+        for (const [key, code, expected] of [['ArrowDown', 40, 1], ['ArrowUp', 38, 0]]) {
+          await press(key, code);
+          const active = await call('Runtime.evaluate', { expression: 'document.activeElement?.getAttribute("aria-activedescendant")', returnByValue: true });
+          if (active.result?.result?.value !== `chat-mention-option-${expected}`) throw Error(`${key} did not move the selected mention`);
+        }
+        await press('Backspace', 8);
+        const result = await call('Runtime.evaluate', { expression: `(() => {
+          const editor = document.querySelector('textarea[aria-label="Message"]');
+          return document.activeElement === editor && editor.value === 'Compare ' && !document.querySelector('.chat-mention-menu');
+        })()`, returnByValue: true });
+        if (!result.result?.result?.value) throw Error('Backspace did not remove @ and close the menu while retaining composer focus');
+      }
+    }
+    if (mode === 'persistent-context&sources-menu') {
+      const capture = await call('Page.captureScreenshot', { format: 'png' });
+      fs.writeFileSync(path.join(os.tmpdir(), 'dataforge-chat-sources-menu.png'), Buffer.from(capture.result.data, 'base64'));
     }
     if (narrow) await call('Emulation.clearDeviceMetricsOverride');
     if (mode === 'synthesis' || mode === 'synthesis&incomplete' || mode === 'plan-tool' || mode === 'plan-tool&plan-progress' || mode === 'bigmart' || mode === 'proposal-run' || mode === 'proposal-fail' || mode === 'proposal-reopen' || mode === 'result-delivery' || mode === 'chart-result' || mode === 'chart-time' || mode === 'message-actions' || mode === 'plan' || mode === 'plan-step' || mode.startsWith('plan-step&inspect-') || mode === 'plan-progress') {

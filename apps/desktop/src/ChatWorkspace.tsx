@@ -24,6 +24,7 @@ import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } 
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from './components/ui/dropdown-menu';
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from './components/ui/empty';
 import { Input } from './components/ui/input';
+import { ChoiceSelect } from './components/ui/select';
 import { InputGroup, InputGroupAddon, InputGroupButton } from './components/ui/prompt-input/input-group';
 import { Bubble, BubbleContent } from './components/ui/bubble';
 import { Message, MessageContent, MessageFooter } from './components/ui/message';
@@ -36,6 +37,11 @@ type ChatActions = Conversations & { start: () => void };
 type OutboundRequest = { id: string; investigationId?: string; question: string; mode: DisclosureMode;
   targetStepId?: string; regenerateFrom?: string; originalDraft?: string; requestOrigin?: 'analyst' | 'plan_tool' };
 type Edit = { kind: 'rename' | 'delete'; item: ConversationSummary };
+const chatModes = [
+  { value: 'ask', label: 'Ask' },
+  { value: 'analyze', label: 'Analyze' },
+  { value: 'investigate', label: 'Investigate' },
+] as const;
 
 const ChatResponse = memo(function ChatResponse(props: Parameters<typeof CitedMarkdown>[0]) {
   return <div className="chat-response"><CitedMarkdown {...props}/></div>;
@@ -824,19 +830,9 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
           {context.error && <Button type="button" variant="ghost" size="small" onClick={context.refresh}>Reload context</Button>}
           {empty && planLoadError && <Button type="button" variant="ghost" size="small" onClick={plans.refresh}>Reload investigations</Button>}
         </p>}
-        {mode === 'analyze' && <p className="chat-mode-hint">{hasDatasetContext
-          ? 'Analyze requests a typed rows or grouped summary proposal. You approve and run it separately.'
-          : 'Attach a dataset as selected context to request a typed analytical proposal.'}</p>}
-        {mode === 'investigate' && <p className="chat-mode-hint">{activePlan
-          ? activePlan.model_requests_used >= activePlan.model_requests_limit
-            ? `This investigation reached its ${activePlan.model_requests_limit}-request model limit. You can still edit the plan locally.`
-            : activePlan.revisions.length >= activePlan.revisions_limit
-            ? `This investigation reached its ${activePlan.revisions_limit}-revision limit.`
-            : 'Ask Codex to suggest an inert plan from the objective and selected context. Review the exact disclosure before sending.'
-          : !plans.ready ? 'Loading investigations for this conversation…'
-            : draftAttachments.length ? 'Describe an objective to start a local investigation in this conversation. Current attachments stay attached.'
-            : 'Describe an objective to start a local investigation in this conversation. No model request or analysis will run.'}</p>}
-        <InputGroup>
+        {mode === 'analyze' && !hasDatasetContext && <p className="chat-mode-hint">Attach or mention a dataset to request analysis.</p>}
+        {mode === 'investigate' && activePlanExhausted && <p className="chat-mode-hint">Investigation limit reached. You can still edit the plan.</p>}
+        <InputGroup className="chat-prompt">
           {!!draftAttachments.length && <InputGroupAddon align="block-start" className="chat-persistent-context">
             <ChatContextAttachments items={draftAttachments} disabled={!context.ready || chat.pending || !!reply} onRemove={item => {
               promptActions.current?.focus();
@@ -851,18 +847,6 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
               : mode === 'analyze' ? 'Ask for a typed analysis using selected context…' : 'Ask a question or write a note…'}
             onSubmit={() => composer.current?.form?.requestSubmit()} onSave={() => { if (canSave) save(); }}/>
           <InputGroupAddon align="block-end" className="chat-composer-controls">
-            <ChatPersistentSources projectId={active.project_id} id={active.id} context={persistent.value}
-              ready={persistent.ready} busy={persistent.busy} disabled={chat.pending || !!reply} error={persistent.error}
-              onRetry={persistent.refresh} onChange={(selection, remove) => {
-                setDisclosure(null);
-                void persistent.change(selection, remove);
-              }}/>
-            <ConversationScopeIndicator status={scopeStatus} context={allContextItems} disabled={!!reply || chat.pending}
-              exactNext={exactNext} onExact={() => setExactNext(value => !value)}
-              onReview={() => setConsentRequest({ id: active.id, question: '', mode: 'ask' })}
-              onRevoke={() => { if (!scopeStatus) return;
-                void invoke('revoke_conversation_scope_v1', { projectId: active.project_id, id: active.id, grantId: scopeStatus.id })
-                  .then(() => void refreshScope(), cause => setContextError(conversationError(cause))); }}/>
             <Combobox items={['Attach context', 'Save locally']} value={null} onValueChange={action => {
               if (action === 'Attach context' && !reply) {
                 setContextError(undefined);
@@ -878,17 +862,27 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
                 <ComboboxList>{(action: string) => <ComboboxItem key={action} value={action} disabled={(action === 'Attach context' && !!reply) || (action === 'Save locally' && !canSave)}>{action}</ComboboxItem>}</ComboboxList>
               </ComboboxContent>
             </Combobox>
-            <div className="chat-mode-selector" role="group" aria-label="Message mode">
-              <InputGroupButton size="sm" variant={mode === 'ask' ? 'default' : 'outline'} aria-pressed={mode === 'ask'} disabled={!!reply} onClick={() => setMode('ask')}>Ask</InputGroupButton>
-              <InputGroupButton size="sm" variant={mode === 'analyze' ? 'default' : 'outline'} aria-pressed={mode === 'analyze'} disabled={!!reply} onClick={() => setMode('analyze')}>Analyze</InputGroupButton>
-              <InputGroupButton size="sm" variant={mode === 'investigate' ? 'default' : 'outline'} aria-pressed={mode === 'investigate'} disabled={!!reply} onClick={() => setMode('investigate')}>Investigate</InputGroupButton>
-            </div>
-            <InputGroupButton size="sm" variant="outline" className="ml-auto" aria-label={model ? `Selected model: ${model.label}` : 'Codex model unavailable'} title="Model can be changed during disclosure review" disabled>
+            <ChatPersistentSources projectId={active.project_id} id={active.id} context={persistent.value}
+              ready={persistent.ready} busy={persistent.busy} disabled={chat.pending || !!reply} error={persistent.error}
+              onRetry={persistent.refresh} onChange={(selection, remove) => {
+                setDisclosure(null);
+                void persistent.change(selection, remove);
+              }}/>
+            <ChoiceSelect items={[...chatModes]} value={mode} aria-label="Message mode" size="small" className="chat-mode-select"
+              disabled={chat.pending || !!reply} onValueChange={value => {
+                const choice = chatModes.find(item => item.value === value);
+                if (choice) setMode(choice.value);
+              }}/>
+            <span className="chat-composer-model" aria-label={model ? `Selected model: ${model.label}` : 'Codex model unavailable'}
+              title={model ? `${model.label} · Low effort. Model can be changed during disclosure review.` : 'Model unavailable'}>
               {model?.label ?? 'Model unavailable'}
-            </InputGroupButton>
-            <InputGroupButton size="sm" variant="outline" aria-label="Effort: Low, selection unavailable" disabled>
-              <span className="text-muted-foreground">Effort</span> Low <ChevronDown aria-hidden="true"/>
-            </InputGroupButton>
+            </span>
+            <ConversationScopeIndicator status={scopeStatus} context={allContextItems} disabled={!!reply || chat.pending}
+              exactNext={exactNext} onExact={() => setExactNext(value => !value)}
+              onReview={() => setConsentRequest({ id: active.id, question: '', mode: 'ask' })}
+              onRevoke={() => { if (!scopeStatus) return;
+                void invoke('revoke_conversation_scope_v1', { projectId: active.project_id, id: active.id, grantId: scopeStatus.id })
+                  .then(() => void refreshScope(), cause => setContextError(conversationError(cause))); }}/>
             {reply ? <InputGroupButton ref={stopButton} size="icon-sm" className="rounded-full" variant="default" aria-label={reply.stopping ? 'Stopping…' : 'Stop reply'}
               title="Stop reply" disabled={!reply.ready || reply.stopping} onClick={() => void chat.stopReply()}>
               <Square aria-hidden="true"/>

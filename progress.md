@@ -1,5 +1,11 @@
 ﻿# DataForge progress
 
+## Phase 9 Chat composer polish (2026-12-14)
+
+The composer keeps one toolbar row with a shadcn Base Select for Ask, Analyze, and Investigate. The searchable Base Sources Popover now shows results within the same panel. The model is read as text and the authorization shield opens the existing consent information. The textarea caret indicates focus without an outer ring. The full-width mention list shows dataset names, type, active row, and keyboard shortcuts. The editor retains focus while navigating or deleting a mention trigger. Duplicate source names remain distinguishable and saved mentions retain their typed IDs.
+
+The full rendered `node tests/chat-components.cjs` suite passed. Focused 900 × 600 fixtures covered the single row, Sources results before typing, and real browser Arrow Up, Arrow Down, and Backspace input. The production frontend and Tauri release builds passed with a temporary Vite runner override that was removed afterward. The updated `dataforge.exe` has SHA-256 `FC014FEE206DCA5D357EA5A468E600B9A026725649D7D8CE979C36B245A803D0`. No live inference ran.
+
 ## Phase 9 CP.6 Chat message lifecycle (2026-12-14)
 
 Chat now reconciles one optimistic message per accepted analyst turn across Ask, Analyze, and Investigate. Inline investigation creation uses schema 33 to save the exact objective, its local attachment snapshot, and its plan atomically. A repeated submission ID returns the existing investigation. The composer clears at acceptance and restores the exact draft, including mentions, after a confirmed pre-claim failure. Saved turns retain their snapshots on cancellation, failure, or reopening. Plan tool requests keep an unrelated draft intact and render as activity with recorded origin and purpose. The claim retains the exact request text and bounded payload for both disclosure paths. Historical rows and evidence keep their original data.
@@ -7,6 +13,8 @@ Chat now reconciles one optimistic message per accepted analyst turn across Ask,
 Chat activity stays in place through Sending, Processing, Stopping, and the recorded outcome. The transcript follows content growth near the bottom, releases that follow when the reader scrolls away, and provides a Latest control. Response entrance respects reduced motion. Regeneration opens fresh disclosure for a new turn, retaining the purpose of new Ask, Analyze, and eligible Investigate turns. Scoped consent, fresh admission, investigation limits, and separate analytical approval and Run continue to apply.
 
 Verified with `cargo test -q --lib conversation:: -- --test-threads=1` (96 passed, 5 manual/live cases ignored), `cargo test -q --lib investigation::plan::tests -- --test-threads=1` (17 passed), `node node_modules/typescript/bin/tsc --noEmit`, `node tests/design-system.cjs`, and `node tests/chat-components.cjs`. Rendered fixtures cover accepted submission, all three modes, cancellation, regeneration, failure and reopening, exact objective recovery, Plan activity, stale scoped preparation, mention identity, attachments, and scroll/reduced motion. Native WebView2 acceptance remains pending. No live inference ran.
+
+The CP.6 local Windows release was rebuilt with `npm.cmd run tauri:build` and a temporary override for Vite's runner loader. The full frontend build checks and optimized Rust build passed. The form controls check caught native buttons in the mention suggestions, which now use the shared Button. The rendered mentions fixture passed after the fix. The executable is `apps/desktop/src-tauri/target/release/dataforge.exe` (46,404,608 bytes, SHA-256 `1FD4F6A35EDBE16522A37AEBDEEBFE3FC3091E4F07ED5AADEB7B7F9FF968F009`). The temporary override was removed. The executable was not launched.
 
 ## Phase 9 CP.5 dataset mentions in Chat (2026-12-14)
 
