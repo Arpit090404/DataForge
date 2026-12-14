@@ -1,5 +1,13 @@
 ﻿# DataForge progress
 
+## Phase 9 CP.8 continuous Plan workflow (2026-12-14)
+
+The compact Plan tab now handles typed proposal approval, separate Run and Stop, recommendation and revision decisions, synthesis requests, and explicit completion. It shows request or execution status beside the relevant action and reveals the next eligible step after success. Refreshes preserve step selection. Result and synthesis links open exact saved Chat artifacts, including results carried forward through revisions. Making a decision or starting a request from Plan keeps the current workspace selected.
+
+The host blocks repeat requests for occupied or completed steps before spending budget and permits another explicit request after a failed or cancelled execution. Progress uses the bound objective and accepted plan without unrelated Chat history. Synthesis discloses only selected eligible results and preserves unrelated temporary and persistent context. Scoped authorization, fresh admission, and distinct approval and Run continue to apply.
+
+Verified with `cargo test --locked --offline --lib conversation:: -- --test-threads=1` (100 passed, 5 ignored), `node tests/chat-components.cjs`, and `npm.cmd run build -- --configLoader runner`. The rendered continuous workflow covers staying in Notebook during disclosure and approval, separate Run, dependency reveal, recommendation-linked revision acceptance, carried-forward results, synthesis disclosure with persistent sources selected, and explicit completion. Additional fixtures cover cancellation, failure, retry availability, and pending approval at narrow width. No live inference ran. Native WebView2 acceptance remains pending.
+
 ## Phase 9 CP.7 analytical Trace (2026-12-14)
 
 Trace opens during a request and collapses after its recorded outcome. It shows the pinned context count and observed Codex checkpoints as they arrive. Saved traces can also show evidence links matched to the disclosure, host-validated analytical artifacts, and published plan or recommendation rationale. Routine admission and launch checks recede. Actionable failures remain visible when the trace is opened.

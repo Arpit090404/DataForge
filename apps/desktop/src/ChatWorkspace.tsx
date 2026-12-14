@@ -8,8 +8,8 @@ import { ChatMentionComposer } from './ChatMentionComposer';
 import { datasetMentions, MentionText, visibleMentionText } from './chatMentions';
 import { CitedMarkdown, type NavigateEvidence } from './ChatCitation';
 import { ChatProposal, useChatProposals, type AnalyticalProposal } from './ChatProposal';
-import { InvestigationPlan, InvestigationRecommendation, useInvestigationPlans, type PlanEntry, type Synthesis } from './InvestigationPlan';
-import type { PlanToolAction } from './PlanTool';
+import { CompleteInvestigation, InvestigationPlan, InvestigationRecommendation, useInvestigationPlans, type PlanEntry, type Synthesis } from './InvestigationPlan';
+import { planRequestLabel, type PlanRequestState, type PlanToolAction } from './PlanTool';
 import { ChatTurnContext } from './ChatTurnContext';
 import { contextKey, useChatContext, usePersistentChatContext, type ContextOption } from './chatContext';
 import { conversationError, conversationErrorCode, type TurnDisclosure } from './conversations';
@@ -251,7 +251,6 @@ export type PlanTarget = { investigationId: string; stepId: string; revisionId: 
 function SynthesisReview({ entry, item, busy, error, onComplete, children }: {
   entry: PlanEntry; item: Synthesis; busy: boolean; error?: string; onComplete: () => Promise<void>; children: ReactNode;
 }) {
-  const [confirming, setConfirming] = useState(false);
   const { state, header } = entry;
   const revision = state.revisions.find(candidate => candidate.id === item.revision_id);
   const current = header.active && !state.objective_stale && revision && revision.id === state.revisions.at(-1)?.id &&
@@ -265,13 +264,7 @@ function SynthesisReview({ entry, item, busy, error, onComplete, children }: {
     {!item.sufficient && <p className="investigation-plan-warning">Insufficient evidence. Review the gaps before requesting another synthesis.</p>}
     {children}
     {error && <p className="inline-error" role="alert">{error}</p>}
-    {current && item.complete && item.sufficient && <>
-      <Button type="button" size="small" variant="secondary" disabled={busy} onClick={() => setConfirming(true)}>Complete investigation</Button>
-      <ConfirmationDialog open={confirming} title="Accept synthesis and complete investigation?"
-        description="Confirm that you reviewed the findings, calculations, citations and limitations. The investigation will become read-only. Any pending drafts, recommendations and unused operations will close."
-        confirmLabel="Confirm completion" busy={busy} onCancel={() => setConfirming(false)}
-        onConfirm={() => { void onComplete().then(() => setConfirming(false)); }}/>
-    </>}
+    {current && item.complete && item.sufficient && <CompleteInvestigation busy={busy} onComplete={onComplete}/>}
   </section>;
 }
 
@@ -284,9 +277,9 @@ export function useChatInvestigation(active: Conversations['active']) {
   return { proposals, plans, context, persistent };
 }
 
-export function ChatWorkspace({ chat, investigation, target, onTargetShown, planAction, onPlanActionHandled, datasets, onAddSource, onNavigateEvidence, onNotebookResult,
+export function ChatWorkspace({ chat, investigation, target, onTargetShown, planAction, onPlanRequestState, datasets, onAddSource, onNavigateEvidence, onNotebookResult,
   onOpenSessionResult, onSessionResultPublished }: { chat: ChatActions; investigation: ReturnType<typeof useChatInvestigation>; target?: PlanTarget; onTargetShown?: () => void; datasets: { id: string; name: string }[];
-  planAction?: PlanToolAction; onPlanActionHandled?: () => void;
+  planAction?: PlanToolAction; onPlanRequestState?: (serial: number, state?: PlanRequestState) => void;
   onAddSource?: () => void; onNavigateEvidence: NavigateEvidence;
   onNotebookResult: (notebookId: string, blockId: string) => void;
   onOpenSessionResult: (id: string) => void; onSessionResultPublished: (id: string) => void;
@@ -317,6 +310,8 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
   const [scopeStatus, setScopeStatus] = useState<ScopeStatus | null>(null);
   const [exactNext, setExactNext] = useState(false);
   const [preparing, setPreparing] = useState(false);
+  const [trackedPlanAction, setTrackedPlanAction] = useState<number>();
+  const planReplyToken = useRef<string | undefined>(undefined);
   const requestPreparation = useRef<symbol | null>(null);
   const [mode, setMode] = useState<'ask' | 'analyze' | 'investigate'>('ask');
   const [atBottom, setAtBottom] = useState(true);
@@ -418,7 +413,7 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
         (prepared.evidence ?? []).map(evidence => allContextItems.find(item => contextKey(item.selection) === contextKey(evidence.selection))?.label ?? evidence.selection.kind),
         request.originalDraft ?? (request.regenerateFrom ? '' : request.question), context.refresh, true,
         request.requestOrigin, request.mode)) {
-        followBottom.current = true;
+        if (request.requestOrigin !== 'plan_tool') followBottom.current = true;
         setHiddenDraftToken(prepared.token);
         void refreshScope();
       } else setContextError('The conversation or draft changed. Send again from the current conversation.');
@@ -435,7 +430,9 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
   }
   useEffect(() => {
     if (!planAction) return;
-    onPlanActionHandled?.();
+    setTrackedPlanAction(planAction.serial);
+    planReplyToken.current = undefined;
+    setContextError(undefined);
     if (!active || !plans.ready || plans.busy || chat.pending || reply || !context.ready || !persistent.ready || persistent.busy ||
       activeEntry?.state.investigation_id !== planAction.investigationId) {
       setContextError('The active investigation changed. Review the Plan tool again.');
@@ -454,10 +451,6 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
         return;
       }
     }
-    if (planAction.kind === 'synthesis' && allContextItems.some(item => item.selection.kind !== 'analytical_result')) {
-      setContextError('Keep only saved results from completed steps in this investigation attached for synthesis.');
-      return;
-    }
     const question = planAction.kind === 'plan'
       ? 'Propose an ordered plan for the current investigation objective.'
       : planAction.kind === 'step_proposal' ? `Suggest a typed analytical operation for “${planAction.title}”.`
@@ -467,6 +460,25 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
     void beginRequest({ id: active.id, investigationId: planAction.investigationId, question,
       originalDraft: chat.draft, mode: planAction.kind, targetStepId: planAction.stepId, requestOrigin: 'plan_tool' });
   }, [planAction?.serial]);
+  useEffect(() => {
+    if (!planAction || trackedPlanAction !== planAction.serial) return;
+    const planReply = reply?.origin === 'plan_tool' ? reply : undefined;
+    if (planReply) planReplyToken.current = planReply.token;
+    const outcome = active?.turns.find(turn => turn.id === planReplyToken.current);
+    const stopped = outcome?.status === 'cancelled';
+    const terminalError = outcome && ['failed', 'interrupted', 'outcome_unknown'].includes(outcome.status)
+      ? outcome.trace?.find(item => item.kind === 'issue')?.message ?? 'Request did not finish. Review the plan and try again.'
+      : undefined;
+    const error = contextError ?? (planReplyToken.current ? terminalError ?? chat.replyError?.message : undefined);
+    const waiting = disclosure?.requestOrigin === 'plan_tool' || consentRequest?.requestOrigin === 'plan_tool';
+    onPlanRequestState?.(planAction.serial, planReply ? {
+      text: planReply.stopping ? 'Stopping request…' : planRequestLabel(planAction.kind),
+      stoppable: planReply.ready && !planReply.stopping,
+    } : waiting ? { text: 'Waiting for authorization…' }
+      : preparing ? { text: 'Preparing request…' }
+      : error ? { text: error, error: true }
+      : stopped ? { text: 'Request cancelled.', error: true } : undefined);
+  }, [planAction?.serial, trackedPlanAction, reply, active?.turns, chat.replyError, preparing, disclosure, consentRequest, contextError]);
   const replyToken = reply?.token;
   const empty = timeline.length === 0;
   useEffect(() => { setMode('ask'); }, [active?.id]);
@@ -616,6 +628,10 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
     setContextError(undefined);
   }, [active?.project_id, active?.id]);
   useLayoutEffect(() => {
+    if (reply?.origin === 'plan_tool') {
+      priorReply.current = false;
+      return;
+    }
     if (reply?.ready) stopButton.current?.focus({ preventScroll: true });
     if (!reply && priorReply.current) composer.current?.focus({ preventScroll: true });
     priorReply.current = !!reply;
@@ -944,7 +960,7 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
           (grant.evidence ?? []).map(evidence => allContextItems.find(item => contextKey(item.selection) === contextKey(evidence.selection))?.label ?? evidence.selection.kind),
           disclosure.originalDraft ?? (disclosure.regenerateFrom ? '' : disclosure.question), context.refresh, false,
           disclosure.requestOrigin, disclosure.mode)) {
-          followBottom.current = true;
+          if (disclosure.requestOrigin !== 'plan_tool') followBottom.current = true;
           setHiddenDraftToken(grant.token);
           setDisclosure(null);
         } else {

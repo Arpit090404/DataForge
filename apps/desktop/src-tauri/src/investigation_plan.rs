@@ -501,7 +501,25 @@ pub(crate) fn step_binding_for(conn: &Connection, project_id: &str, conversation
     let used: i64 = conn.query_row("SELECT COUNT(*) FROM investigation_plan_requests WHERE investigation_id=?1", [&investigation_id], |r| r.get(0))
         .map_err(|_| storage_error())?;
     if used >= MAX_MODEL_REQUESTS { return Err(error("plan_request_limit", "This investigation reached its 8-request model limit.")); }
-    check_step_binding_for(conn, project_id, conversation_id, investigation_id, step_id)
+    let binding = check_step_binding_for(conn, project_id, conversation_id, investigation_id, step_id)?;
+    require_available_proposal_slot(conn, &binding)?;
+    Ok(binding)
+}
+
+pub(crate) fn require_available_proposal_slot(conn: &Connection, binding: &StepBinding) -> Result<()> {
+    let occupied: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM conversation_proposals
+         WHERE investigation_id=?1 AND planned_step_id=?2 AND (
+            (plan_revision_id=?3 AND plan_revision_digest=?4 AND status IN ('pending','approved') AND run_status IS NULL)
+            OR run_status IN ('claimed','running','cancel_requested','succeeded')
+         ))",
+        params![binding.investigation_id, binding.step_id, binding.revision_id, binding.revision_digest],
+        |row| row.get(0),
+    ).map_err(|_| storage_error())?;
+    if occupied {
+        return Err(error("plan_step_proposal_exists", "Review or run the existing operation proposal for this step."));
+    }
+    Ok(())
 }
 
 pub(crate) fn check_step_binding(conn: &Connection, project_id: &str, conversation_id: &str, step_id: &str) -> Result<StepBinding> {

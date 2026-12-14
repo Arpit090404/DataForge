@@ -206,30 +206,36 @@ impl Pin {
 }
 
 pub(super) fn assemble(conn: &Connection, project_id: &str, id: &str, available: usize) -> Result<EvidenceContext> {
-    assemble_inner(conn, None, project_id, id, available, false, true, &[])
+    assemble_inner(conn, None, project_id, id, available, false, true, &[], None)
 }
 
 pub(super) fn assemble_temporary(conn: &Connection, project_id: &str, id: &str, available: usize) -> Result<EvidenceContext> {
-    assemble_inner(conn, None, project_id, id, available, false, false, &[])
+    assemble_inner(conn, None, project_id, id, available, false, false, &[], None)
 }
 
 pub(super) fn assemble_for_analysis(conn: &Connection, project: &Path, project_id: &str, id: &str,
     available: usize) -> Result<EvidenceContext> {
-    assemble_inner(conn, Some(project), project_id, id, available, true, true, &[])
+    assemble_inner(conn, Some(project), project_id, id, available, true, true, &[], None)
 }
 
 pub(super) fn assemble_for_plan(conn: &Connection, project: &Path, project_id: &str, id: &str,
     available: usize) -> Result<EvidenceContext> {
-    assemble_inner(conn, Some(project), project_id, id, available, false, true, &[])
+    assemble_inner(conn, Some(project), project_id, id, available, false, true, &[], None)
 }
 
 pub(super) fn assemble_mentioned(conn: &Connection, project: Option<&Path>, project_id: &str, id: &str,
     available: usize, require_dataset: bool, mentions: &[Selection]) -> Result<EvidenceContext> {
-    assemble_inner(conn, project, project_id, id, available, require_dataset, true, mentions)
+    assemble_inner(conn, project, project_id, id, available, require_dataset, true, mentions, None)
+}
+
+pub(super) fn assemble_for_synthesis(conn: &Connection, project_id: &str, id: &str,
+    available: usize, completed_results: &HashSet<&str>) -> Result<EvidenceContext> {
+    assemble_inner(conn, None, project_id, id, available, false, true, &[], Some(completed_results))
 }
 
 fn assemble_inner(conn: &Connection, analysis_project: Option<&Path>, project_id: &str, id: &str,
-    available: usize, require_dataset: bool, include_persistent: bool, mentions: &[Selection]) -> Result<EvidenceContext> {
+    available: usize, require_dataset: bool, include_persistent: bool, mentions: &[Selection],
+    completed_results: Option<&HashSet<&str>>) -> Result<EvidenceContext> {
     let (revision, temporary) = read(conn, id)?;
     let persistent = if include_persistent { persistent::selected(conn, id)? } else { Vec::new() };
     let mut selected = Vec::new();
@@ -243,6 +249,9 @@ fn assemble_inner(conn: &Connection, analysis_project: Option<&Path>, project_id
     }
     for selection in mentions {
         if !selected.contains(selection) { selected.push(selection.clone()); }
+    }
+    if let Some(completed) = completed_results {
+        selected.retain(|selection| matches!(selection, Selection::AnalyticalResult { id } if completed.contains(id.as_str())));
     }
     if selected.len() > MAX_SELECTIONS {
         return Err(error("conversation_context_limit", "Use up to eight distinct persistent and one-turn records together."));
@@ -316,6 +325,18 @@ fn assemble_inner(conn: &Connection, analysis_project: Option<&Path>, project_id
 pub(super) fn clear_after_pin(conn: &Connection, conversation_id: &str) -> Result<()> {
     conn.execute("DELETE FROM conversation_context_selections WHERE conversation_id=?1", [conversation_id])
         .map_err(|_| storage_error())?;
+    Ok(())
+}
+
+pub(super) fn consume_pinned_temporary(conn: &Connection, conversation_id: &str, evidence: &EvidenceContext) -> Result<()> {
+    let (_, mut selected) = read(conn, conversation_id)?;
+    let original_count = selected.len();
+    selected.retain(|selection| !evidence.pins.iter().any(|pin| &pin.selection == selection));
+    if selected.len() == original_count { return Ok(()); }
+    if selected.is_empty() { return clear_after_pin(conn, conversation_id); }
+    let payload = serde_json::to_string(&selected).map_err(|_| storage_error())?;
+    conn.execute("UPDATE conversation_context_selections SET revision=revision+1,selections=?1 WHERE conversation_id=?2",
+        params![payload, conversation_id]).map_err(|_| storage_error())?;
     Ok(())
 }
 

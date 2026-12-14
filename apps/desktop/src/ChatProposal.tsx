@@ -145,17 +145,32 @@ export function useChatProposals(projectId: string | undefined, conversationId: 
   const [busy, setBusy] = useState(false);
   const [runningId, setRunningId] = useState<string | null>(null);
   const [cancellingId, setCancellingId] = useState<string | null>(null);
+  const [loaded, setLoaded] = useState<{ key: string; revision?: string }>();
+  const resetKey = useRef('');
   const currentKey = useRef('');
-  currentKey.current = `${projectId}/${conversationId}`;
+  const currentRevision = useRef(revision);
+  currentRevision.current = revision;
+  const reads = useRef(0);
+  const key = `${projectId}/${conversationId}`;
+  if (currentKey.current !== key) {
+    currentKey.current = key;
+    reads.current += 1;
+  }
   useEffect(() => {
     if (!projectId || !conversationId) { setItems([]); setBusy(false); setRunningId(null); return; }
     let live = true;
-    setItems([]);
-    setError('');
-    setBusy(false);
-    setRunningId(null);
+    if (resetKey.current !== key) {
+      resetKey.current = key;
+      setItems([]);
+      setError('');
+      setBusy(false);
+      setRunningId(null);
+      setCancellingId(null);
+    }
+    const before = reads.current;
     void invoke<AnalyticalProposal[]>('list_conversation_proposals_v1', { projectId, id: conversationId })
-      .then(value => { if (live) setItems(value); }, cause => { if (live) setError(conversationError(cause)); });
+      .then(value => { if (live && reads.current === before) { setItems(value); setLoaded({ key, revision }); } },
+        cause => { if (live) setError(conversationError(cause)); });
     return () => { live = false; };
   }, [projectId, conversationId, revision]);
 
@@ -165,8 +180,9 @@ export function useChatProposals(projectId: string | undefined, conversationId: 
     if (!projectId || !conversationId || !activeRun) return;
     const key = `${projectId}/${conversationId}`;
     const timer = window.setInterval(() => {
+      const before = reads.current;
       void invoke<AnalyticalProposal[]>('list_conversation_proposals_v1', { projectId, id: conversationId })
-        .then(value => { if (currentKey.current === key) setItems(value); },
+        .then(value => { if (currentKey.current === key && reads.current === before) setItems(value); },
           cause => { if (currentKey.current === key) setError(conversationError(cause)); });
     }, 500);
     return () => window.clearInterval(timer);
@@ -182,7 +198,11 @@ export function useChatProposals(projectId: string | undefined, conversationId: 
         projectId, id: conversationId, turnId: proposal.turn_id, proposalId: proposal.id,
         binding: proposal.binding, approve,
       });
-      if (currentKey.current === key) setItems(previous => previous.map(item => item.id === changed.id ? changed : item));
+      if (currentKey.current === key) {
+        reads.current += 1;
+        setItems(previous => previous.map(item => item.id === changed.id ? changed : item));
+        if (loaded?.revision !== currentRevision.current) refresh();
+      }
     } catch (cause) {
       if (currentKey.current === key) setError(conversationError(cause));
       try {
@@ -201,7 +221,11 @@ export function useChatProposals(projectId: string | undefined, conversationId: 
       const finished = await invoke<AnalyticalProposal>('run_conversation_proposal_v1', {
         projectId, id: conversationId, turnId: proposal.turn_id, proposalId: proposal.id, binding: proposal.binding,
       });
-      if (currentKey.current === key) setItems(previous => previous.map(item => item.id === finished.id ? finished : item));
+      if (currentKey.current === key) {
+        reads.current += 1;
+        setItems(previous => previous.map(item => item.id === finished.id ? finished : item));
+        if (loaded?.revision !== currentRevision.current) refresh();
+      }
     } catch (cause) {
       let message = conversationError(cause);
       try {
@@ -222,17 +246,29 @@ export function useChatProposals(projectId: string | undefined, conversationId: 
       const changed = await invoke<AnalyticalProposal>('cancel_conversation_proposal_v1', {
         projectId, id: conversationId, turnId: proposal.turn_id, proposalId: proposal.id,
       });
-      if (currentKey.current === key) setItems(previous => previous.map(item => item.id === changed.id ? changed : item));
+      if (currentKey.current === key) {
+        reads.current += 1;
+        setItems(previous => previous.map(item => item.id === changed.id ? changed : item));
+        if (loaded?.revision !== currentRevision.current) refresh();
+      }
     } catch (cause) {
       if (currentKey.current === key) setError(conversationError(cause));
     } finally { if (currentKey.current === key) setCancellingId(null); }
   }
   function refresh() {
     if (!projectId || !conversationId) return;
-    const key = `${projectId}/${conversationId}`;
+    const before = reads.current;
+    const requested = currentRevision.current;
     void invoke<AnalyticalProposal[]>('list_conversation_proposals_v1', { projectId, id: conversationId })
-      .then(value => { if (currentKey.current === key) setItems(value); },
+      .then(value => {
+        if (currentKey.current === key && reads.current === before && currentRevision.current === requested) {
+          setItems(value);
+          setLoaded({ key, revision: requested });
+        }
+      },
         cause => { if (currentKey.current === key) setError(conversationError(cause)); });
   }
-  return { items, error, busy, runningId, cancellingId, decide, run, cancel, refresh };
+  const visible = !!projectId && !!conversationId && loaded?.key === key;
+  const ready = visible && loaded.revision === revision;
+  return { items: visible ? items : [], ready, error, busy, runningId, cancellingId, decide, run, cancel, refresh };
 }

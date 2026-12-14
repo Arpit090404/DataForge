@@ -14,8 +14,9 @@ const fixtureMode = new URLSearchParams(location.search);
 const scopedMode = fixtureMode.has('scope-chat') || fixtureMode.has('scope-plan');
 const bigmartMode = fixtureMode.has('bigmart') || fixtureMode.has('analyze-invalid');
 const synthesisMode = fixtureMode.has('synthesis');
-const toolMode = fixtureMode.has('plan-tool') || synthesisMode || fixtureMode.has('plan-step') || fixtureMode.has('plan-progress') || fixtureMode.has('plan-disclosure');
-const planStepMode = fixtureMode.has('plan-step') || fixtureMode.has('plan-tool') || synthesisMode;
+const continuousPlanMode = fixtureMode.has('plan-continuous');
+const planStepMode = fixtureMode.has('plan-step') || fixtureMode.has('plan-tool') || synthesisMode || continuousPlanMode;
+const toolMode = planStepMode || fixtureMode.has('plan-progress') || fixtureMode.has('plan-disclosure');
 const planProgressMode = fixtureMode.has('plan-progress');
 const planHistoryMode = fixtureMode.has('plan-history');
 const planTimelineMode = fixtureMode.has('plan-timeline');
@@ -53,6 +54,7 @@ if (fixtureMode.has('attachment-wrap')) savedContext.set(id, attachments.map(ite
 if (fixtureMode.has('analyze')) savedContext.set(id, [{ kind: 'dataset', id: 'dataset' }]);
 if (bigmartMode) savedContext.set(id, [{ kind: 'dataset', id: 'dataset' }]);
 if (planStepMode) savedContext.set(id, [{ kind: 'dataset', id: 'dataset' }]);
+if (continuousPlanMode) persistentContext.set(id, [{ kind: 'dataset', id: 'dataset' }]);
 if (planProgressMode) savedContext.set(id, [{ kind: 'analytical_result', id: 'result' }]);
 if (synthesisMode) savedContext.set(id, [{ kind: 'analytical_result', id: 'result' }]);
 if (fixtureMode.has('scope-plan')) {
@@ -144,7 +146,7 @@ let conversationRevision = 0;
 const detail = () => ({ ...summary, updated_at: new Date(Date.parse(now) + conversationRevision * 1000).toISOString(), messages, turns });
 const callbacks = new Map<number, (event: unknown) => void>();
 let callbackId = 0;
-let grant: { text: string; question: string; token: string; revision: number; mode?: string; scoped?: boolean;
+let grant: { text: string; question: string; token: string; revision: number; mode?: string; stepId?: string; scoped?: boolean;
   requestOrigin?: 'analyst' | 'plan_tool' } | null = null;
 let scope: { id: string; model: string; status: string; remaining: number; claim_limit: number; expires_at: string;
   purposes: string[]; investigation_id: string | null; history_policy: string; resources: unknown[] } | null = null;
@@ -166,6 +168,11 @@ let planState: PlanState = {
     steps: [{ step_id: 'step-1', title: 'Group revenue', intended_outcome: 'Sum sales by category.', depends_on_step_ids: [] },
       { step_id: 'step-2', title: 'Inspect leaders', intended_outcome: 'Compare the largest categories.', depends_on_step_ids: ['step-1'] }] }],
 };
+if (continuousPlanMode) {
+  planState.steps_used = 3;
+  planState.revisions[0].steps.push({ step_id: 'step-3', title: 'Review concentration',
+    intended_outcome: 'Review category revenue concentration.', depends_on_step_ids: ['step-2'] });
+}
 const planHeader = (): PlanHeader => ({ schema_version: 1, investigation_id: planState.investigation_id,
   title: planState.objective.slice(0, 120), objective: planState.objective, status: planState.investigation_status,
   active: planState.investigation_status !== 'archived' && planState.investigation_status !== 'completed',
@@ -221,6 +228,8 @@ if (planProgressMode) planState = { ...planState, recommendations: [{ id: 'recom
   evidence_ids: [evidenceId], target_step_id: 'step-2', proposal_id: null, draft_id: null, status: 'pending', created_at: now }] };
 if (planProgressMode) messages = messages.map(message => ({ ...message, citations: [{ evidence_id: evidenceId,
   verified: true, selection: { kind: 'analytical_result' as const, id: 'result' }, label: 'Regional totals', status: 'current' }] }));
+if (planProgressMode) proposals[0] = { ...proposals[0], planned_step_id: 'step-1', plan_revision_id: 'revision-1',
+  plan_revision_digest: 'digest-1', result_id: 'result' };
 Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (value: string) => { clipboardText = value; } } });
 
 function persistUser(text: string, status: ConversationTurn['status'], turnId = 'turn-' + turns.length,
@@ -276,8 +285,12 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
         if (fixtureMode.has('create-uncertain')) throw { code: 'synthetic_transport_failure', message: 'The local response was interrupted.' };
         return planState;
       case 'get_investigation_v1': return args?.id === historicalState.investigation_id ? { plan_steps: [] } : { plan_steps: [
-        { id: 'step-1', status: 'succeeded' }, { id: 'step-2', status: planStepMode ? proposals.find(item => item.id === 'proposal-2')?.run_status ?? 'awaiting_review' : 'proposed' },
-        ...(planState.revisions.at(-1)?.steps.slice(2) ?? []).map(step => ({ id: step.step_id, status: 'proposed' }))] };
+        { id: 'step-1', status: 'succeeded' },
+        ...['step-2', ...(planState.revisions.at(-1)?.steps.slice(2).map(step => step.step_id) ?? [])].map(stepId => {
+          const proposal = [...proposals].reverse().find(item => item.planned_step_id === stepId);
+          const ready = planStepMode && (stepId === 'step-2' || continuousPlanMode);
+          return { id: stepId, status: ready ? proposal?.run_status ?? (proposal?.status === 'approved' ? 'authorized' : 'awaiting_review') : 'proposed' };
+        })] };
       case 'propose_investigation_plan_v2': {
         if (args?.investigationId !== planState.investigation_id || args?.conversationId !== id) throw Error('Wrong plan mutation scope');
         const input = args?.input as PlanState['drafts'][number]['input'];
@@ -295,6 +308,9 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
         const draft = planState.drafts.find(item => item.id === args?.draftId && item.status === 'proposed');
         if (!draft) throw Error('Draft already decided');
         const accepted = args?.accept === true;
+        if (accepted && continuousPlanMode && planState.recommendations?.some(item => item.draft_id === draft.id && item.status !== 'accepted')) {
+          throw Error('First approve the recommendation for this revision');
+        }
         const keys = new Map(draft.input.steps.map((step, index) => [step.key, step.step_id ?? `step-${index + 1}`]));
         const next = accepted ? { id: `revision-${planState.revisions.length + 1}`, version: planState.revisions.length + 1,
           digest: `digest-${planState.revisions.length + 1}`, status: 'accepted' as const, created_at: now,
@@ -307,18 +323,21 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
       }
       case 'complete_investigation_synthesis_v2': {
         const draft = planState.syntheses?.[0];
-        if (!synthesisMode || args?.projectId !== projectId || args?.conversationId !== id ||
+        if (!(synthesisMode || continuousPlanMode) || args?.projectId !== projectId || args?.conversationId !== id ||
           args?.investigationId !== planState.investigation_id || !draft || args?.synthesisId !== draft.id ||
           !draft.complete || !draft.sufficient || draft.status !== 'draft') throw Error('Invalid synthesis completion');
         planState = { ...planState, investigation_status: 'completed', syntheses: [{ ...draft, status: 'accepted' }] };
         return planState;
       }
       case 'decide_investigation_recommendation_v2': {
-        if (!planProgressMode || args?.conversationId !== id || args?.recommendationId !== 'recommendation-1' ||
+        if (!(planProgressMode || continuousPlanMode) || args?.conversationId !== id || args?.recommendationId !== 'recommendation-1' ||
           args?.investigationId !== planState.investigation_id ||
           planState.recommendations?.[0]?.status !== 'pending') throw Error('Wrong recommendation decision');
         planState = { ...planState, recommendations: planState.recommendations?.map(item => ({ ...item,
           status: args?.accept ? 'accepted' as const : 'rejected' as const })) };
+        if (continuousPlanMode && !args?.accept) {
+          planState = { ...planState, drafts: planState.drafts.map(draft => ({ ...draft, status: 'rejected' })) };
+        }
         return planState;
       }
       case 'cancel_investigation_plan_draft_v2':
@@ -343,7 +362,7 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
         return args?.id === other.id ? { ...other, messages: [], turns: [] } : detail();
       case 'list_conversation_proposals_v1': return args?.id === id ? [...proposals] : [];
       case 'get_analytical_chart_v1': {
-        if (planStepMode && args?.proposalId === 'proposal-2') return null;
+        if (planStepMode && (args?.proposalId === 'proposal-2' || args?.proposalId === 'proposal-3')) return null;
         if (args?.id !== id || args?.proposalId !== 'proposal-1' || args?.executionId !== 'execution-1' || args?.evidenceId !== 'evidence-1') throw Error('Wrong chart result binding');
         return chartSaved;
       }
@@ -353,8 +372,8 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
         return chartSaved;
       }
       case 'decide_conversation_proposal_v1': {
-        if (planStepMode && args?.proposalId === 'proposal-2') {
-          const index = proposals.findIndex(item => item.id === 'proposal-2');
+        if (planStepMode && (args?.proposalId === 'proposal-2' || args?.proposalId === 'proposal-3')) {
+          const index = proposals.findIndex(item => item.id === args?.proposalId);
           if (index < 0 || args?.turnId !== proposals[index].turn_id || args?.binding !== proposals[index].binding || proposals[index].status !== 'pending') throw Error('Wrong planned approval');
           proposals[index] = { ...proposals[index], status: args?.approve ? 'approved' : 'rejected', decided_at: now };
           return proposals[index];
@@ -365,12 +384,21 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
         return proposals[0];
       }
       case 'run_conversation_proposal_v1': {
-        if (planStepMode && args?.proposalId === 'proposal-2') {
-          const index = proposals.findIndex(item => item.id === 'proposal-2');
+        if (planStepMode && (args?.proposalId === 'proposal-2' || args?.proposalId === 'proposal-3')) {
+          const index = proposals.findIndex(item => item.id === args?.proposalId);
           if (index < 0 || args?.turnId !== proposals[index].turn_id || args?.binding !== proposals[index].binding || proposals[index].status !== 'approved' || proposals[index].run_status) throw Error('Wrong planned Run');
-          proposals[index] = { ...proposals[index], run_status: 'running', step_id: 'step-2', execution_id: 'execution-2' };
+          const number = args.proposalId === 'proposal-2' ? 2 : 3;
+          const executionId = `execution-${number}`;
+          proposals[index] = { ...proposals[index], run_status: 'running', step_id: `step-${number}`, execution_id: executionId };
           await new Promise(resolve => setTimeout(resolve, 900));
-          proposals[index] = { ...proposals[index], run_status: 'succeeded', evidence_id: 'evidence-2', result_row_count: 2, preview: resultPreview };
+          if (proposals[index].run_status === 'cancel_requested' || fixtureMode.has('failed-run')) {
+            const cancelled = proposals[index].run_status === 'cancel_requested';
+            const error = cancelled ? 'The operation was cancelled.' : 'The local analytical engine could not complete.';
+            proposals[index] = { ...proposals[index], run_status: cancelled ? 'cancelled' : 'failed', run_error: error };
+            throw Error(error);
+          }
+          proposals[index] = { ...proposals[index], run_status: 'succeeded', evidence_id: `evidence-${number}`, result_row_count: 2, preview: resultPreview };
+          attachments.push({ selection: { kind: 'analytical_result', id: executionId }, label: `Category result ${number}` });
           return proposals[index];
         }
         if (args?.id !== id || args?.turnId !== proposals[0]?.turn_id || args?.proposalId !== proposals[0]?.id || args?.binding !== proposals[0]?.binding) throw Error('Wrong execution binding');
@@ -386,9 +414,10 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
         return proposals[0];
       }
       case 'cancel_conversation_proposal_v1': {
-        if (args?.id !== id || args?.turnId !== proposals[0]?.turn_id || args?.proposalId !== proposals[0]?.id || proposals[0].run_status !== 'running') throw Error('No running proposal');
-        proposals[0] = { ...proposals[0], run_status: 'cancel_requested' };
-        return proposals[0];
+        const index = proposals.findIndex(item => item.id === args?.proposalId && item.turn_id === args?.turnId);
+        if (args?.id !== id || index < 0 || proposals[index].run_status !== 'running') throw Error('No running proposal');
+        proposals[index] = { ...proposals[index], run_status: 'cancel_requested' };
+        return proposals[index];
       }
       case 'get_execution_result': {
         if (args?.executionId !== 'execution-1') throw Error('Wrong execution');
@@ -511,19 +540,25 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
           throw { code: 'conversation_mention_missing', message: 'A mentioned dataset is missing. Remove or replace its reference before sending.' };
         }
         const evidence = [...requestContext(String(args?.id)), ...mentioned]
+          .filter(item => !continuousPlanMode || args?.mode !== 'synthesis' || item.selection.kind === 'analytical_result' &&
+            proposals.some(proposal => proposal.execution_id === item.selection.id && proposal.run_status === 'succeeded' && proposal.investigation_id === planState.investigation_id))
           .filter((item, index, all) => all.findIndex(other => contextKey(other.selection) === contextKey(item.selection)) === index)
           .map(item => ({ ...item, limitations: ['record_truncated_by_context_budget'] }));
         lastMentionEvidenceIds = evidence.filter(item => item.selection.kind === 'dataset' && mentionIds.includes(item.selection.id)).map(item => item.selection.id);
-        if (planStepMode && args?.mode === 'step_proposal' && args?.targetStepId !== 'step-2') throw Error('Wrong plan step disclosure');
+        const revision = planState.revisions.at(-1)!;
+        const stepId = args?.targetStepId as string | undefined;
+        if (planStepMode && args?.mode === 'step_proposal' && stepId !== (continuousPlanMode && revision.version === 2 ? 'step-3' : 'step-2')) throw Error('Wrong plan step disclosure');
         const markdown = args?.mode === 'synthesis'
-          ? `## Investigation synthesis\n${planState.objective}\nPlan revision ID: revision-1\nCompleted step: step-1\n${evidence.map(item => item.label).join('\n')}\n${args.text}`
+          ? `## Investigation synthesis\n${planState.objective}\nPlan revision ID: ${revision.id}\nCompleted step: step-1\n${evidence.map(item => item.label).join('\n')}\n${args.text}`
           : args?.mode === 'step_proposal'
-          ? `## Investigation step operation request\nPlan revision ID: revision-1\nStep ID: step-2\nSelected analytical evidence: Sales.csv\n## Latest user message\n    ${args?.text}\n`
+          ? `## Investigation step operation request\nPlan revision ID: ${revision.id}\nStep ID: ${stepId}\nSelected analytical evidence: Sales.csv\n## Latest user message\n    ${args?.text}\n`
+          : continuousPlanMode && args?.mode === 'progress'
+          ? `## Investigation progress\nObjective: ${planState.objective}\nPlan revision ID: ${revision.id}\n${evidence.map(item => item.label).join('\n')}\n${args.text}`
           : args?.mode === 'analyze'
           ? `## Analyst-requested typed analysis\nReturn a typed rows or grouped-summary proposal.\n\n${evidence.length ? `## Selected analytical evidence\n${evidence.map(item => item.label).join('\n')}\n\n` : ''}## Latest user message\n\n    ${args?.text}\n`
           : evidence.length ? `## Selected analytical evidence\n${evidence.map(item => item.label + (item.selection.id === 'execution-1' ? `\n${JSON.stringify(resultPreview)}` : '')).join('\n')}\n\n${visibleMentionText(String(args?.text))}` : visibleMentionText(String(args?.text));
         grant = { text: markdown, question: String(args?.text), token: 'fixture-grant-' + callbackId, revision: contextRevision,
-          mode: String(args?.mode), requestOrigin: args?.requestOrigin as 'analyst' | 'plan_tool' | undefined };
+          mode: String(args?.mode), stepId, requestOrigin: args?.requestOrigin as 'analyst' | 'plan_tool' | undefined };
         return { ...grant, evidence, model: args?.model, recipient: 'Synthetic recipient', includes_history: !args?.replaceThread };
       }
       case 'start_conversation_turn_v1': {
@@ -544,6 +579,7 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
         if (grant.scoped && scope) scope = { ...scope, remaining: scope.remaining - 1 };
         const question = grant.question;
         const responseMode = grant.mode;
+        const stepId = grant.stepId;
         const requestOrigin = grant.requestOrigin ?? 'analyst';
         const grantId = grant.token;
         grant = null;
@@ -598,14 +634,28 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
             input: { schema_version: 1, expected_plan_digest: planState.revisions.at(-1)?.digest ?? null, reason: 'Review the selected source.',
               steps: [{ key: 'review', step_id: null, title: 'Review source', intended_outcome: 'Inspect the selected dataset.', depends_on: [] }] },
           }] };
+          const revision = planState.revisions.at(-1);
+          if (continuousPlanMode && responseMode === 'progress' && revision) {
+            planState = { ...planState, model_requests_used: planState.model_requests_used + 1,
+              recommendations: [{ id: 'recommendation-1', turn_id: turnId, revision_id: revision.id, kind: 'revise',
+                rationale: 'Check revenue concentration to support the category comparison.', evidence_ids: [evidenceId],
+                target_step_id: null, proposal_id: null, draft_id: 'recommended-revision', status: 'pending', created_at: now }],
+              drafts: [{ id: 'recommended-revision', source: 'model', status: 'proposed', origin_turn_id: turnId, created_at: now,
+                input: { schema_version: 1, expected_plan_digest: revision.digest, reason: 'Check the revenue concentration behind the category totals.',
+                  steps: [...revision.steps.filter(step => step.step_id !== 'step-3').map(step => ({ key: step.step_id, step_id: step.step_id, title: step.title,
+                    intended_outcome: step.intended_outcome, depends_on: step.depends_on_step_ids })),
+                    { key: 'step-3', step_id: 'step-3', title: 'Check revenue concentration',
+                      intended_outcome: 'Verify whether the leading categories dominate revenue.', depends_on: ['step-2'] }] } }] };
+          }
           if (responseMode === 'synthesis') {
-            const complete = !fixtureMode.has('incomplete');
+            const complete = continuousPlanMode ? !!revision?.steps.every(step => proposals.some(proposal =>
+              proposal.planned_step_id === step.step_id && proposal.run_status === 'succeeded')) : !fixtureMode.has('incomplete');
             const sufficient = !fixtureMode.has('insufficient');
             const text = `### Executive summary\n\nCategory A leads. [${evidenceId}]\n\n### Observed findings\n\n- A totaled 18 and B totaled 2. [${evidenceId}]\n\n### AI interpretations\n\n- Demand may differ. [${evidenceId}]\n\n### Limitations and unresolved questions\n\n- One reporting period. [${evidenceId}]\n\n### Recommendations\n\n- Review another period. [${evidenceId}]`;
             messages[messages.length - 1] = { ...messages[messages.length - 1], text, citations: [{ evidence_id: evidenceId,
               verified: true, selection: { kind: 'analytical_result', id: 'result' }, label: 'Regional totals', status: 'current' }] };
             planState = { ...planState, model_requests_used: planState.model_requests_used + 1, syntheses: [{
-              id: 'new-synthesis', turn_id: turnId, revision_id: 'revision-1', created_at: now,
+              id: 'new-synthesis', turn_id: turnId, revision_id: revision?.id ?? 'revision-1', created_at: now,
               status: 'draft', complete, sufficient, evidence_ids: [evidenceId] }] };
           }
           if (fixtureMode.has('bigmart') || fixtureMode.has('trace') && responseMode === 'analyze') proposals.push({
@@ -617,12 +667,13 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
             execution_id: null, evidence_id: null, result_id: null, preview: null,
             run_error: null, result_row_count: null,
           });
-          if (planStepMode && responseMode === 'step_proposal') proposals.push({
-            ...proposals[0], id: 'proposal-2', turn_id: turnId, status: 'pending', decided_at: null,
-            binding: 'c'.repeat(64), planned_step_id: 'step-2', plan_revision_id: 'revision-1',
-            plan_revision_digest: 'digest-1', run_status: null, step_id: null, execution_id: null,
-            evidence_id: null, result_id: null, preview: null, result_row_count: null,
-          });
+          if (planStepMode && responseMode === 'step_proposal' && stepId && revision) {
+            proposals.push({ ...proposals[0], id: stepId === 'step-2' ? 'proposal-2' : 'proposal-3', turn_id: turnId,
+              status: 'pending', decided_at: null, binding: (stepId === 'step-2' ? 'c' : 'd').repeat(64),
+              planned_step_id: stepId, plan_revision_id: revision.id, plan_revision_digest: revision.digest,
+              run_status: null, step_id: null, execution_id: null, evidence_id: null, result_id: null, preview: null, result_row_count: null });
+            if (continuousPlanMode) planState = { ...planState, model_requests_used: planState.model_requests_used + 1 };
+          }
           conversationRevision++;
         }
         if (fixtureMode.has('trace')) {
@@ -698,6 +749,9 @@ if (fixtureMode.has('verify')) {
     return [...document.querySelectorAll<HTMLElement>('[data-slot="menu-item"]')].find(item => item.textContent?.trim() === label);
   }
   async function choosePlanAction(label: string) {
+    const primary = [...document.querySelectorAll<HTMLButtonElement>('[data-slot="plan-tool"] button')].find(item =>
+      !item.disabled && item.textContent?.trim() === label);
+    if (primary) { primary.click(); return; }
     (await waitFor('Plan actions menu', () => button('Plan tool actions'))).click();
     (await waitFor(label, () => {
       const item = menuItem(label);
@@ -1409,48 +1463,135 @@ if (fixtureMode.has('verify')) {
           'Plan progress or layout does not fit the narrow task list');
         return;
       }
-      button('Suggest operation')?.click();
-      await waitFor('exact step disclosure', () => document.querySelector('pre[aria-label="Message to send"]')?.textContent?.includes('Step ID: step-2'));
-      check(!button('Authorize and send') || button('Authorize and send')?.disabled, 'Disclosure skipped explicit consent');
-      document.querySelectorAll<HTMLInputElement>('[role="dialog"] input[type="checkbox"]').forEach(box => box.click());
-      (await waitFor('authorized step send', () => !button('Authorize and send')?.disabled && button('Authorize and send'))).click();
-      await waitFor('genuine provider turn', () => dispatches === 1 && !!finish);
-      finish?.();
+      const panel = () => document.querySelector<HTMLElement>('[data-slot="plan-tool"]');
+      const step = (stepId: string) => panel()?.querySelector<HTMLElement>(`[data-step-id="${stepId}"]`);
+      const inside = (owner: HTMLElement | null | undefined, label: string) => [...owner?.querySelectorAll<HTMLButtonElement>('button') ?? []]
+        .find(item => (item.getAttribute('aria-label') ?? item.textContent?.trim()) === label);
+      const act = (label: string) => inside(panel(), label);
+      const expanded = (stepId: string) => step(stepId)?.querySelector('.ui-accordion-trigger')?.getAttribute('aria-expanded') === 'true';
+      const disclose = () => document.querySelector('pre[aria-label="Message to send"]')?.textContent;
+      const begin = async (requestCount: number) => {
+        check(!button('Authorize and send') || button('Authorize and send')?.disabled, 'Disclosure skipped explicit consent');
+        document.querySelectorAll<HTMLInputElement>('[role="dialog"] input[type="checkbox"]').forEach(box => box.click());
+        finish = undefined;
+        (await waitFor('authorized send', () => !button('Authorize and send')?.disabled && button('Authorize and send'))).click();
+        return waitFor('genuine provider turn', () => dispatches === requestCount && finish);
+      };
+      const notebook = () => document.querySelector('.app-shell')?.classList.contains('notebook-mode');
+      if (continuousPlanMode) {
+        const notebookTab = await waitFor('Notebook workspace tab', () => [...document.querySelectorAll<HTMLButtonElement>('button[role="tab"]')]
+          .find(tab => tab.textContent?.trim() === 'Notebook'));
+        notebookTab.click();
+        await waitFor('Plan stays mounted in Notebook', () => notebook() && act('Suggest operation'));
+      }
+      act('Suggest operation')!.click();
+      await waitFor('exact step disclosure', () => disclose()?.includes('Step ID: step-2'));
+      if (continuousPlanMode) check(notebook(), 'A Plan request switched the workspace from Notebook to Chat');
+      const resolveFirst = await begin(1);
+      if (continuousPlanMode) {
+        await waitFor('contextual request activity', () => step('step-2')?.textContent?.includes('Requesting operation'));
+        check(!act('Suggest operation'), 'A pending model request still exposed Suggest operation');
+      }
+      resolveFirst();
       await waitFor('step proposal confirmation', () => proposals.length === 2 && document.body.textContent?.includes('Plan step: Inspect leaders'));
-      check(proposals[1].run_status === null && proposals[1].status === 'pending', 'Model proposal executed without approval');
-      const planStep = document.querySelector<HTMLElement>('[data-slot="plan-tool"] [data-step-id="step-2"]')!;
-      const action = (label: string) => [...planStep.querySelectorAll<HTMLButtonElement>('button')].find(item => item.textContent?.trim() === label);
-      await waitFor('sidebar approval handoff', () => action('Review approval'));
-      check(!action('View Result') && !action('Approve') && !action('Reject') && !planStep.textContent?.includes('Source revision'),
-        'Plan duplicated the inline proposal approval and request details');
+      check(proposals[1].run_status === null, 'Model proposal executed without approval');
+      const action = (label: string) => inside(step('step-2'), label);
+      await waitFor('sidebar approval', () => action('Approve operation'));
+      check(!action('View Result') && !action('Run analysis') && !action('Suggest operation') && !step('step-2')?.textContent?.includes('Source revision'),
+        'Pending approval offered Run, duplicate suggestions, or full technical details');
       action('Step details')!.click();
-      await waitFor('exact operation parameters revealed', () => planStep.textContent?.includes('Source revision') &&
-        planStep.textContent?.includes('After Group revenue'));
+      await waitFor('exact operation parameters revealed', () => step('step-2')?.textContent?.includes('Source revision') &&
+        step('step-2')?.textContent?.includes('After Group revenue'));
       action('Step details')!.click();
       if (fixtureMode.has('inspect-pending')) return;
-      action('Review approval')!.click();
-      await waitFor('exact inline proposal focus', () => document.activeElement?.getAttribute('data-proposal-id') === 'proposal-2');
-      const inlineProposal = document.querySelector<HTMLElement>('[data-proposal-id="proposal-2"]:not([data-slot="plan-tool"] *)')!;
-      [...inlineProposal.querySelectorAll<HTMLButtonElement>('button')].find(item => item.textContent?.trim() === 'Approve')!.click();
-      (await waitFor('sidebar Run action', () => action('Run analysis'))).click();
+      action('Approve operation')!.click();
+      const run = await waitFor('sidebar Run action', () => action('Run analysis'));
+      check(!proposals[1].run_status && !document.activeElement?.matches('[data-slot="chat-analytical-proposal"]'),
+        'Approval ran analysis or navigated to the Chat proposal');
+      if (continuousPlanMode) check(notebook(), 'Plan approval switched the workspace from Notebook to Chat');
+      run.click();
       await waitFor('linked step execution', () => proposals[1].run_status === 'running' && !!document.querySelector('[data-plan-step-id="step-2"]'));
-      await waitFor('sidebar execution progress', () => planStep.textContent?.includes('Running analysis'));
+      await waitFor('sidebar execution progress', () => step('step-2')?.textContent?.includes('Running analysis'));
+      if (fixtureMode.has('cancel-run') || fixtureMode.has('failed-run')) {
+        const cancel = fixtureMode.has('cancel-run');
+        if (cancel) {
+          (await waitFor('step Stop', () => action('Stop analysis'))).click();
+          await waitFor('pending step stop', () => step('step-2')?.textContent?.includes('Stopping analysis'));
+        }
+        const status = cancel ? 'cancelled' : 'failed';
+        await waitFor(`step ${status}`, () => step('step-2')?.dataset.status === status &&
+          step('step-2')?.querySelector('[role="alert"]')?.textContent?.includes(cancel ? 'operation was cancelled' : 'engine could not complete'));
+        check(action('Suggest operation') && !action('Run analysis') && !action('View Result') && dispatches === 1,
+          'An unsuccessful execution did not allow a new suggestion or offered invalid actions');
+        return;
+      }
+      if (continuousPlanMode) {
+        step('step-1')!.querySelector<HTMLButtonElement>('.ui-accordion-trigger')!.click();
+        await waitFor('manual expansion while running', () => expanded('step-1'));
+        await new Promise(resolve => setTimeout(resolve, 150));
+        check(expanded('step-1'), 'An execution update discarded the expanded step');
+      }
       await waitFor('linked result', () => proposals[1].run_status === 'succeeded' && !!document.querySelector('[data-plan-step-id="step-2"] .chat-result-delivery'));
-      await waitFor('sidebar completed result', () => planStep.dataset.status === 'succeeded' && action('View Result'));
-      check(!planStep.textContent?.includes('Summaries') && !planStep.textContent?.includes('Source revision'),
+      if (continuousPlanMode) {
+        await waitFor('next dependent step revealed', () => expanded('step-3') && inside(step('step-3'), 'Suggest operation'));
+        check(dispatches === 1, 'Revealing a dependent step sent a model request');
+        step('step-2')!.querySelector<HTMLButtonElement>('.ui-accordion-trigger')!.click();
+      }
+      await waitFor('sidebar completed result', () => step('step-2')?.dataset.status === 'succeeded' && action('View Result'));
+      check(!step('step-2')?.textContent?.includes('Summaries') && !step('step-2')?.textContent?.includes('Source revision'),
         'Plan kept the completed operation details expanded in the narrow sidebar');
-      check(!action('Run analysis'), 'Completed planned step remained runnable');
-      (await waitFor('select result for progress', () => button('Add result to context'))).click();
-      await waitFor('result selected in shared context', () => planStep.querySelector('[aria-label="Added to context"]'));
+      check(!action('Run analysis') && !action('Suggest operation'), 'Completed planned step remained runnable or suggestible');
+      (await waitFor('select result for progress', () => action('Add result to context'))).click();
+      await waitFor('result selected in shared context', () => step('step-2')?.querySelector('[aria-label="Added to context"]'));
       check(dispatches === 1, 'Selecting a result sent inference automatically');
       if (fixtureMode.has('inspect-popup') || fixtureMode.has('inspect-complete')) return;
+      if (continuousPlanMode) {
+        await choosePlanAction('Evaluate progress');
+        await waitFor('objective-bound evaluation disclosure', () => disclose()?.includes(planState.objective) &&
+          disclose()?.includes('Plan revision ID: revision-1') && disclose()?.includes('Category result 2'));
+        (await begin(2))();
+        const recommend = await waitFor('pending recommendation decision', () => act('Accept recommendation'));
+        check(!act('Accept plan') || act('Accept plan')?.disabled, 'The revision could be approved before accepting its recommendation');
+        recommend.click();
+        (await waitFor('separate plan revision decision', () => !act('Accept plan')?.disabled && act('Accept plan'))).click();
+        await waitFor('next revised step', () => planState.revisions.length === 2 && expanded('step-3') && step('step-3')?.textContent?.includes('Check revenue concentration'));
+        check(Number(dispatches) === 2 && proposals.length === 2, 'Accepting a recommendation or revision dispatched work');
+        step('step-2')!.querySelector<HTMLButtonElement>('.ui-accordion-trigger')!.click();
+        (await waitFor('preserved previous-revision result', () => action('View Result'))).click();
+        await waitFor('exact saved result destination', () => document.activeElement?.matches(
+          '[data-slot="chat-analytical-proposal"][data-proposal-id="proposal-2"][data-revision-id="revision-1"]'));
+        step('step-3')!.querySelector<HTMLButtonElement>('.ui-accordion-trigger')!.click();
+        (await waitFor('revised proposal request', () => inside(step('step-3'), 'Suggest operation'))).click();
+        await waitFor('revised proposal disclosure', () => disclose()?.includes('Step ID: step-3') && disclose()?.includes('Plan revision ID: revision-2'));
+        (await begin(3))();
+        (await waitFor('revised proposal approval', () => inside(step('step-3'), 'Approve operation'))).click();
+        (await waitFor('revised explicit Run', () => inside(step('step-3'), 'Run analysis'))).click();
+        await waitFor('third step completed', () => step('step-3')?.dataset.status === 'succeeded' && inside(step('step-3'), 'View Result'));
+        check(proposals[1].execution_id === 'execution-2' && !inside(step('step-3'), 'Suggest operation'), 'Revision changed the earlier result or offered duplicate work');
+        (await waitFor('select synthesis evidence', () => inside(step('step-3'), 'Add result to context'))).click();
+        await waitFor('third result selected', () => selectedContext(id).some(item => item.selection.id === 'execution-3'));
+      }
       if (selectedContext(id).some(item => item.selection.kind !== 'analytical_result')) {
         await choosePlanAction('Keep only selected results');
         await waitFor('results-only context', () => selectedContext(id).every(item => item.selection.kind === 'analytical_result'));
       }
       await choosePlanAction('Request synthesis');
       await waitFor('synthesis disclosure', () => document.querySelector('pre[aria-label="Message to send"]')?.textContent?.includes('Investigation synthesis'));
-      check(button('Authorize and send')?.disabled && dispatches === 1, 'Sidebar synthesis sent inference without consent');
+      check(button('Authorize and send')?.disabled && Number(dispatches) === (continuousPlanMode ? 3 : 1), 'Sidebar synthesis sent inference without consent');
+      if (continuousPlanMode) {
+        check(!disclose()?.includes('Sales.csv') && disclose()?.includes('Category result 3') &&
+          persistentContext.get(id)?.some(selection => selection.kind === 'dataset'),
+          'Synthesis exposed or removed the saved dataset selection');
+        (await begin(4))();
+        const complete = await waitFor('separate sidebar completion', () => act('Complete investigation'));
+        check(planState.investigation_status === 'active', 'Synthesis automatically completed the investigation');
+        (await waitFor('explicit synthesis navigation', () => panel()?.querySelector<HTMLButtonElement>('[data-synthesis-id="new-synthesis"]'))).click();
+        await waitFor('exact synthesis destination', () => document.activeElement?.matches('[data-slot="investigation-synthesis"][data-synthesis-id="new-synthesis"]'));
+        complete.click();
+        (await waitFor('explicit completion confirmation', () => button('Confirm completion'))).click();
+        await waitFor('saved investigation completion', () => planState.syntheses?.[0]?.status === 'accepted' && !act('Complete investigation'));
+        check(Number(dispatches) === 4 && !act('Suggest operation') && !act('Run analysis'), 'Completing a plan offered or sent more work');
+      }
       return;
     }
     if (planCreateMode) {
