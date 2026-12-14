@@ -234,6 +234,8 @@ The shared Button and IconButton are compact and tactile but quiet. Primary, sec
 
 Shared Input, Select, and Textarea use the same field colors, 8 px radius, hover border, stable focus fill, disabled state, and error border. Standard fields are 36 px high with 12 px horizontal padding. Native Select and Textarea preserve their platform and editing behavior. Specialized Notebook editors keep their contextual layout.
 
+The Chat composer keeps its existing textarea and control row. Typing `@` at the caret opens a compact dataset suggestion Popover above the field; Arrow keys, Enter or Tab, Escape, and pointer selection work without moving the text caret. Suggestions show the registered name and a short ID so duplicate filenames remain distinguishable. Selected references use the accent foreground inside the text line, with no attachment chip or extra composer row. An unavailable saved reference uses the error foreground and retains its historical label. The textarea and its visual mirror share the same typography and padding; keyboard focus remains on the textarea. Temporary attachments and persistent Sources stay separate from mentions.
+
 ### Navigation
 
 The mode selector uses the shadcn Base Tabs `line` variant with Lucide icons before Chat, Notebook, and Dashboard labels, centered in the title bar. Its active underline identifies the mode without a filled selection or enclosing border. Source rows retain their surface when selected, with names and status readable without relying on color alone. The sidebar resize separator is keyboard accessible and retains its width as a shell preference.

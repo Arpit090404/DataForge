@@ -10,6 +10,7 @@ import { Item, ItemActions, ItemContent, ItemDescription, ItemTitle } from './co
 import { Textarea } from './components/ui/textarea';
 import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceDescription, TraceIcon, TraceLine, TraceTitle } from './components/ui/trace';
 import { conversationError } from './conversations';
+import { MentionText } from './chatMentions';
 
 export type PlanStep = { step_id: string; title: string; intended_outcome: string; depends_on_step_ids: string[] };
 type DraftStep = { key: string; step_id: string | null; title: string; intended_outcome: string; depends_on: string[] };
@@ -317,7 +318,7 @@ export function InvestigationPlan({ entry, target, busy, error, mutate, resultSt
           {!inactive && <DropdownMenuItem destructive onClick={() => setCancelOpen(true)}>Cancel investigation</DropdownMenuItem>}
         </DropdownMenuContent></DropdownMenu>}
     </div>
-    <h2 className="investigation-plan-objective">{state.objective}</h2>
+    <h2 className="investigation-plan-objective"><MentionText text={state.objective}/></h2>
     {state.objective_stale && !inactive && <p className="investigation-plan-warning" role="status">Objective changed. Review a new plan revision before continuing.</p>}
     <Trace className="investigation-plan-trace"><TraceCollapsible defaultOpen={!inactive || jump > 0} key={`${jump}-${inactive ? 'history' : 'active'}-${displayedDraft?.id ?? displayed?.id ?? 'empty'}`}>
       <TraceCollapsibleTrigger><TraceLine status={draftActionable ? 'pending' : undefined}>

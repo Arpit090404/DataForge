@@ -7,6 +7,7 @@ import { ChatWorkspace, useChatInvestigation } from '../src/ChatWorkspace';
 import type { AnalyticalProposal } from '../src/ChatProposal';
 import type { PlanHeader, PlanState } from '../src/InvestigationPlan';
 import { contextKey, type ContextOption, type ContextSelection } from '../src/chatContext';
+import { datasetMentions, reconcileMentionDraft, visibleMentionText } from '../src/chatMentions';
 import { useConversations, type ConversationMessage, type ConversationTurn } from '../src/conversations';
 
 const fixtureMode = new URLSearchParams(location.search);
@@ -30,6 +31,8 @@ let failedPlanDecision = false;
 const now = '2026-12-05T10:00:00Z';
 const projectId = 'synthetic-project';
 const id = 'synthetic-conversation';
+const mentionIds = ['11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222'];
+const mentionOptions: ContextOption[] = mentionIds.map(id => ({ selection: { kind: 'dataset', id }, label: 'Sales.csv', detail: `Dataset · ${id.slice(0, 8)}`, status: 'current' }));
 const summary = { id, project_id: projectId, title: 'Revenue investigation', investigation_id: 'synthetic-investigation',
   created_at: now, updated_at: now };
 const other = { ...summary, id: 'second-conversation', title: 'Second conversation' };
@@ -143,6 +146,7 @@ let scope: { id: string; model: string; status: string; remaining: number; claim
   purposes: string[]; investigation_id: string | null; history_policy: string; resources: unknown[] } | null = null;
 let scopeReview: { token: string; investigationId: string | null } | null = null;
 let scopeExpiredOnce = false;
+let lastMentionEvidenceIds: string[] = [];
 let stopped = false;
 let finish: (() => void) | undefined;
 let dispatches = 0;
@@ -319,7 +323,7 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
         installed: true,
         models: [{ model: 'synthetic-model', display_name: 'Synthetic model', is_default: true }],
       };
-      case 'list_conversations_v1': return scopedMode || fixtureMode.has('attachments') || fixtureMode.has('result-delivery') || fixtureMode.has('chart-result') || fixtureMode.has('chart-time') || planSwitchMode ? [summary, other] : [summary];
+      case 'list_conversations_v1': return scopedMode || fixtureMode.has('mentions') || fixtureMode.has('attachments') || fixtureMode.has('result-delivery') || fixtureMode.has('chart-result') || fixtureMode.has('chart-time') || planSwitchMode ? [summary, other] : [summary];
       case 'open_conversation_v1':
         if (planCreated) readsAfterPlanCreation += 1;
         return args?.id === other.id ? { ...other, messages: [], turns: [] } : detail();
@@ -429,7 +433,8 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
         selection: { kind: 'dataset', id: 'dataset' }, current_status: 'stale', snapshot: { status: 'current', name: 'Sales.csv',
           cached_schema: { columns: [{ name: 'revenue', data_type: 'integer' }] }, limitations: [] } }] : [];
       case 'list_conversation_context_options_v1': return { has_more: false,
-        items: attachments.filter(item => item.label.toLowerCase().includes(String(args?.query).trim().toLowerCase())) };
+        items: (fixtureMode.has('mentions') ? mentionOptions : attachments)
+          .filter(item => item.label.toLowerCase().includes(String(args?.query).trim().toLowerCase())) };
       case 'set_conversation_context_v1':
         savedContext.set(String(args?.id), args?.selections as ContextSelection[]);
         contextRevision++;
@@ -479,7 +484,14 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
         if (fixtureMode.has('blocked')) {
           throw { code: 'conversation_provider_unverified', message: 'Codex Chat is unavailable until this installation has been verified.' };
         }
-        const evidence = requestContext(String(args?.id)).map(item => ({ ...item, limitations: ['record_truncated_by_context_budget'] }));
+        const mentioned = datasetMentions(String(args?.text)).map(item => mentionOptions.find(option => option.selection.id === item.id)!).filter(Boolean);
+        if (fixtureMode.has('mentions-removed') && mentioned.some(item => item.selection.id === mentionIds[1])) {
+          throw { code: 'conversation_mention_missing', message: 'A mentioned dataset is missing. Remove or replace its reference before sending.' };
+        }
+        const evidence = [...requestContext(String(args?.id)), ...mentioned]
+          .filter((item, index, all) => all.findIndex(other => contextKey(other.selection) === contextKey(item.selection)) === index)
+          .map(item => ({ ...item, limitations: ['record_truncated_by_context_budget'] }));
+        lastMentionEvidenceIds = evidence.filter(item => item.selection.kind === 'dataset' && mentionIds.includes(item.selection.id)).map(item => item.selection.id);
         if (planStepMode && args?.mode === 'step_proposal' && args?.targetStepId !== 'step-2') throw Error('Wrong plan step disclosure');
         const markdown = args?.mode === 'synthesis'
           ? `## Investigation synthesis\n${planState.objective}\nPlan revision ID: revision-1\nCompleted step: step-1\n${evidence.map(item => item.label).join('\n')}\n${args.text}`
@@ -487,7 +499,7 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
           ? `## Investigation step operation request\nPlan revision ID: revision-1\nStep ID: step-2\nSelected analytical evidence: Sales.csv\n## Latest user message\n    ${args?.text}\n`
           : args?.mode === 'analyze'
           ? `## Analyst-requested typed analysis\nReturn a typed rows or grouped-summary proposal.\n\n${evidence.length ? `## Selected analytical evidence\n${evidence.map(item => item.label).join('\n')}\n\n` : ''}## Latest user message\n\n    ${args?.text}\n`
-          : evidence.length ? `## Selected analytical evidence\n${evidence.map(item => item.label + (item.selection.id === 'execution-1' ? `\n${JSON.stringify(resultPreview)}` : '')).join('\n')}\n\n${args?.text}` : String(args?.text);
+          : evidence.length ? `## Selected analytical evidence\n${evidence.map(item => item.label + (item.selection.id === 'execution-1' ? `\n${JSON.stringify(resultPreview)}` : '')).join('\n')}\n\n${visibleMentionText(String(args?.text))}` : visibleMentionText(String(args?.text));
         grant = { text: markdown, question: String(args?.text), token: 'fixture-grant-' + callbackId, revision: contextRevision, mode: String(args?.mode) };
         return { ...grant, evidence, model: args?.model, recipient: 'Synthetic recipient', includes_history: !args?.replaceThread };
       }
@@ -583,11 +595,12 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
 function Preview() {
   const conversations = useConversations(projectId, 1, error => { throw error; });
   return <div className="flex h-screen flex-col">
-    {(scopedMode || fixtureMode.has('attachments') || fixtureMode.has('persistent-context') || fixtureMode.has('persistent-race') || fixtureMode.has('result-delivery') || fixtureMode.has('chart-result') || fixtureMode.has('chart-time') || planSwitchMode) && <div>
+    {(scopedMode || fixtureMode.has('mentions') || fixtureMode.has('attachments') || fixtureMode.has('persistent-context') || fixtureMode.has('persistent-race') || fixtureMode.has('result-delivery') || fixtureMode.has('chart-result') || fixtureMode.has('chart-time') || planSwitchMode) && <div>
       <button type="button" onClick={() => conversations.open(id)}>Open first</button>
       <button type="button" onClick={() => conversations.open(other.id)}>Open second</button>
     </div>}
-    <ChatWorkspace investigation={useChatInvestigation(conversations.active)} chat={{ ...conversations, start: () => {} }} datasets={[{ id: 'dataset', name: bigmartMode ? 'BigMart_Sales.csv' : 'Sales.csv' }]}
+    <ChatWorkspace investigation={useChatInvestigation(conversations.active)} chat={{ ...conversations, start: () => {} }}
+      datasets={fixtureMode.has('mentions') ? mentionIds.map(id => ({ id, name: 'Sales.csv' })) : [{ id: 'dataset', name: bigmartMode ? 'BigMart_Sales.csv' : 'Sales.csv' }]}
       onNavigateEvidence={() => { document.documentElement.dataset.navigated = 'true'; }}
       onNotebookResult={(notebookId, blockId) => { document.documentElement.dataset.notebook = `${notebookId}/${blockId}`; }}
       onOpenSessionResult={resultId => { document.documentElement.dataset.sessionResult = resultId; }}
@@ -657,7 +670,7 @@ if (fixtureMode.has('verify')) {
     button('Open first')?.click();
     await waitFor('restored conversation context', () => button('Remove Sales.csv'));
 
-    type(composer, question);
+    type(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]') ?? composer, question);
     (await waitFor('send attached context', () => !button('Send to Codex')?.disabled && button('Send to Codex'))).click();
     await waitFor('exact evidence Markdown', () => document.querySelector('pre[aria-label="Message to send"]')?.textContent?.includes('Sales.csv'));
     (await waitFor('attached source status', () => button('Context sources · 1 attached'))).click();
@@ -669,7 +682,8 @@ if (fixtureMode.has('verify')) {
     (await waitFor('authorize preview', () => !button('Authorize and send')?.disabled && button('Authorize and send'))).click();
     await waitFor('stale grant rejection', () => document.body.textContent?.includes('Review and approve a fresh disclosure'));
     check(dispatches === 0, 'Stale disclosure dispatched');
-    check(composer.value === question && !document.querySelector('.chat-message[data-role="user"]'), 'Rejected disclosure lost the recoverable draft');
+    check(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]')?.value === question &&
+      !document.querySelector('.chat-message[data-role="user"]'), 'Rejected disclosure lost the recoverable draft');
     (await waitFor('remove attachment', () => !button('Remove Sales.csv')?.disabled && button('Remove Sales.csv'))).click();
     await waitFor('no attachment chips', () => !document.querySelector('[aria-label="Attached context"]'));
     (await waitFor('request new disclosure', () => !button('Send to Codex')?.disabled && button('Send to Codex'))).click();
@@ -720,6 +734,66 @@ if (fixtureMode.has('verify')) {
   }
 
   void (async () => {
+    if (fixtureMode.has('mentions')) {
+      const composer = await waitFor('mention composer', () => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]'));
+      type(composer, 'Compare @');
+      await waitFor('same-name dataset suggestions', () => document.querySelectorAll('[role="listbox"] [role="option"]').length === 2);
+      if (fixtureMode.has('mentions-menu')) return;
+      check([...document.querySelectorAll<HTMLElement>('[role="option"]')].every(item => item.textContent?.includes('Sales.csv') && item.textContent?.includes('Dataset')),
+        'Duplicate filenames were not disambiguated');
+      composer.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      await waitFor('mention dismissal', () => !document.querySelector('[role="listbox"]'));
+      type(composer, 'Compare @Sa');
+      await waitFor('search resumed', () => document.querySelectorAll('[role="listbox"] [role="option"]').length === 2);
+      composer.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
+      await new Promise(resolve => setTimeout(resolve, 30));
+      composer.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      await waitFor('selected second dataset', () => document.querySelector(`.chat-mention-mirror [data-resource-id="${mentionIds[1]}"]`));
+      check(composer.value === 'Compare @Sales.csv ', 'Keyboard selection did not insert an inline mention');
+      type(composer, 'Compare @Sales.csv and @');
+      await waitFor('second mention suggestions', () => document.querySelectorAll('[role="listbox"] [role="option"]').length === 2);
+      composer.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      await waitFor('two distinct mentions', () => document.querySelectorAll('.chat-mention-mirror .chat-inline-mention').length === 2);
+      const refs = [...document.querySelectorAll<HTMLElement>('.chat-mention-mirror .chat-inline-mention')].map(item => item.dataset.resourceId);
+      check(refs.join(',') === `${mentionIds[1]},${mentionIds[0]}` && persistentState(id).selected.length === 0,
+        'Mention identity used a filename or changed persistent context');
+      const edited = reconcileMentionDraft(`@{dataset:${mentionIds[1]}|53616c65732e637376} and @{dataset:${mentionIds[0]}|53616c65732e637376}`,
+        '@SalesX.csv and @Sales.csv');
+      check(datasetMentions(edited).map(item => item.id).join(',') === mentionIds[0],
+        'Editing a mention label retained the wrong resource identity');
+      type(composer, 'Please compare @Sales.csv and @Sales.csv ');
+      check(document.querySelectorAll('.chat-mention-mirror .chat-inline-mention').length === 2, 'Editing ordinary text lost mention identity');
+      button('Analyze')?.click(); button('Ask')?.click();
+      check(document.querySelectorAll('.chat-mention-mirror .chat-inline-mention').length === 2, 'Mode switch lost mentions');
+      (await waitFor('switch conversation', () => button('Open second'))).click();
+      await waitFor('isolated mention draft', () => document.querySelector('#chat-title')?.textContent === other.title);
+      check(!document.querySelector('.chat-mention-mirror .chat-inline-mention'), 'Mention leaked to another conversation');
+      button('Open first')?.click();
+      await waitFor('restored mention draft', () => document.querySelectorAll('.chat-mention-mirror .chat-inline-mention').length === 2);
+      (await waitFor('mention send', () => !button('Send to Codex')?.disabled && button('Send to Codex'))).click();
+      if (fixtureMode.has('mentions-removed')) {
+        await waitFor('removed source error', () => document.body.textContent?.includes('A mentioned dataset is missing'));
+        check(dispatches === 0 && document.querySelectorAll('.chat-mention-mirror .chat-inline-mention').length === 2,
+          'Missing mention dispatched or lost draft identity');
+        return;
+      }
+      await waitFor('mention exact disclosure', () => document.querySelector('pre[aria-label="Message to send"]'));
+      check(dispatches === 0 && button('Authorize and send')?.disabled &&
+        lastMentionEvidenceIds.join(',') === refs.join(','),
+        'New mentions bypassed exact disclosure');
+      button('Cancel')?.click();
+      await waitFor('mention draft recovery', () => !document.querySelector('pre[aria-label="Message to send"]'));
+      check(document.querySelectorAll('.chat-mention-mirror .chat-inline-mention').length === 2, 'Cancellation lost mention identities');
+      (await waitFor('resend mention', () => !button('Send to Codex')?.disabled && button('Send to Codex'))).click();
+      await waitFor('fresh mention disclosure', () => document.querySelector('pre[aria-label="Message to send"]'));
+      document.querySelectorAll<HTMLInputElement>('[role="dialog"] input[type="checkbox"]').forEach(box => box.click());
+      (await waitFor('authorize mentioned turn', () => !button('Authorize and send')?.disabled && button('Authorize and send'))).click();
+      await waitFor('persisted mention turn', () => dispatches === 1 && document.querySelectorAll('.chat-message[data-role="user"] .chat-inline-mention').length === 2);
+      check(datasetMentions(messages.find(item => item.role === 'user')?.text ?? '').map(item => item.id).join(',') === refs.join(','),
+        'Saved message did not retain typed IDs');
+      finish?.();
+      return;
+    }
     if (scopedMode) {
       if (fixtureMode.has('scope-chat')) {
         const controls = await waitFor('compact composer', () => document.querySelector<HTMLElement>('.chat-composer-controls'));

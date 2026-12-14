@@ -409,22 +409,27 @@ fn conversation_markdown_mode_for(project: Option<&Path>, conn: &Connection, pro
     }
 
     let omit_history = omit_history || matches!(mode, ReplyMode::Plan | ReplyMode::Synthesis);
-    let latest = section("Latest user message", question);
+    let (display_question, mut mentioned) = super::mentions::resolve(conn, project_id, question)?;
+    let latest = section("Latest user message", &display_question);
     let mut synthesis_binding = None;
     let plan_context = if mode == ReplyMode::Plan {
         let binding = if let Some(investigation_id) = investigation_id {
             crate::investigation::plan::request_binding_for(conn,project_id,id,investigation_id)?
         } else { crate::investigation::plan::request_binding(conn, project_id, id)? };
+        let (objective, resources) = super::mentions::resolve(conn, project_id, &binding.objective)?;
+        mentioned.extend(resources);
         format!("## Current investigation objective\n\nInvestigation ID: {}\n    {}\n\nObjective revision: {}\nAccepted plan revision ID: {}\nAccepted plan digest: {}\nAccepted steps: {}\n\n",
-            binding.investigation_id,binding.objective.replace('\n', "\n    "), binding.objective_revision_id,
+            binding.investigation_id,objective.replace('\n', "\n    "), binding.objective_revision_id,
             binding.plan_revision_id.as_deref().unwrap_or("null"),
             binding.plan_digest.as_deref().unwrap_or("null"), binding.accepted_steps_json.as_deref().unwrap_or("[]"))
     } else if matches!(mode, ReplyMode::Progress | ReplyMode::Synthesis) {
         let binding = if let Some(investigation_id) = investigation_id {
             crate::investigation::plan::progress_binding_for(conn,project_id,id,investigation_id)?
         } else { crate::investigation::plan::progress_binding(conn,project_id,id)? };
+        let (objective, resources) = super::mentions::resolve(conn, project_id, &binding.objective)?;
+        mentioned.extend(resources);
         let mut description = format!("## Accepted investigation progress\n\nInvestigation ID: {}\nObjective: {}\nObjective revision: {}\nPlan revision ID: {}\nPlan digest: {}\nAccepted steps: {}\nCompleted steps (step ID, execution ID, evidence ID, saved result ID): {}\n\n",
-            binding.investigation_id,binding.objective,binding.objective_revision_id,binding.revision_id,binding.revision_digest,
+            binding.investigation_id,objective,binding.objective_revision_id,binding.revision_id,binding.revision_digest,
             binding.steps_json,serde_json::to_string(&binding.completed).map_err(|_| storage_error())?);
         if mode == ReplyMode::Synthesis {
             if investigation_id.is_none() { return Err(error("plan_binding_invalid","Select the active investigation.")); }
@@ -439,8 +444,10 @@ fn conversation_markdown_mode_for(project: Option<&Path>, conn: &Connection, pro
         let binding = if let Some(investigation_id) = investigation_id {
             crate::investigation::plan::step_binding_for(conn,project_id,id,investigation_id,step)?
         } else { crate::investigation::plan::step_binding(conn,project_id,id,step)? };
+        let (objective, resources) = super::mentions::resolve(conn, project_id, &binding.objective)?;
+        mentioned.extend(resources);
         format!("## Accepted investigation step\n\nInvestigation ID: {}\nObjective: {}\nObjective revision: {}\nPlan revision ID: {}\nPlan digest: {}\nStep ID: {}\nStep title: {}\nIntended outcome: {}\nCompleted dependencies (step ID, evidence ID): {}\n\n",
-            binding.investigation_id,binding.objective, binding.objective_revision_id, binding.revision_id, binding.revision_digest,
+            binding.investigation_id,objective, binding.objective_revision_id, binding.revision_id, binding.revision_digest,
             binding.step_id, binding.title, binding.outcome,
             serde_json::to_string(&binding.dependencies).map_err(|_| storage_error())?)
     } else { String::new() };
@@ -455,15 +462,15 @@ fn conversation_markdown_mode_for(project: Option<&Path>, conn: &Connection, pro
     let history_notice_bytes = if omit_history { 0 } else { HISTORY_LIMITATION.len() };
     let available = (CONTEXT_BYTES - size).saturating_sub(history_notice_bytes);
     let evidence = match mode {
-        ReplyMode::Analyze | ReplyMode::StepProposal => context::assemble_for_analysis(conn, project.ok_or_else(storage_error)?, project_id, id, available)?,
-        ReplyMode::Plan | ReplyMode::Progress => context::assemble_for_plan(conn, project.ok_or_else(storage_error)?, project_id, id, available)?,
+        ReplyMode::Analyze | ReplyMode::StepProposal => context::assemble_mentioned(conn, Some(project.ok_or_else(storage_error)?), project_id, id, available, true, &mentioned)?,
+        ReplyMode::Plan | ReplyMode::Progress => context::assemble_mentioned(conn, Some(project.ok_or_else(storage_error)?), project_id, id, available, false, &mentioned)?,
         ReplyMode::Synthesis => {
             let binding = synthesis_binding.as_ref().ok_or_else(storage_error)?;
-            let evidence = context::assemble(conn,project_id,id,available)?;
+            let evidence = context::assemble_mentioned(conn,None,project_id,id,available,false,&mentioned)?;
             synthesis::result_ids(conn,project_id,binding,&evidence)?;
             evidence
         }
-        ReplyMode::Ask => context::assemble(conn, project_id, id, available)?,
+        ReplyMode::Ask => context::assemble_mentioned(conn,None,project_id,id,available,false,&mentioned)?,
     };
     size += evidence.markdown.len();
     let mut retained = Vec::new();
@@ -472,7 +479,7 @@ fn conversation_markdown_mode_for(project: Option<&Path>, conn: &Connection, pro
         let transcript = detail(conn, summary(conn, project_id, id)?)?;
         for message in transcript.messages.iter().rev() {
             let role = match message.role { MessageRole::User => "User", MessageRole::Assistant => "Assistant" };
-            let block = section(role, &message.text);
+            let block = section(role, &super::mentions::display_history(&message.text));
             if size + block.len() + history_notice_bytes > CONTEXT_BYTES {
                 truncated = true;
                 break;
@@ -1103,6 +1110,31 @@ mod tests {
         (grant.markdown, _, grant.evidence) = conversation_markdown_mode(Some(&grant.project), &conn,
             &grant.project_id, &grant.conversation_id, &grant.text, false, ReplyMode::Plan, None).unwrap();
         (root, grant, dataset_id)
+    }
+
+    #[test]
+    fn planned_objective_mention_is_resolved_into_exact_evidence() {
+        let (root, grant) = setup();
+        let source = root.join("objective.csv");
+        fs::write(&source, "category,amount\nA,7\n").unwrap();
+        let dataset = crate::register_csv_inner(&grant.project, source.to_str().unwrap()).unwrap();
+        let label = "objective.csv".as_bytes().iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+        let objective = format!("Inspect @{{dataset:{}|{label}}}",dataset.id);
+        let plan = crate::investigation::plan::create_in_conversation(&grant.project,&grant.project_id,
+            &grant.conversation_id,"Mentioned objective",&objective).unwrap();
+        let conn = connected(&grant.project,&grant.project_id).unwrap();
+        let (markdown,_,evidence) = conversation_markdown_mode_for(Some(&grant.project),&conn,
+            &grant.project_id,&grant.conversation_id,"Suggest a plan.",false,ReplyMode::Plan,None,
+            Some(&plan)).unwrap();
+        assert!(markdown.contains("Objective revision:"));
+        assert!(markdown.contains("Inspect @objective.csv"));
+        assert!(!markdown.contains("@{dataset:"));
+        assert_eq!(evidence.pins.len(),1);
+        assert_eq!(serde_json::to_value(&evidence.pins[0]).unwrap()["selection"]["id"],dataset.id);
+        assert_eq!(evidence.scoped_manifest(&conn,&grant.conversation_id).unwrap_err().code,
+            "conversation_grant_consent_required");
+        drop(conn);
+        let _ = fs::remove_dir_all(root);
     }
 
     fn plan_response(dataset_id: Option<&str>) -> String {

@@ -9,6 +9,7 @@ import { Select, SelectContent, SelectItem, SelectRoot, SelectTrigger } from './
 import { Trace, TraceIcon, TraceLine, TraceTitle } from './components/ui/trace';
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from './components/ui/popover';
 import { Spinner } from './components/ui/spinner';
+import { MentionText } from './chatMentions';
 
 type PlanToolProps = {
   plans: ReturnType<typeof useInvestigationPlans>;
@@ -85,7 +86,7 @@ function PlanDetails({ entry, plans, proposals, context, busy, onStep, onProposa
 
   return <>
     <div>
-      <h2 className="investigation-plan-objective">{state.objective}</h2>
+      <h2 className="investigation-plan-objective"><MentionText text={state.objective}/></h2>
       <p className="inspector-hint">{header.active ? 'Current' : 'History'} · {state.investigation_status.replaceAll('_', ' ')}</p>
       {state.objective_stale && <p role="status">The objective changed after this plan was accepted.</p>}
     </div>

@@ -4,6 +4,8 @@ import { invoke } from '@tauri-apps/api/core';
 import { ArrowDown, ArrowUp, Check, ChevronDown, CircleCheck, Copy, Ellipsis, MessageSquare, Pencil, Plus, RotateCcw, Square, Trash2 } from 'lucide-react';
 import { ChatContextAttachments, ChatContextPicker } from './ChatContextPicker';
 import { ChatPersistentSources } from './ChatPersistentSources';
+import { ChatMentionComposer } from './ChatMentionComposer';
+import { datasetMentions, MentionText, visibleMentionText } from './chatMentions';
 import { CitedMarkdown, type NavigateEvidence } from './ChatCitation';
 import { ChatProposal, useChatProposals, type AnalyticalProposal } from './ChatProposal';
 import { InvestigationPlan, InvestigationRecommendation, useInvestigationPlans, type PlanEntry, type Synthesis } from './InvestigationPlan';
@@ -22,7 +24,7 @@ import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } 
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from './components/ui/dropdown-menu';
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from './components/ui/empty';
 import { Input } from './components/ui/input';
-import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from './components/ui/prompt-input/input-group';
+import { InputGroup, InputGroupAddon, InputGroupButton } from './components/ui/prompt-input/input-group';
 import { Bubble, BubbleContent } from './components/ui/bubble';
 import { Message, MessageContent, MessageFooter } from './components/ui/message';
 import { Tooltip, TooltipContent, TooltipTrigger } from './components/ui/tooltip';
@@ -327,7 +329,13 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
     if (!active || activeIdentity.current !== expected || chat.pending || reply) return;
     setContextError(undefined);
     // Temporary attachments have their own exact disclosure. Standing grants cover only reviewed persistent selections.
-    if (context.value?.selected.length || exactNext) { setExactNext(false); setDisclosure(request); return; }
+    const mentionedText = request.question + '\n' + (request.investigationId && activePlan?.investigation_id === request.investigationId
+      ? activePlan.objective : '');
+    const outsideStandingScope = datasetMentions(mentionedText).some(mention =>
+      !persistent.value?.selected.some(item => item.selection.kind === 'dataset' && item.selection.id === mention.id));
+    if (context.value?.selected.length || outsideStandingScope || exactNext) {
+      setExactNext(false); setDisclosure(request); return;
+    }
     let standing = authorized;
     try {
       if (!standing) standing = await invoke<ScopeStatus | null>('get_conversation_scope_v1', { projectId: active.project_id, id: request.id }) ?? undefined;
@@ -585,7 +593,7 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
   }
 
   const canSave = !chat.pending && !reply && !!chat.draft.trim();
-  const hasDatasetContext = allContextItems.some(item => item.selection.kind === 'dataset');
+  const hasDatasetContext = allContextItems.some(item => item.selection.kind === 'dataset') || datasetMentions(chat.draft).length > 0;
   const canSend = canSave && context.ready && persistent.ready && !persistent.busy &&
     (mode === 'ask' || mode === 'analyze' && hasDatasetContext);
   const pendingVisible = !!reply && !active.messages.some(message => message.role === 'user' && message.turn_id === reply.token);
@@ -641,7 +649,8 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
                         turnId={turn.id} pendingLabels={reply?.token === turn.id ? reply.attachments : []}/>}
                       {!user && turn && <TurnActivityTrace turn={turn}/>}
                       {user ? <Bubble align="end" variant="muted" className="chat-user-bubble">
-                        <BubbleContent className="chat-message-body">{message.text}</BubbleContent>
+                        <BubbleContent className="chat-message-body"><MentionText text={message.text}
+                          missingIds={datasetMentions(message.text).filter(item => !datasets.some(source => source.id === item.id)).map(item => item.id)}/></BubbleContent>
                       </Bubble> : synthesis ? <SynthesisReview {...synthesis} busy={plans.busy || !!reply || chat.pending}
                         error={plans.error?.synthesisId === synthesis.item.id ? plans.error.message : undefined}
                         onComplete={async () => {
@@ -651,7 +660,7 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
                         }}>
                         {response}
                       </SynthesisReview> : response}
-                      <MessageActions text={message.text} createdAt={message.created_at} user={user}
+                      <MessageActions text={user ? visibleMentionText(message.text) : message.text} createdAt={message.created_at} user={user}
                         canEdit={!chat.pending && !reply && !chat.draft} canRegenerate={synthesis ? undefined : !chat.pending && !reply && !chat.draft && context.ready &&
                           !!active.messages.find(item => item.role === 'user' && item.turn_id === message.turn_id)}
                         onEdit={() => { chat.setDraft(message.text); composer.current?.focus(); }}
@@ -703,7 +712,7 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
                 <Message align="end" className="chat-message" data-role="user"><MessageContent>
                   {reply.attachments.length > 0 && <ChatTurnContext projectId={active.project_id} conversationId={active.id}
                     turnId={reply.token} pendingLabels={reply.attachments} pendingOnly/>}
-                  <Bubble align="end" variant="muted" className="chat-user-bubble"><BubbleContent className="chat-message-body">{reply.question}</BubbleContent></Bubble>
+                  <Bubble align="end" variant="muted" className="chat-user-bubble"><BubbleContent className="chat-message-body"><MentionText text={reply.question}/></BubbleContent></Bubble>
                   <MessageFooter className="chat-message-footer"><time dateTime={new Date(reply.startedAt).toISOString()}>
                     {new Date(reply.startedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}
                   </time></MessageFooter>
@@ -763,15 +772,13 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
               toggleContext(item);
             }}/>
           </InputGroupAddon>}
-          <InputGroupTextarea ref={composer} aria-label="Message" className="p-3" maxLength={mode === 'investigate' && !activePlan ? 4000 : 16384} value={chat.draft}
-            readOnly={chat.pending} placeholder={mode === 'investigate' ? activePlan ? 'Ask for an investigation plan…' : 'Describe your investigation objective…' : mode === 'analyze' ? 'Ask for a typed analysis using selected context…' : 'Ask a question or write a note…'}
-            onChange={event => chat.setDraft(event.target.value)}
-            onKeyDown={event => {
-              if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return;
-              event.preventDefault();
-              if ((event.ctrlKey || event.metaKey) && canSave) save();
-              else event.currentTarget.form?.requestSubmit();
-            }}/>
+          <ChatMentionComposer projectId={active.project_id} id={active.id}
+            value={chat.draft} onChange={chat.setDraft} disabled={chat.pending} inputRef={composer}
+            missingIds={datasetMentions(chat.draft).filter(item => !datasets.some(source => source.id === item.id)).map(item => item.id)}
+            maxLength={mode === 'investigate' && !activePlan ? 4000 : 16384}
+            placeholder={mode === 'investigate' ? activePlan ? 'Ask for an investigation plan…' : 'Describe your investigation objective…'
+              : mode === 'analyze' ? 'Ask for a typed analysis using selected context…' : 'Ask a question or write a note…'}
+            onSubmit={() => composer.current?.form?.requestSubmit()} onSave={() => { if (canSave) save(); }}/>
           <InputGroupAddon align="block-end" className="chat-composer-controls">
             <ChatPersistentSources projectId={active.project_id} id={active.id} context={persistent.value}
               ready={persistent.ready} busy={persistent.busy} disabled={chat.pending || !!reply} error={persistent.error}
