@@ -634,6 +634,22 @@ input[type="checkbox"]{accent-color:var(--color-accent)}
 .chat-citation-unsupported svg{width:var(--icon-size-default);height:var(--icon-size-default)}
 .chat-composer{flex:none;padding-bottom:var(--space-panel)}
 .chat-composer textarea[data-slot="input-group-control"]{max-height:30vh;outline:none}
+.chat-mention-editor{position:relative;flex:1;min-width:0;width:100%}
+.chat-mention-editor textarea[data-slot="input-group-control"]{position:relative;display:block;width:100%;color:transparent;caret-color:var(--color-text);-webkit-text-fill-color:transparent}
+.chat-mention-editor textarea::placeholder{-webkit-text-fill-color:var(--color-text-muted)}
+.chat-mention-mirror{position:absolute;inset:0;overflow:hidden;pointer-events:none;white-space:pre-wrap;overflow-wrap:anywhere;padding:var(--space-3);font-family:var(--font-family-ui);font-size:var(--font-size-body);font-weight:var(--font-weight-normal);line-height:1.6;color:var(--color-text)}
+.chat-inline-mention{color:var(--color-link-foreground);font-weight:var(--font-weight-medium)}
+.chat-inline-mention[data-missing="true"]{color:var(--color-warning);text-decoration:underline;text-decoration-style:dotted;text-underline-offset:2px}
+.chat-mention-anchor{position:absolute;left:var(--space-3);top:0;width:1px;height:1px;padding:0;border:0;opacity:0;pointer-events:none}
+.chat-mention-popover.ui-popover-popup{width:min(340px,calc(100vw - 2 * var(--space-4)));padding:var(--space-2)}
+.chat-mention-popover [data-slot="popover-title"]{display:block;margin:0 0 var(--space-1);padding:0 var(--space-1);color:var(--color-text-muted);font-size:var(--font-size-meta);font-weight:var(--font-weight-semibold)}
+.chat-mention-option{display:flex;align-items:flex-start;gap:var(--space-2);width:100%;padding:var(--space-2);border:0;border-radius:var(--radius-small);background:transparent;color:var(--color-text);font:inherit;text-align:left}
+.chat-mention-option:hover,.chat-mention-option[aria-selected="true"]{background:var(--color-hover)}
+.chat-mention-option:focus-visible{outline:var(--focus-width) solid var(--color-focus-ring);outline-offset:1px}
+.chat-mention-option svg{flex:none;width:var(--icon-size-small);height:var(--icon-size-small)}
+.chat-mention-option span{min-width:0;overflow-wrap:anywhere}
+.chat-mention-option small{display:block;color:var(--color-text-muted);font-size:var(--font-size-meta)}
+.chat-mention-empty{margin:0;padding:var(--space-2);color:var(--color-text-muted)}
 .chat-composer [aria-label^="Selected model:"],.chat-composer [aria-label="Codex model unavailable"],.chat-composer [aria-label="Effort: Low, selection unavailable"]{opacity:1;color:var(--color-text-muted)}
 .chat-mode-selector{display:inline-flex;gap:var(--space-1)}
 .chat-composer-controls{flex-wrap:wrap}

@@ -16,6 +16,8 @@ pub(super) mod proposal;
 pub(super) mod chart;
 #[path = "conversation_grants.rs"]
 pub(super) mod grants;
+#[path = "conversation_mentions.rs"]
+pub(super) mod mentions;
 
 const DEFAULT_TITLE: &str = "New conversation";
 pub(crate) const MAX_CONVERSATIONS: i64 = 200;

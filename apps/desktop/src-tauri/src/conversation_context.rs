@@ -29,6 +29,10 @@ pub(crate) enum Selection {
     AnalyticalResult { id: String },
 }
 
+pub(super) fn resolve_mention(conn: &Connection, project_id: &str, selection: &Selection) -> Result<Value> {
+    records::resolve(conn, project_id, selection)
+}
+
 impl Selection {
     fn id(&self) -> &str {
         match self {
@@ -202,25 +206,30 @@ impl Pin {
 }
 
 pub(super) fn assemble(conn: &Connection, project_id: &str, id: &str, available: usize) -> Result<EvidenceContext> {
-    assemble_inner(conn, None, project_id, id, available, false, true)
+    assemble_inner(conn, None, project_id, id, available, false, true, &[])
 }
 
 pub(super) fn assemble_temporary(conn: &Connection, project_id: &str, id: &str, available: usize) -> Result<EvidenceContext> {
-    assemble_inner(conn, None, project_id, id, available, false, false)
+    assemble_inner(conn, None, project_id, id, available, false, false, &[])
 }
 
 pub(super) fn assemble_for_analysis(conn: &Connection, project: &Path, project_id: &str, id: &str,
     available: usize) -> Result<EvidenceContext> {
-    assemble_inner(conn, Some(project), project_id, id, available, true, true)
+    assemble_inner(conn, Some(project), project_id, id, available, true, true, &[])
 }
 
 pub(super) fn assemble_for_plan(conn: &Connection, project: &Path, project_id: &str, id: &str,
     available: usize) -> Result<EvidenceContext> {
-    assemble_inner(conn, Some(project), project_id, id, available, false, true)
+    assemble_inner(conn, Some(project), project_id, id, available, false, true, &[])
+}
+
+pub(super) fn assemble_mentioned(conn: &Connection, project: Option<&Path>, project_id: &str, id: &str,
+    available: usize, require_dataset: bool, mentions: &[Selection]) -> Result<EvidenceContext> {
+    assemble_inner(conn, project, project_id, id, available, require_dataset, true, mentions)
 }
 
 fn assemble_inner(conn: &Connection, analysis_project: Option<&Path>, project_id: &str, id: &str,
-    available: usize, require_dataset: bool, include_persistent: bool) -> Result<EvidenceContext> {
+    available: usize, require_dataset: bool, include_persistent: bool, mentions: &[Selection]) -> Result<EvidenceContext> {
     let (revision, temporary) = read(conn, id)?;
     let persistent = if include_persistent { persistent::selected(conn, id)? } else { Vec::new() };
     let mut selected = Vec::new();
@@ -231,6 +240,9 @@ fn assemble_inner(conn: &Connection, analysis_project: Option<&Path>, project_id
     }
     for selection in temporary {
         if !revisions.contains_key(&selection) { selected.push(selection); }
+    }
+    for selection in mentions {
+        if !selected.contains(selection) { selected.push(selection.clone()); }
     }
     if selected.len() > MAX_SELECTIONS {
         return Err(error("conversation_context_limit", "Use up to eight distinct persistent and one-turn records together."));
