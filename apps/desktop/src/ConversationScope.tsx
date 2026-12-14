@@ -27,13 +27,13 @@ export function ConversationScopeIndicator({ status, context, disabled, exactNex
 }) {
   const active = status?.status === 'active' && status.remaining > 0;
   const label = exactNext ? 'Exact next turn' : active ? `Authorized · ${status.remaining} left` : status ? 'Review consent' : 'Per-turn consent';
-  const trigger = <Button type="button" size="xs" variant="ghost" className="chat-scope-trigger" aria-label={`Conversation authorization: ${label}`}>
-    {active ? <ShieldCheck aria-hidden="true"/> : <ShieldAlert aria-hidden="true"/>}<span>{label}</span>
+  const trigger = <Button type="button" variant="icon" className="chat-scope-trigger" title={label} aria-label={`Conversation authorization: ${label}`}>
+    {active ? <ShieldCheck aria-hidden="true"/> : <ShieldAlert aria-hidden="true"/>}
   </Button>;
   return <Popover>
     <PopoverTrigger disabled={disabled} render={trigger}/>
-    <PopoverContent align="start" className="chat-scope-popover">
-      <PopoverTitle>Conversation authorization</PopoverTitle>
+    <PopoverContent align="start" side="top" className="chat-scope-popover">
+      <PopoverTitle className="chat-menu-title">Authorization</PopoverTitle>
       {status ? <>
         <p>{status.status === 'active' ? `${status.remaining} of ${status.claim_limit} requests left` : `Status: ${status.status.replace('_', ' ')}`}</p>
         <Tooltip><TooltipTrigger render={<p tabIndex={0}>Expires {new Date(status.expires_at).toLocaleString()}</p>}/>
@@ -47,7 +47,7 @@ export function ConversationScopeIndicator({ status, context, disabled, exactNex
           <Button type="button" size="xs" variant="ghost" onClick={onRevoke}>Revoke authorization</Button>
         </>
           : <Button type="button" size="xs" variant="ghost" onClick={onReview}>Review consent</Button>}
-      </> : <><p>Each request needs exact disclosure until you authorize this conversation.</p>
+      </> : <><p>Per-turn disclosure</p>
         <Button type="button" size="xs" variant="ghost" onClick={onReview}>Review consent</Button></>}
     </PopoverContent>
   </Popover>;

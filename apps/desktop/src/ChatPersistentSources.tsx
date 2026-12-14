@@ -3,7 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { Database, RotateCw } from 'lucide-react';
 import { contextKey, contextKinds, contextNotices, type ContextCatalog, type ContextOption, type ContextSelection, type PersistentContextState } from './chatContext';
 import { Button } from './components/ui/button';
-import { Combobox, ComboboxContent, ComboboxEmpty, ComboboxInput, ComboboxItem, ComboboxList } from './components/ui/combobox';
+import { Combobox, ComboboxEmpty, ComboboxInput, ComboboxItem, ComboboxList } from './components/ui/combobox';
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from './components/ui/popover';
 
 export function ChatPersistentSources({ projectId, id, context, ready, busy, disabled, error, onChange, onRetry }: {
@@ -60,16 +60,17 @@ export function ChatPersistentSources({ projectId, id, context, ready, busy, dis
     if (item && !limited) onChange(item.selection, false);
   }
 
-  return <Popover open={open} onOpenChange={setOpen}>
+  return <Popover open={open} onOpenChange={next => { setOpen(next); if (!next) setQuery(''); }}>
     <PopoverTrigger render={<Button type="button" variant="ghost" size="small" className="chat-sources-trigger"
       aria-label={`Conversation sources, ${selected.length} selected`} title="Conversation sources" disabled={disabled}/> }>
       <Database aria-hidden="true"/>
+      <span className="chat-sources-label">Sources</span>
       {selected.length > 0 && <span className="chat-sources-count-badge" data-needs-review={affected.length > 0 || undefined}
         aria-label={affected.length ? `${affected.length} sources need review` : undefined}>{selected.length}</span>}
     </PopoverTrigger>
-    <PopoverContent align="start" className="chat-sources-popover">
-      <PopoverTitle>Conversation sources</PopoverTitle>
-      <p className="chat-sources-help">Saved for this conversation. New or changed exposure needs conversation consent or exact disclosure.</p>
+    <PopoverContent align="start" side="top" className="chat-sources-popover">
+      <div className="chat-source-menu-heading"><PopoverTitle className="chat-menu-title">Sources</PopoverTitle>
+        <span className="chat-sources-count" role="status">{selected.length}/{context?.limit ?? 8} saved</span></div>
       {error && <p className="inline-error" role="alert">{error} <Button type="button" size="small" variant="ghost" onClick={onRetry}><RotateCw aria-hidden="true"/> Retry</Button></p>}
       {!ready && !error && <p role="status">Loading sources…</p>}
       {affected.length > 0 && <div className="chat-sources-status" aria-label="Sources needing review">
@@ -77,13 +78,12 @@ export function ChatPersistentSources({ projectId, id, context, ready, busy, dis
           <span className="truncate">{item.label}</span><span>{contextNotices({ selection: item.selection, status: item.current_status }).join(', ')}</span>
         </p>)}
       </div>}
-      <Combobox items={optionKeys} multiple value={selectedKeys} onValueChange={update}
+      {open && <Combobox inline open items={optionKeys} multiple value={selectedKeys} onValueChange={update}
         itemToStringLabel={key => options.get(key)?.label ?? key}
         itemToStringValue={key => key} onInputValueChange={value => { setQuery(value); setCatalog(undefined); }}>
-        <ComboboxInput aria-label="Search conversation sources" placeholder="Search project records…" disabled={!ready || busy || disabled}/>
-        <ComboboxContent align="start" className="chat-sources-options">
-          <ComboboxEmpty>{visibleCatalog?.value ? 'No matching records.' : 'Searching project records…'}</ComboboxEmpty>
-          <ComboboxList>{(key: string) => {
+        <ComboboxInput autoFocus aria-label="Search conversation sources" placeholder="Search sources…" disabled={!ready || disabled}/>
+        {ready && !error && <ComboboxEmpty>{visibleCatalog?.value ? 'No matching sources' : !visibleCatalog ? 'Searching…' : null}</ComboboxEmpty>}
+          <ComboboxList className="chat-sources-options">{(key: string) => {
             const item = options.get(key);
             if (!item) return null;
             const notice = contextNotices(item).join(', ');
@@ -92,11 +92,9 @@ export function ChatPersistentSources({ projectId, id, context, ready, busy, dis
                 <small>{notice || item.detail || contextKinds[item.selection.kind]}</small></span>
             </ComboboxItem>;
           }}</ComboboxList>
-        </ComboboxContent>
-      </Combobox>
+      </Combobox>}
       {visibleCatalog && !visibleCatalog.value && <Button type="button" size="small" variant="ghost" onClick={() => setSearchRevision(value => value + 1)}>Retry search</Button>}
       {visibleCatalog?.value?.has_more && <p className="chat-sources-help">More records available. Narrow the search.</p>}
-      <p className="chat-sources-count" role="status">{selected.length} of {context?.limit ?? 8} saved · Temporary attachments stay separate</p>
     </PopoverContent>
   </Popover>;
 }

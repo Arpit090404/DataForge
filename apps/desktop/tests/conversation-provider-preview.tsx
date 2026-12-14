@@ -657,6 +657,17 @@ if (fixtureMode.has('verify')) {
   function button(label: string) {
     return [...document.querySelectorAll('button')].find(button => (button.getAttribute('aria-label') ?? button.textContent?.trim()) === label);
   }
+  function selectedMode() {
+    return button('Message mode')?.textContent?.trim();
+  }
+  async function chooseMode(label: string) {
+    if (selectedMode() === label) return;
+    (await waitFor('mode Select', () => button('Message mode'))).click();
+    const option = await waitFor(`mode option ${label}`, () => [...document.querySelectorAll<HTMLElement>('[role="option"]')]
+      .find(item => item.textContent?.trim() === label));
+    option.click();
+    await waitFor(`selected ${label}`, () => selectedMode() === label);
+  }
   function menuItem(label: string) {
     return [...document.querySelectorAll<HTMLElement>('[data-slot="menu-item"]')].find(item => item.textContent?.trim() === label);
   }
@@ -726,9 +737,18 @@ if (fixtureMode.has('verify')) {
   async function verifyPersistent(composer: HTMLTextAreaElement) {
     const controls = document.querySelector<HTMLElement>('.chat-composer-controls');
     check(controls && controls.scrollWidth <= controls.clientWidth, 'Compact composer overflowed at narrow width');
+    const centers = [...controls.querySelectorAll(':scope > button')].map(button => {
+      const rect = button.getBoundingClientRect();
+      return rect.top + rect.height / 2;
+    });
+    check(Math.max(...centers) - Math.min(...centers) < 2, 'Composer controls wrapped to a second row');
     const sourceButton = () => button('Conversation sources, 0 selected') ?? button('Conversation sources, 1 selected');
     (await waitFor('source selector', sourceButton)).click();
     const search = await waitFor('source search', () => document.querySelector<HTMLInputElement>('input[aria-label="Search conversation sources"]'));
+    if (fixtureMode.has('sources-menu')) {
+      await waitFor('source rows shown without typing', () => document.querySelector('.chat-sources-popover [role="option"]'));
+      return;
+    }
     type(search, 'sale');
     search.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
     const option = await waitFor('searchable source', () => [...document.querySelectorAll<HTMLElement>('[role="option"]')]
@@ -739,9 +759,9 @@ if (fixtureMode.has('verify')) {
       check(document.querySelector('.chat-sources-status')?.textContent?.includes('Changed'), 'Changed revision status is hidden');
     }
     check(!document.querySelector('[aria-label="Attached context"]'), 'Persistent source appeared as a one-turn attachment');
-    button('Ask')?.click();
-    button('Analyze')?.click();
-    button('Ask')?.click();
+    await chooseMode('Ask');
+    await chooseMode('Analyze');
+    await chooseMode('Ask');
     check(!!button('Conversation sources, 1 selected'), 'Mode switch lost saved source');
     button('Open second')?.click();
     await waitFor('second conversation', () => document.querySelector('#chat-title')?.textContent === other.title);
@@ -771,7 +791,7 @@ if (fixtureMode.has('verify')) {
       await waitFor('lifecycle context', () => button('Remove Forecast cell') && button('Conversation sources, 1 selected'));
       const mode = fixtureMode.has('investigate') ? 'Investigate' : fixtureMode.has('analyze') ? 'Analyze' : 'Ask';
       if (mode === 'Investigate') await waitFor('loaded investigation', () => document.querySelector('[data-slot="investigation-plan"]'));
-      button(mode)?.click();
+      await chooseMode(mode);
       type(composer, '  Inspect @');
       await waitFor('lifecycle mention', () => document.querySelectorAll('[role="listbox"] [role="option"]').length === 2);
       composer.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }));
@@ -882,13 +902,20 @@ if (fixtureMode.has('verify')) {
     }
     if (fixtureMode.has('mentions')) {
       const composer = await waitFor('mention composer', () => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]'));
+      composer.focus();
       type(composer, 'Compare @');
       await waitFor('same-name dataset suggestions', () => document.querySelectorAll('[role="listbox"] [role="option"]').length === 2);
       if (fixtureMode.has('mentions-menu')) return;
-      check([...document.querySelectorAll<HTMLElement>('[role="option"]')].every(item => item.textContent?.includes('Sales.csv') && item.textContent?.includes('Dataset')),
+      check([...document.querySelectorAll<HTMLElement>('[role="option"]')].every((item, index) => item.textContent?.includes('Sales.csv') && item.textContent?.includes(mentionIds[index].slice(0, 8))),
         'Duplicate filenames were not disambiguated');
       composer.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
       await waitFor('mention dismissal', () => !document.querySelector('[role="listbox"]'));
+      composer.click();
+      check(!document.querySelector('.chat-mention-menu'), 'Dismissed suggestions reopened without editing');
+      type(composer, '@');
+      await waitFor('standalone mention trigger', () => document.querySelector('.chat-mention-menu'));
+      type(composer, '');
+      await waitFor('removed trigger closes suggestions', () => !document.querySelector('.chat-mention-menu'));
       type(composer, 'Compare @Sa');
       await waitFor('search resumed', () => document.querySelectorAll('[role="listbox"] [role="option"]').length === 2);
       composer.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
@@ -909,7 +936,7 @@ if (fixtureMode.has('verify')) {
         'Editing a mention label retained the wrong resource identity');
       type(composer, 'Please compare @Sales.csv and @Sales.csv ');
       check(document.querySelectorAll('.chat-mention-mirror .chat-inline-mention').length === 2, 'Editing ordinary text lost mention identity');
-      button('Analyze')?.click(); button('Ask')?.click();
+      await chooseMode('Analyze'); await chooseMode('Ask');
       check(document.querySelectorAll('.chat-mention-mirror .chat-inline-mention').length === 2, 'Mode switch lost mentions');
       (await waitFor('switch conversation', () => button('Open second'))).click();
       await waitFor('isolated mention draft', () => document.querySelector('#chat-title')?.textContent === other.title);
@@ -979,7 +1006,7 @@ if (fixtureMode.has('verify')) {
       await waitFor('scoped dispatch', () => dispatches === 1 && !!finish);
       check(scope?.remaining === 19, 'Scoped claim was not used');
       finish?.();
-      await waitFor('claim indicator', () => document.body.textContent?.includes('19 left'));
+      await waitFor('claim indicator', () => button('Conversation authorization: Authorized · 19 left'));
       if (fixtureMode.has('scope-plan')) return;
       if (fixtureMode.has('scope-change')) {
         persistentContext.set(id, [{ kind: 'dataset', id: 'dataset' }, { kind: 'notebook_cell', id: 'cell' }]);
@@ -1011,14 +1038,14 @@ if (fixtureMode.has('verify')) {
       await waitFor('direct second dispatch', () => dispatches === 2 && !!finish);
       check(!document.body.textContent?.includes('Authorize this conversation'), 'Valid scope reopened consent');
       finish?.();
-      await waitFor('second claim indicator', () => document.body.textContent?.includes('18 left'));
+      await waitFor('second claim indicator', () => button('Conversation authorization: Authorized · 18 left'));
       await waitFor('second reply settled', () => !button('Conversation authorization: Authorized · 18 left')?.disabled
         && button('Conversation authorization: Authorized · 18 left'));
       (await waitFor('switch conversation', () => !button('Open second')?.disabled && button('Open second'))).click();
       await waitFor('second conversation isolation', () => document.querySelector('#chat-title')?.textContent === other.title);
-      check(!document.body.textContent?.includes('18 left'), 'Scoped grant leaked to another conversation');
+      check(!button('Conversation authorization: Authorized · 18 left'), 'Scoped grant leaked to another conversation');
       (await waitFor('return conversation', () => !button('Open first')?.disabled && button('Open first'))).click();
-      await waitFor('first conversation scope restored', () => document.body.textContent?.includes('18 left'));
+      await waitFor('first conversation scope restored', () => button('Conversation authorization: Authorized · 18 left'));
       const restoredComposer = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]')!;
       (await waitFor('exact option indicator', () => !button('Conversation authorization: Authorized · 18 left')?.disabled
         && button('Conversation authorization: Authorized · 18 left'))).click();
@@ -1032,7 +1059,7 @@ if (fixtureMode.has('verify')) {
       type(restoredComposer, '');
       (await waitFor('authorization indicator', () => !button('Conversation authorization: Authorized · 18 left')?.disabled && button('Conversation authorization: Authorized · 18 left'))).click();
       (await waitFor('revoke action', () => button('Revoke authorization'))).click();
-      await waitFor('revoked status', () => document.body.textContent?.includes('Review consent'));
+      await waitFor('revoked status', () => button('Conversation authorization: Review consent'));
       type(restoredComposer, 'After revocation.');
       (await waitFor('third send', () => !button('Send to Codex')?.disabled && button('Send to Codex'))).click();
       await waitFor('renewal dialog', () => document.body.textContent?.includes('Authorize this conversation'));
@@ -1334,17 +1361,17 @@ if (fixtureMode.has('verify')) {
       return;
     }
     if (planCreateMode) {
-      await waitFor('ordinary Chat composer', () => button('Investigate'));
+      await waitFor('ordinary Chat composer', () => button('Message mode'));
       check(document.querySelector('#chat-title')?.textContent === summary.title, 'Wrong starting conversation');
-      button('Investigate')?.click();
+      await chooseMode('Investigate');
       const composer = await waitFor('objective composer', () => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]'));
       const objective = '  Compare regional revenue\nusing the registered sources.  ';
       type(composer, objective);
-      button('Ask')?.click();
-      await waitFor('Ask mode without draft loss', () => button('Ask')?.getAttribute('aria-pressed') === 'true');
+      await chooseMode('Ask');
+      await waitFor('Ask mode without draft loss', () => selectedMode() === 'Ask');
       check(composer.value === objective, 'Changing mode cleared the draft');
-      button('Investigate')?.click();
-      await waitFor('restored Investigate mode', () => button('Investigate')?.getAttribute('aria-pressed') === 'true');
+      await chooseMode('Investigate');
+      await waitFor('restored Investigate mode', () => selectedMode() === 'Investigate');
       check(!!button('Start investigation') && !button('Send to Codex'), 'Investigate mode still exposed provider send');
       button('Start investigation')?.click();
       await waitFor('immediate local submission', () => composer.value === '' &&
@@ -1364,7 +1391,7 @@ if (fixtureMode.has('verify')) {
       check(document.querySelector('#chat-title')?.textContent === summary.title &&
         document.querySelector('[data-slot="investigation-plan"]')?.getAttribute('data-investigation-id') === 'planned-investigation',
         'Plan creation switched or rebound the conversation');
-      await waitFor('Investigate mode and draft action', () => button('Investigate')?.getAttribute('aria-pressed') === 'true' && button('Draft plan'));
+      await waitFor('Investigate mode and draft action', () => selectedMode() === 'Investigate' && button('Draft plan'));
       check(composer.value === '', 'Objective remained in the new conversation composer');
       check(messages.length === 1 && messages[0].text === objective &&
         document.querySelectorAll('.chat-message[data-role="user"]').length === 1 &&
@@ -1383,7 +1410,7 @@ if (fixtureMode.has('verify')) {
     }
     if (planMode) {
       await waitFor('investigation plan', () => document.querySelector('[data-slot="investigation-plan"]'));
-      check(button('Ask')?.getAttribute('aria-pressed') === 'true', 'Plan existence changed the composer mode');
+      check(selectedMode() === 'Ask', 'Plan existence changed the composer mode');
       if (planTimelineMode || planHistoryMode) {
         const transcript = document.querySelector('.chat-thread')!;
         const prior = transcript.querySelector('[data-slot="message-scroller-item"]:has(.chat-message[data-role="user"])');
@@ -1417,8 +1444,8 @@ if (fixtureMode.has('verify')) {
       if (planDisclosureMode) {
         const composer = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]')!;
         type(composer, 'A draft that should survive mode changes');
-        button('Investigate')?.click();
-        await waitFor('Investigate selected', () => button('Investigate')?.getAttribute('aria-pressed') === 'true');
+        await chooseMode('Investigate');
+        await waitFor('Investigate selected', () => selectedMode() === 'Investigate');
         check(composer.value === 'A draft that should survive mode changes', 'Mode switch lost the draft');
         const planTab = document.querySelector<HTMLButtonElement>('.notebook-tool-tabs button[aria-label="Plan"]');
         const planPicker = [...document.querySelectorAll<HTMLButtonElement>('.notebook-tool-picker button')].find(item => item.textContent?.trim() === 'Plan');
@@ -1427,7 +1454,7 @@ if (fixtureMode.has('verify')) {
         await waitFor('planned disclosure', () => document.querySelector('pre[aria-label="Message to send"]'));
         check(!button('Authorize and send') || button('Authorize and send')?.disabled,
           'Planned disclosure bypassed fresh consent');
-        button('Ask')?.click();
+        await chooseMode('Ask');
         await waitFor('stale disclosure closed', () => !document.querySelector('pre[aria-label="Message to send"]'));
         check(composer.value === 'A draft that should survive mode changes' && dispatches === 0,
           'Changing mode cleared the draft or sent a stale grant');
@@ -1750,11 +1777,10 @@ if (fixtureMode.has('verify')) {
     const firstPrompt = await waitFor('first prompt', () => document.querySelector('.chat-first-prompt'));
     const form = composer.form;
     check(form, 'Composer has no form');
-    check((await waitFor('selected model', () => button('Selected model: Synthetic model')))?.disabled,
+    check(await waitFor('selected model', () => document.querySelector('.chat-composer-model[aria-label="Selected model: Synthetic model"]')),
       'Composer did not display the selected Codex model');
-    check(button('Ask')?.getAttribute('aria-pressed') === 'true' && button('Analyze')?.getAttribute('aria-pressed') === 'false',
+    check(selectedMode() === 'Ask',
       'Ask is not the default mode');
-    check(button('Effort: Low, selection unavailable')?.disabled, 'Composer effort control was enabled');
     const inputGroup = form.querySelector('[data-slot="input-group"]');
     const submit = button('Send to Codex');
     check(inputGroup && submit, 'Missing Prompt Input controls');
@@ -1786,19 +1812,19 @@ if (fixtureMode.has('verify')) {
     check(Math.abs((firstPromptRect.top + formRect.bottom) - (frameRect.top + frameRect.bottom)) <= 4,
       'First prompt and composer were not centered together');
     if (fixtureMode.has('empty')) {
-      button('Analyze')?.click();
-      await waitFor('analyze without dataset', () => button('Analyze')?.getAttribute('aria-pressed') === 'true');
-      check(button('Send to Codex')?.disabled && document.body.textContent?.includes('Attach a dataset as selected context'),
+      await chooseMode('Analyze');
+      await waitFor('analyze without dataset', () => selectedMode() === 'Analyze');
+      check(button('Send to Codex')?.disabled && document.body.textContent?.includes('Attach or mention a dataset'),
         'Analyze mode sent without approved dataset context');
-      button('Ask')?.click();
+      await chooseMode('Ask');
       return;
     }
     if (fixtureMode.has('persistent-race')) return verifyPersistentRace();
     if (fixtureMode.has('persistent-context')) return verifyPersistent(composer);
     if (fixtureMode.has('attachments')) return verifyAttachments(composer);
     if (fixtureMode.has('analyze') || bigmartMode) {
-      button('Analyze')?.click();
-      await waitFor('analyze mode', () => button('Analyze')?.getAttribute('aria-pressed') === 'true');
+      await chooseMode('Analyze');
+      await waitFor('analyze mode', () => selectedMode() === 'Analyze');
       check(composer.placeholder.includes('typed analysis'), 'Analyze mode does not explain typed analysis');
     }
     type(composer, question);
