@@ -1,15 +1,22 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type RefObject } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { Database, RotateCw } from 'lucide-react';
-import { contextKey, contextKinds, contextNotices, type ContextCatalog, type ContextOption, type ContextSelection, type PersistentContextState } from './chatContext';
+import { ChartNoAxesColumn, Database, NotebookText, RotateCw, Search } from 'lucide-react';
+import { contextKey, contextNotices, type ContextCatalog, type ContextOption, type ContextSelection, type PersistentContextState } from './chatContext';
 import { Button } from './components/ui/button';
-import { Combobox, ComboboxEmpty, ComboboxInput, ComboboxItem, ComboboxList } from './components/ui/combobox';
+import { Combobox, ComboboxCollection, ComboboxEmpty, ComboboxGroup, ComboboxGroupLabel, ComboboxInput, ComboboxItem, ComboboxList } from './components/ui/combobox';
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from './components/ui/popover';
 
-export function ChatPersistentSources({ projectId, id, context, ready, busy, disabled, error, onChange, onRetry }: {
+const sourceGroups = [
+  { label: 'Datasets', kinds: ['dataset'], icon: Database },
+  { label: 'Notebook', kinds: ['notebook_cell'], icon: NotebookText },
+  { label: 'Results', kinds: ['retained_output', 'analytical_result'], icon: ChartNoAxesColumn },
+];
+
+export function ChatPersistentSources({ projectId, id, context, anchor, ready, busy, disabled, error, onChange, onRetry }: {
   projectId: string;
   id: string;
   context?: PersistentContextState;
+  anchor: RefObject<HTMLDivElement | null>;
   ready: boolean;
   busy: boolean;
   disabled: boolean;
@@ -41,9 +48,15 @@ export function ChatPersistentSources({ projectId, id, context, ready, busy, dis
   const options = new Map<string, ContextOption>();
   const visibleCatalog = catalog?.owner === owner && catalog.query === query ? catalog : undefined;
   for (const item of visibleCatalog?.value?.items ?? []) options.set(contextKey(item.selection), item);
-  for (const item of selected) options.set(contextKey(item.selection), { selection: item.selection, label: item.label,
-    detail: item.detail, status: item.current_status });
-  const optionKeys = [...options.keys()];
+  for (const item of selected) {
+    const key = contextKey(item.selection);
+    if (options.has(key) || item.label.toLowerCase().includes(query.trim().toLowerCase())) {
+      options.set(key, { selection: item.selection, label: item.label, detail: item.detail, status: item.current_status });
+    }
+  }
+  const groups = sourceGroups.map(group => ({ ...group, items: [...options.entries()]
+    .filter(([, item]) => group.kinds.includes(item.selection.kind)).map(([key]) => key) }))
+    .filter(group => group.items.length > 0);
   const limited = selected.length >= (context?.limit ?? 8);
   const affected = selected.filter(item => item.current_status !== 'current');
 
@@ -68,30 +81,35 @@ export function ChatPersistentSources({ projectId, id, context, ready, busy, dis
       {selected.length > 0 && <span className="chat-sources-count-badge" data-needs-review={affected.length > 0 || undefined}
         aria-label={affected.length ? `${affected.length} sources need review` : undefined}>{selected.length}</span>}
     </PopoverTrigger>
-    <PopoverContent align="start" side="top" className="chat-sources-popover">
+    <PopoverContent align="start" side="top" anchor={anchor} className="chat-sources-popover">
       <div className="chat-source-menu-heading"><PopoverTitle className="chat-menu-title">Sources</PopoverTitle>
-        <span className="chat-sources-count" role="status">{selected.length}/{context?.limit ?? 8} saved</span></div>
+        <span className="chat-sources-count" role="status" aria-label={`${selected.length} of ${context?.limit ?? 8} sources saved`}>{selected.length}/{context?.limit ?? 8}</span></div>
       {error && <p className="inline-error" role="alert">{error} <Button type="button" size="small" variant="ghost" onClick={onRetry}><RotateCw aria-hidden="true"/> Retry</Button></p>}
       {!ready && !error && <p role="status">Loading sources…</p>}
-      {affected.length > 0 && <div className="chat-sources-status" aria-label="Sources needing review">
-        {affected.map(item => <p key={contextKey(item.selection)} title={item.label}>
-          <span className="truncate">{item.label}</span><span>{contextNotices({ selection: item.selection, status: item.current_status }).join(', ')}</span>
-        </p>)}
-      </div>}
-      {open && <Combobox inline open items={optionKeys} multiple value={selectedKeys} onValueChange={update}
+      {open && <Combobox inline open items={groups} filter={null} multiple value={selectedKeys} onValueChange={update}
         itemToStringLabel={key => options.get(key)?.label ?? key}
         itemToStringValue={key => key} onInputValueChange={value => { setQuery(value); setCatalog(undefined); }}>
-        <ComboboxInput autoFocus aria-label="Search conversation sources" placeholder="Search sources…" disabled={!ready || disabled}/>
-        {ready && !error && <ComboboxEmpty>{visibleCatalog?.value ? 'No matching sources' : !visibleCatalog ? 'Searching…' : null}</ComboboxEmpty>}
-          <ComboboxList className="chat-sources-options">{(key: string) => {
-            const item = options.get(key);
-            if (!item) return null;
-            const notice = contextNotices(item).join(', ');
-            return <ComboboxItem key={key} value={key} disabled={busy || disabled || (!selectedKeys.includes(key) && limited)}>
-              <span className="chat-sources-option-copy"><span className="truncate" title={item.label}>{item.label}</span>
-                <small>{notice || item.detail || contextKinds[item.selection.kind]}</small></span>
-            </ComboboxItem>;
-          }}</ComboboxList>
+        <div className="chat-sources-search">
+          <Search aria-hidden="true"/>
+          <ComboboxInput autoFocus aria-label="Search conversation sources" placeholder="Search…" disabled={!ready || disabled}/>
+        </div>
+        {ready && !error && <ComboboxEmpty className="chat-sources-empty">{visibleCatalog?.value ? 'No matching sources' : !visibleCatalog ? 'Searching…' : null}</ComboboxEmpty>}
+        <ComboboxList className="chat-sources-options">{(group: typeof groups[number]) => (
+          <ComboboxGroup key={group.label} items={group.items} className="chat-sources-group">
+            <ComboboxGroupLabel className="chat-sources-group-label">{group.label}</ComboboxGroupLabel>
+            <ComboboxCollection>{(key: string) => {
+              const item = options.get(key)!;
+              const notice = contextNotices({ selection: item.selection, status: item.status }).join(', ');
+              const isSaved = selectedKeys.includes(key);
+              return <ComboboxItem key={key} value={key} className="chat-sources-option"
+                disabled={busy || disabled || (!isSaved && limited)} title={notice ? `${item.label} · ${notice}` : item.label}>
+                <group.icon aria-hidden="true"/>
+                <span className="truncate">{item.label}</span>
+                {notice && <span className="chat-sources-status">{notice}</span>}
+              </ComboboxItem>;
+            }}</ComboboxCollection>
+          </ComboboxGroup>
+        )}</ComboboxList>
       </Combobox>}
       {visibleCatalog && !visibleCatalog.value && <Button type="button" size="small" variant="ghost" onClick={() => setSearchRevision(value => value + 1)}>Retry search</Button>}
       {visibleCatalog?.value?.has_more && <p className="chat-sources-help">More records available. Narrow the search.</p>}

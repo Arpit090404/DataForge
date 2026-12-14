@@ -322,6 +322,7 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
   const [atBottom, setAtBottom] = useState(true);
   const [model, setModel] = useState<{ id: string; label: string }>();
   const composer = useRef<HTMLTextAreaElement>(null);
+  const prompt = useRef<HTMLDivElement>(null);
   const viewport = useRef<HTMLDivElement>(null);
   const thread = useRef<HTMLDivElement>(null);
   const followBottom = useRef(true);
@@ -832,7 +833,7 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
         </p>}
         {mode === 'analyze' && !hasDatasetContext && <p className="chat-mode-hint">Attach or mention a dataset to request analysis.</p>}
         {mode === 'investigate' && activePlanExhausted && <p className="chat-mode-hint">Investigation limit reached. You can still edit the plan.</p>}
-        <InputGroup className="chat-prompt">
+        <InputGroup ref={prompt} className="chat-prompt">
           {!!draftAttachments.length && <InputGroupAddon align="block-start" className="chat-persistent-context">
             <ChatContextAttachments items={draftAttachments} disabled={!context.ready || chat.pending || !!reply} onRemove={item => {
               promptActions.current?.focus();
@@ -862,7 +863,7 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
                 <ComboboxList>{(action: string) => <ComboboxItem key={action} value={action} disabled={(action === 'Attach context' && !!reply) || (action === 'Save locally' && !canSave)}>{action}</ComboboxItem>}</ComboboxList>
               </ComboboxContent>
             </Combobox>
-            <ChatPersistentSources projectId={active.project_id} id={active.id} context={persistent.value}
+            <ChatPersistentSources projectId={active.project_id} id={active.id} context={persistent.value} anchor={prompt}
               ready={persistent.ready} busy={persistent.busy} disabled={chat.pending || !!reply} error={persistent.error}
               onRetry={persistent.refresh} onChange={(selection, remove) => {
                 setDisclosure(null);

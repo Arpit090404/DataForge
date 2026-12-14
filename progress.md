@@ -1,5 +1,17 @@
 ﻿# DataForge progress
 
+## Phase 9 Plan task list (2026-12-14)
+
+Plan uses short display titles and a thin completion bar in the existing sidebar tool tabs. Each Accordion row shows an accessible status icon and opens in place. Step details preserve the stored title, intended outcome, dependencies, and typed operation parameters. Suggest operation, Run, and Stop stay in Plan. Review approval opens the exact Chat proposal for the separate approval decision. View Result appears only for a successful saved execution and opens that result. The overflow menu holds secondary model requests and context actions. The footer shows remaining model requests and retains the other limits as supporting detail.
+
+The rendered `plan-tool`, `plan-step`, and `plan-step&inspect-ready` fixtures passed. They cover the 250 px sidebar, tab switching, read-only history, accurate progress, technical details, approval handoff, execution controls, saved result navigation, and evidence selection. The production frontend build passed. No live inference ran.
+
+## Phase 9 Sources picker layout (2026-12-14)
+
+The composer Sources Popover aligns with the left edge of the prompt and opens above it. The saved count and inset search field sit above labeled Datasets, Notebook, and Results groups. Each row has one source name, a type icon, and a check when saved. Source availability warnings appear inline when relevant. The grouped layout and saved indicator passed the rendered Sources fixture at 900 × 600. The changed-source fixture passed search, selection, status display, and per-turn disclosure checks.
+
+Keyboard navigation between groups and the scoped consent fixture also passed. The Windows release build passed and produced `apps/desktop/src-tauri/target/release/dataforge.exe` with SHA-256 `3C978DC00904E4E8F74DB7F51153058C75594F0F1D746B5EDF8E74FC337BC0D2`.
+
 ## Phase 9 Chat composer polish (2026-12-14)
 
 The composer keeps one toolbar row with a shadcn Base Select for Ask, Analyze, and Investigate. The searchable Base Sources Popover now shows results within the same panel. The model is read as text and the authorization shield opens the existing consent information. The textarea caret indicates focus without an outer ring. The full-width mention list shows dataset names, type, active row, and keyboard shortcuts. The editor retains focus while navigating or deleting a mention trigger. Duplicate source names remain distinguishable and saved mentions retain their typed IDs.

@@ -38,7 +38,7 @@ const summary = { id, project_id: projectId, title: 'Revenue investigation', inv
   created_at: now, updated_at: now };
 const other = { ...summary, id: 'second-conversation', title: 'Second conversation' };
 const attachments: ContextOption[] = [
-  { selection: { kind: 'dataset', id: 'dataset' }, label: bigmartMode ? 'BigMart_Sales.csv' : 'Sales.csv', status: bigmartMode || planStepMode || scopedMode ? 'current' : 'stale' },
+  { selection: { kind: 'dataset', id: 'dataset' }, label: bigmartMode ? 'BigMart_Sales.csv' : 'Sales.csv', status: bigmartMode || planStepMode || scopedMode || fixtureMode.has('sources-menu') ? 'current' : 'stale' },
   { selection: { kind: 'notebook_cell', id: 'cell' }, label: 'Forecast cell' },
   { selection: { kind: 'retained_output', id: 'output' }, label: 'Saved output' },
   { selection: { kind: 'analytical_result', id: 'result' }, label: 'Regional totals' },
@@ -671,6 +671,13 @@ if (fixtureMode.has('verify')) {
   function menuItem(label: string) {
     return [...document.querySelectorAll<HTMLElement>('[data-slot="menu-item"]')].find(item => item.textContent?.trim() === label);
   }
+  async function choosePlanAction(label: string) {
+    (await waitFor('Plan actions menu', () => button('Plan tool actions'))).click();
+    (await waitFor(label, () => {
+      const item = menuItem(label);
+      return item?.getAttribute('aria-disabled') !== 'true' && item;
+    })).click();
+  }
   async function waitFor<T>(description: string, find: () => T | undefined | null | false): Promise<T> {
     for (let attempt = 0; attempt < 150; attempt++) {
       const value = find();
@@ -746,7 +753,17 @@ if (fixtureMode.has('verify')) {
     (await waitFor('source selector', sourceButton)).click();
     const search = await waitFor('source search', () => document.querySelector<HTMLInputElement>('input[aria-label="Search conversation sources"]'));
     if (fixtureMode.has('sources-menu')) {
-      await waitFor('source rows shown without typing', () => document.querySelector('.chat-sources-popover [role="option"]'));
+      await waitFor('source groups shown without typing', () => document.querySelectorAll('.chat-sources-group-label').length === 3);
+      check([...document.querySelectorAll('.chat-sources-group-label')].map(item => item.textContent).join('/') === 'Datasets/Notebook/Results',
+        'Sources were not grouped in the intended order');
+      const dataset = document.querySelector<HTMLElement>('.chat-sources-group [role="option"]');
+      check(dataset?.textContent?.trim() === 'Sales.csv', 'Source row included secondary metadata');
+      dataset.click();
+      await waitFor('saved source checkmark', () => document.querySelector('.chat-sources-option[aria-selected="true"] .base-choice-indicator'));
+      const menuBounds = document.querySelector('.chat-sources-popover')?.getBoundingClientRect();
+      const promptBounds = document.querySelector('.chat-prompt')?.getBoundingClientRect();
+      check(menuBounds && promptBounds && menuBounds.bottom <= promptBounds.top && Math.abs(menuBounds.left - promptBounds.left) < 2,
+        'Sources menu overlapped or was offset from the composer');
       return;
     }
     type(search, 'sale');
@@ -1085,11 +1102,11 @@ if (fixtureMode.has('verify')) {
       }
       await waitFor('active Plan actions', () => document.querySelector('[data-slot="plan-tool"]'));
       if (fixtureMode.has('exhausted')) {
-        check(!document.querySelector('[data-slot="plan-tool"] button')?.textContent?.includes('Request synthesis') && !button('Request synthesis'),
+        check(!button('Plan tool actions') && !button('Request synthesis'),
           'Exhausted plan exposed a synthesis request');
         return;
       }
-      (await waitFor('request synthesis', () => button('Request synthesis'))).click();
+      await choosePlanAction('Request synthesis');
       const disclosure = await waitFor('synthesis disclosure', () => document.querySelector('pre[aria-label="Message to send"]'));
       check(disclosure.textContent?.includes('Investigation synthesis') && disclosure.textContent.includes('revision-1') &&
         disclosure.textContent.includes('Regional totals') && !Number(dispatches) && button('Authorize and send')?.disabled,
@@ -1156,7 +1173,7 @@ if (fixtureMode.has('verify')) {
       await waitFor('accepted decision in Chat', () => document.querySelector('[data-slot="investigation-recommendation"]')?.textContent?.includes('accepted'));
       await waitFor('accepted decision in Plan', () => document.querySelector('[data-slot="plan-tool"] [data-recommendation-id="recommendation-1"]')?.textContent?.includes('accepted'));
       check(dispatches === 0 && planState.revisions.length === 1, 'Recommendation decision sent inference or changed the plan');
-      (await waitFor('sidebar evaluate progress', () => button('Evaluate progress'))).click();
+      await choosePlanAction('Evaluate progress');
       await waitFor('progress disclosure', () => document.querySelector('pre[aria-label="Message to send"]')?.textContent?.includes('Evaluate the completed investigation steps'));
       check(button('Authorize and send')?.disabled && dispatches === 0, 'Plan progress bypassed fresh disclosure');
       return;
@@ -1181,7 +1198,7 @@ if (fixtureMode.has('verify')) {
       await waitFor('local objective', () => document.querySelector('[data-investigation-active="true"]'));
       check(!tab('Plan'), 'Objective alone opened Plan');
       button('Plan')!.click();
-      await waitFor('picker opened Plan', () => panel()?.textContent?.includes('Draft a plan'));
+      await waitFor('picker opened Plan', () => panel()?.textContent?.includes('Suggest plan'));
       close();
       await waitFor('closed last tab', () => button('Data Explorer'));
       button('Data Explorer')!.click();
@@ -1189,7 +1206,8 @@ if (fixtureMode.has('verify')) {
       button('Draft plan')!.click();
       for (const [index, step] of initial.revisions[0].steps.entries()) {
         if (index) button('Add step')!.click();
-        type(await waitFor('step title', () => document.querySelector<HTMLInputElement>(`input[aria-label="Step ${index + 1} title"]`)), step.title);
+        type(await waitFor('step title', () => document.querySelector<HTMLInputElement>(`input[aria-label="Step ${index + 1} title"]`)),
+          index === 0 ? `${step.title} using Item_Outlet_Sales` : step.title);
         type(document.querySelector<HTMLTextAreaElement>(`textarea[aria-label="Step ${index + 1} intended outcome"]`)!, step.intended_outcome);
       }
       (await waitFor('valid draft', () => !button('Save draft')?.disabled && button('Save draft'))).click();
@@ -1197,11 +1215,10 @@ if (fixtureMode.has('verify')) {
       const draftStep = panel()!.querySelectorAll<HTMLElement>('[data-step-id]')[1];
       draftStep.querySelector<HTMLButtonElement>('.ui-accordion-trigger')!.click();
       check(document.activeElement?.getAttribute('data-revision-id') !== 'draft-1', 'Selecting a step navigated to Chat');
-      (await waitFor('draft View in Chat', () => [...document.querySelectorAll<HTMLButtonElement>('[data-slot="plan-tool"] button')]
-        .find(item => item.textContent?.includes('View in Chat')))).click();
-      await waitFor('draft step focus', () => document.activeElement?.matches('[data-revision-id="draft-1"]'));
+      check(!draftStep.querySelector('.plan-tool-result'), 'Draft step showed a result action');
       panel()!.querySelector<HTMLButtonElement>('[aria-label="Review proposed plan"] button:last-child')!.click();
-      await waitFor('first plan auto-open', () => tab('Plan')?.getAttribute('aria-selected') === 'true' && panel()?.textContent?.includes('1 of 2 done'));
+      await waitFor('first plan auto-open', () => tab('Plan')?.getAttribute('aria-selected') === 'true' &&
+        panel()?.querySelector('[role="progressbar"][aria-valuetext="1 of 2 completed"]'));
       await openTool('Plan');
       check(document.querySelectorAll('.notebook-tool-tabs button').length === 3, 'Duplicate tool tab');
       tab('Audit')!.click();
@@ -1220,19 +1237,23 @@ if (fixtureMode.has('verify')) {
       handle.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }));
       await waitFor('narrow proposal sidebar', () => handle.getAttribute('aria-valuenow') === '250');
       check(panel()!.scrollWidth <= panel()!.clientWidth, 'Expanded proposal overflowed the narrow Plan');
+      check(groupStep.querySelector('.plan-tool-step-title')?.textContent === 'Group revenue' &&
+        !groupStep.textContent?.includes('Item_Outlet_Sales'), 'Collapsed step details exposed technical instructions in the title');
+      groupStep.querySelector<HTMLButtonElement>('[data-slot="collapsible-trigger"]')!.click();
+      await waitFor('full technical title in step details', () => groupStep.textContent?.includes('Group revenue using Item_Outlet_Sales'));
+      check(panel()!.scrollWidth <= panel()!.clientWidth, 'Detailed instructions overflowed the narrow Plan');
+      groupStep.querySelector<HTMLButtonElement>('[data-slot="collapsible-trigger"]')!.click();
       handle.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
       await waitFor('proposal sidebar restored', () => handle.getAttribute('aria-valuenow') === '270');
       check(!!groupStep.querySelector('[data-proposal-id="proposal-1"]'), `Group proposal missing from Plan: ${groupStep.outerHTML.slice(0, 1500)}`);
       check(!!groupStep.querySelector('[data-proposal-id="proposal-1"] button'), `Group result action missing: ${groupStep.querySelector('[data-proposal-id="proposal-1"]')?.outerHTML.slice(0, 2000)}`);
-      (await waitFor('result action', () => [...groupStep.querySelectorAll<HTMLButtonElement>('[data-proposal-id="proposal-1"] button')]
-        .find(item => item.textContent?.includes('Results')))).click();
-      (await waitFor('result popover', () => button('View Result'))).click();
+      groupStep.querySelector<HTMLButtonElement>('.plan-tool-result')!.click();
       await waitFor('result focus', () => document.activeElement?.matches('[data-proposal-id="proposal-1"]'));
       const nextStep = panel()!.querySelector<HTMLElement>('[data-step-id="step-2"]')!;
       nextStep.querySelector<HTMLButtonElement>('.ui-accordion-trigger')!.click();
-      (await waitFor('next step View in Chat', () => [...panel()!.querySelectorAll<HTMLButtonElement>('button')]
-        .find(item => item.textContent?.includes('View in Chat')))).click();
-      await waitFor('inline step focus', () => document.activeElement?.matches('[data-plan-step-id="step-2"]'));
+      await waitFor('unfinished step expanded', () => nextStep.querySelector('.ui-accordion-trigger[aria-expanded="true"]'));
+      check(!nextStep.querySelector('.plan-tool-result') && !document.activeElement?.matches('[data-plan-step-id="step-2"]'),
+        'Expanding an unfinished step showed a result or navigated to Chat');
       close();
       await waitFor('closed Plan', () => !tab('Plan'));
       planState = { ...planState, revisions: [{ ...initial.revisions[0], status: 'superseded' }, { ...initial.revisions[0], id: 'revision-2', version: 2 }] };
@@ -1252,16 +1273,17 @@ if (fixtureMode.has('verify')) {
         select.dispatchEvent(new Event('change', { bubbles: true }));
       };
       await choose('Plan revision', 'revision-1');
-      await waitFor('old revision', () => panel()?.textContent?.includes('saved'));
+      await waitFor('old revision', () => panel()?.querySelector('[data-step-id="step-2"][data-status="saved"]'));
       await choose('Investigation', historicalState.investigation_id);
       await waitFor('history', () => panel()?.textContent?.includes(historicalState.objective));
-      check(!panel()?.querySelector('[aria-label="Investigation actions"]') && !panel()?.querySelector('button[aria-label="Suggest operation"]'),
+      check(!panel()?.querySelector('[aria-label="Plan tool actions"]') && !panel()?.querySelector('.plan-tool-primary'),
         'Historical investigation exposed a progression action');
       const historicalStep = panel()!.querySelector<HTMLElement>('[data-step-id="step-2"]')!;
       historicalStep.querySelector<HTMLButtonElement>('.ui-accordion-trigger')!.click();
-      (await waitFor('historical View in Chat', () => [...panel()!.querySelectorAll<HTMLButtonElement>('button')]
-        .find(item => item.textContent?.includes('View in Chat')))).click();
-      await waitFor('historical step focus', () => document.activeElement?.matches('[data-investigation-id="historical-investigation"][data-plan-step-id="step-2"]'));
+      await waitFor('historical step expanded', () => historicalStep.querySelector('.ui-accordion-trigger[aria-expanded="true"]'));
+      (await waitFor('historical step details', () => historicalStep.querySelector<HTMLButtonElement>('[data-slot="collapsible-trigger"]'))).click();
+      check(!historicalStep.querySelector('.plan-tool-result') && !document.activeElement?.matches('[data-plan-step-id="step-2"]'),
+        'Historical step details offered a missing result or moved focus to Chat');
       check(dispatches === 0 && !panel()?.querySelector('.investigation-plan-decisions'), 'Tool exposed execution');
       handle.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }));
       await waitFor('narrow historical sidebar', () => handle.getAttribute('aria-valuenow') === '250');
@@ -1298,7 +1320,7 @@ if (fixtureMode.has('verify')) {
           (await waitFor('Plan tool menu', () => menuItem('Plan'))).click();
         }
       }
-      (await waitFor('evaluate progress action', () => button('Evaluate progress'))).click();
+      await choosePlanAction('Evaluate progress');
       await waitFor('progress disclosure', () => document.querySelector('pre[aria-label="Message to send"]')?.textContent?.includes('Evaluate the completed investigation steps'));
       check(button('Authorize and send')?.disabled && dispatches === 0, 'Progress request bypassed exact disclosure consent');
       return;
@@ -1317,6 +1339,17 @@ if (fixtureMode.has('verify')) {
       check(document.querySelector('[data-slot="plan-tool"] [data-step-id="step-2"] .ui-accordion-trigger')?.getAttribute('aria-expanded') === 'true',
         'The next eligible step was not revealed in Plan');
       check(dispatches === 0 && proposals.length === 1, 'Plan step sent inference automatically');
+      if (fixtureMode.has('inspect-ready')) {
+        const handle = document.querySelector<HTMLElement>('[aria-label="Resize right sidebar"]')!;
+        handle.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }));
+        await waitFor('minimum Plan width', () => handle.getAttribute('aria-valuenow') === '250');
+        const panel = document.querySelector<HTMLElement>('[data-slot="plan-tool"]')!;
+        const track = panel.querySelector('[data-slot="progress-track"]')!.getBoundingClientRect();
+        const indicator = panel.querySelector('[data-slot="progress-indicator"]')!.getBoundingClientRect();
+        check(track.height <= 3 && Math.abs(indicator.width * 2 - track.width) < 2 && panel.scrollWidth <= panel.clientWidth,
+          'Plan progress or layout does not fit the narrow task list');
+        return;
+      }
       button('Suggest operation')?.click();
       await waitFor('exact step disclosure', () => document.querySelector('pre[aria-label="Message to send"]')?.textContent?.includes('Step ID: step-2'));
       check(!button('Authorize and send') || button('Authorize and send')?.disabled, 'Disclosure skipped explicit consent');
@@ -1328,34 +1361,35 @@ if (fixtureMode.has('verify')) {
       check(proposals[1].run_status === null && proposals[1].status === 'pending', 'Model proposal executed without approval');
       const planStep = document.querySelector<HTMLElement>('[data-slot="plan-tool"] [data-step-id="step-2"]')!;
       const action = (label: string) => [...planStep.querySelectorAll<HTMLButtonElement>('button')].find(item => item.textContent?.trim() === label);
-      await waitFor('sidebar approval handoff', () => planStep.textContent?.includes('Waiting for approval') && action('View in Chat'));
-      check(!!planStep.querySelector('.plan-tool-proposal-state svg[role="status"]') &&
-        !action('Approve') && !action('Reject') && !planStep.textContent?.includes('Source revision'),
+      await waitFor('sidebar approval handoff', () => action('Review approval'));
+      check(!action('View Result') && !action('Approve') && !action('Reject') && !planStep.textContent?.includes('Source revision'),
         'Plan duplicated the inline proposal approval and request details');
+      action('Step details')!.click();
+      await waitFor('exact operation parameters revealed', () => planStep.textContent?.includes('Source revision') &&
+        planStep.textContent?.includes('After Group revenue'));
+      action('Step details')!.click();
       if (fixtureMode.has('inspect-pending')) return;
-      action('View in Chat')!.click();
+      action('Review approval')!.click();
       await waitFor('exact inline proposal focus', () => document.activeElement?.getAttribute('data-proposal-id') === 'proposal-2');
       const inlineProposal = document.querySelector<HTMLElement>('[data-proposal-id="proposal-2"]:not([data-slot="plan-tool"] *)')!;
       [...inlineProposal.querySelectorAll<HTMLButtonElement>('button')].find(item => item.textContent?.trim() === 'Approve')!.click();
-      await waitFor('sidebar approved status', () => planStep.textContent?.includes('Approved') &&
-        !!planStep.querySelector('.plan-tool-proposal-state svg:not([role="status"])'));
       (await waitFor('sidebar Run action', () => action('Run analysis'))).click();
       await waitFor('linked step execution', () => proposals[1].run_status === 'running' && !!document.querySelector('[data-plan-step-id="step-2"]'));
       await waitFor('sidebar execution progress', () => planStep.textContent?.includes('Running analysis'));
       await waitFor('linked result', () => proposals[1].run_status === 'succeeded' && !!document.querySelector('[data-plan-step-id="step-2"] .chat-result-delivery'));
-      await waitFor('sidebar completed result', () => planStep.textContent?.includes('Done') && action('Results'));
+      await waitFor('sidebar completed result', () => planStep.dataset.status === 'succeeded' && action('View Result'));
       check(!planStep.textContent?.includes('Summaries') && !planStep.textContent?.includes('Source revision'),
         'Plan kept the completed operation details expanded in the narrow sidebar');
       check(!action('Run analysis'), 'Completed planned step remained runnable');
-      action('Results')!.click();
       (await waitFor('select result for progress', () => button('Add result to context'))).click();
-      await waitFor('result selected in shared context', () => document.body.textContent?.includes('Added to context'));
+      await waitFor('result selected in shared context', () => planStep.querySelector('[aria-label="Added to context"]'));
       check(dispatches === 1, 'Selecting a result sent inference automatically');
-      if (fixtureMode.has('inspect-popup')) return;
-      if (fixtureMode.has('inspect-complete')) { action('Results')!.click(); return; }
-      button('Keep only selected results')?.click();
-      await waitFor('results-only context', () => !button('Keep only selected results') && !button('Remove Sales.csv'));
-      (await waitFor('sidebar synthesis action', () => !button('Request synthesis')?.disabled && button('Request synthesis'))).click();
+      if (fixtureMode.has('inspect-popup') || fixtureMode.has('inspect-complete')) return;
+      if (selectedContext(id).some(item => item.selection.kind !== 'analytical_result')) {
+        await choosePlanAction('Keep only selected results');
+        await waitFor('results-only context', () => selectedContext(id).every(item => item.selection.kind === 'analytical_result'));
+      }
+      await choosePlanAction('Request synthesis');
       await waitFor('synthesis disclosure', () => document.querySelector('pre[aria-label="Message to send"]')?.textContent?.includes('Investigation synthesis'));
       check(button('Authorize and send')?.disabled && dispatches === 1, 'Sidebar synthesis sent inference without consent');
       return;
@@ -1450,7 +1484,7 @@ if (fixtureMode.has('verify')) {
         const planTab = document.querySelector<HTMLButtonElement>('.notebook-tool-tabs button[aria-label="Plan"]');
         const planPicker = [...document.querySelectorAll<HTMLButtonElement>('.notebook-tool-picker button')].find(item => item.textContent?.trim() === 'Plan');
         (planTab ?? planPicker)?.click();
-        (await waitFor('suggest plan action', () => button('Suggest plan'))).click();
+        await choosePlanAction('Suggest plan');
         await waitFor('planned disclosure', () => document.querySelector('pre[aria-label="Message to send"]'));
         check(!button('Authorize and send') || button('Authorize and send')?.disabled,
           'Planned disclosure bypassed fresh consent');

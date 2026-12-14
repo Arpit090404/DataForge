@@ -9,6 +9,9 @@ export const Combobox = Primitive.Root;
 export const ComboboxTrigger = Primitive.Trigger;
 export const ComboboxList = Primitive.List;
 export const ComboboxEmpty = Primitive.Empty;
+export const ComboboxGroup = Primitive.Group;
+export const ComboboxGroupLabel = Primitive.GroupLabel;
+export const ComboboxCollection = Primitive.Collection;
 
 export function ComboboxContent({ children, className, align = 'end' }: { children: ReactNode; className?: string; align?: 'start' | 'center' | 'end' }) {
   return <Primitive.Portal>
