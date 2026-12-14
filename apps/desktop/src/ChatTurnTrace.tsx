@@ -1,0 +1,109 @@
+import { useEffect, useState } from 'react';
+import { CircleCheck, ClipboardCheck, Database, FileText, MessageSquare } from 'lucide-react';
+import type { ConversationTurn, Conversations, TraceActivity } from './conversations';
+import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceDescription, TraceIcon, TraceLine, TraceTitle } from './components/ui/trace';
+
+export type SavedRationale = { label: 'Plan rationale' | 'Recommendation rationale'; text: string };
+
+type ActiveTurn = NonNullable<Conversations['reply']>;
+
+function TraceNote({ label, text, kind }: { label: string; text: string; kind: string }) {
+  return <TraceCollapsible data-trace-kind={kind}>
+    <TraceCollapsibleTrigger><TraceLine><TraceIcon><FileText/></TraceIcon><TraceTitle>{label}</TraceTitle></TraceLine></TraceCollapsibleTrigger>
+    <TraceCollapsibleContent className="chat-trace-note">{text}</TraceCollapsibleContent>
+  </TraceCollapsible>;
+}
+
+function ActivityLine({ item, processing }: { item: Exclude<TraceActivity, { kind: 'reasoning_summary' }>; processing: boolean }) {
+  let title: string;
+  let icon = ClipboardCheck;
+  switch (item.kind) {
+    case 'context_pinned':
+      if (!item.records) return null;
+      title = `Context pinned · ${item.records} ${item.records === 1 ? 'record' : 'records'}`;
+      icon = Database;
+      break;
+    case 'provider_started':
+      title = 'Codex started the turn';
+      icon = MessageSquare;
+      break;
+    case 'response_received':
+      title = processing ? 'Response received · checking before saving' : 'Response received';
+      icon = MessageSquare;
+      break;
+    case 'proposal_validated':
+      title = `${item.count} operation ${item.count === 1 ? 'proposal' : 'proposals'} validated`;
+      break;
+    case 'plan_draft_validated': title = 'Plan draft validated'; break;
+    case 'recommendation_validated': title = 'Recommendation validated'; break;
+    case 'synthesis_validated': title = 'Synthesis validated'; break;
+    case 'issue': title = item.message; break;
+    default: return null;
+  }
+  const Icon = icon;
+  return <TraceLine data-trace-kind={item.kind} status={item.kind === 'issue' ? 'error' : undefined}>
+    {item.kind !== 'issue' && <TraceIcon><Icon/></TraceIcon>}
+    <TraceTitle className="whitespace-normal wrap-anywhere">{title}</TraceTitle>
+  </TraceLine>;
+}
+
+export function TurnActivityTrace({ turn, reply, rationales, verifiedCitations = 0 }: {
+  turn?: ConversationTurn; reply?: ActiveTurn | null; rationales?: SavedRationale[]; verifiedCitations?: number;
+}) {
+  const [clock, setClock] = useState(Date.now);
+  const active = !!reply;
+  useEffect(() => {
+    if (!active) return;
+    const timer = window.setInterval(() => setClock(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [active]);
+  const start = reply?.startedAt ?? Date.parse(turn?.created_at ?? '');
+  const end = reply ? clock : Date.parse(turn?.updated_at ?? '');
+  const elapsed = Number.isFinite(start) && Number.isFinite(end) ? `${Math.max(0, Math.floor((end - start) / 1000))}s` : '';
+  const status = turn?.status;
+  const processing = reply?.stage === 'provider_starting';
+  const title = reply?.stopping ? 'Stopping' : active ? processing ? 'Processing' : 'Sending'
+    : status === 'completed' ? `Worked for ${elapsed}` : status === 'cancelled' ? `Stopped after ${elapsed}`
+    : status === 'failed' ? `Failed after ${elapsed}` : status === 'outcome_unknown' ? `Outcome unknown after ${elapsed}`
+    : status === 'interrupted' ? `Interrupted after ${elapsed}` : 'Working';
+  const failed = status === 'failed' || status === 'outcome_unknown' || status === 'interrupted';
+  const origin = reply?.origin ?? turn?.request_origin;
+  const purpose = reply?.purpose ?? turn?.purpose;
+  const action = origin === 'plan_tool' ? purpose === 'plan' ? 'Plan suggestion requested'
+    : purpose === 'step_proposal' ? 'Operation suggestion requested' : purpose === 'progress' ? 'Progress evaluation requested'
+    : purpose === 'synthesis' ? 'Synthesis requested' : 'Investigation request' : null;
+  const savedActivity = turn?.trace ?? [];
+  const activity = reply ? [...savedActivity, ...reply.trace.filter(next => !savedActivity.some(saved => saved.kind === next.kind))] : savedActivity;
+  const published = !active && status === 'completed';
+  const summaries = published ? savedActivity.flatMap(item => item.kind === 'reasoning_summary' ? [item.text] : []) : [];
+  const headline = action ? `${action} · ${title}` : title;
+
+  return <Trace className="chat-turn-trace" data-slot="chat-turn-trace" data-origin={origin}
+    data-state={reply?.stopping ? 'cancelling' : active ? processing ? 'processing' : 'sending' : status}>
+    <TraceCollapsible key={active ? 'active' : status} defaultOpen={active}>
+      <TraceCollapsibleTrigger aria-label={headline}>
+        <TraceLine status={failed ? 'error' : active ? 'running' : undefined}>
+          {published && <TraceIcon><CircleCheck/></TraceIcon>}
+          <TraceTitle>{headline}</TraceTitle>{active && <TraceDescription>{elapsed}</TraceDescription>}
+        </TraceLine>
+      </TraceCollapsibleTrigger>
+      <TraceCollapsibleContent>
+        <Trace aria-live={active ? 'polite' : undefined}>
+          {activity.map((item, index) => item.kind !== 'reasoning_summary' &&
+            <ActivityLine key={`${item.kind}-${index}`} item={item} processing={active}/>) }
+          {active && !activity.some(item => item.kind === 'provider_started') &&
+            <TraceLine><TraceTitle>{processing ? 'Starting Codex…' : 'Preparing request…'}</TraceTitle></TraceLine>}
+          {reply?.stopping && <TraceLine><TraceTitle>Stop requested</TraceTitle></TraceLine>}
+          {published && verifiedCitations > 0 && <TraceLine data-trace-kind="evidence_links">
+            <TraceIcon><ClipboardCheck/></TraceIcon><TraceTitle>{verifiedCitations} evidence {verifiedCitations === 1 ? 'link' : 'links'} matched the disclosure</TraceTitle>
+          </TraceLine>}
+          {summaries.length > 0 && <TraceNote kind="reasoning_summary" label="Codex reasoning summary" text={summaries.join('\n\n')}/>}
+          {published && rationales?.map(item => <TraceNote key={item.label} kind="analytical_rationale" label={item.label} text={item.text}/>)}
+          {published && <TraceLine><TraceTitle>Codex reply received and saved</TraceTitle></TraceLine>}
+          {!active && !published && !activity.some(item => item.kind === 'issue') &&
+            <TraceLine status={failed ? 'error' : undefined}><TraceTitle>{title}</TraceTitle></TraceLine>}
+        </Trace>
+      </TraceCollapsibleContent>
+    </TraceCollapsible>
+  </Trace>;
+}

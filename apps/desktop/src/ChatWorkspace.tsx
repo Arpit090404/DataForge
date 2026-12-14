@@ -1,7 +1,7 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { ArrowDown, ArrowUp, Check, ChevronDown, CircleCheck, Copy, Ellipsis, MessageSquare, Pencil, Plus, RotateCcw, Square, Trash2 } from 'lucide-react';
+import { ArrowDown, ArrowUp, Check, ChevronDown, Copy, Ellipsis, MessageSquare, Pencil, Plus, RotateCcw, Square, Trash2 } from 'lucide-react';
 import { ChatContextAttachments, ChatContextPicker } from './ChatContextPicker';
 import { ChatPersistentSources } from './ChatPersistentSources';
 import { ChatMentionComposer } from './ChatMentionComposer';
@@ -31,7 +31,7 @@ import { Message, MessageContent, MessageFooter } from './components/ui/message'
 import { Tooltip, TooltipContent, TooltipTrigger } from './components/ui/tooltip';
 import { MessageScroller, MessageScrollerContent, MessageScrollerItem, MessageScrollerProvider, MessageScrollerViewport } from './components/ui/message-scroller';
 import { SidebarMenuButton, SidebarMenuItem, SidebarMenuSub, SidebarMenuSubItem } from './components/ui/sidebar';
-import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceDescription, TraceIcon, TraceLine, TraceTitle } from './components/ui/trace';
+import { TurnActivityTrace, type SavedRationale } from './ChatTurnTrace';
 
 type ChatActions = Conversations & { start: () => void };
 type OutboundRequest = { id: string; investigationId?: string; question: string; mode: DisclosureMode;
@@ -336,6 +336,24 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
   const priorReply = useRef(false);
   const reply = chat.reply;
   const optimistic = chat.localSubmission ?? (reply?.origin === 'analyst' ? reply : null);
+  const rationaleByTurn = useMemo(() => {
+    const result = new Map<string, SavedRationale[]>();
+    function add(turnId: string, rationale: SavedRationale) {
+      if (rationale.text.trim()) result.set(turnId, [...(result.get(turnId) ?? []), rationale]);
+    }
+    for (const entry of plans.entries) {
+      for (const draft of entry.state.drafts) {
+        if (draft.origin_turn_id && draft.source === 'model') add(draft.origin_turn_id, { label: 'Plan rationale', text: draft.input.reason });
+      }
+      for (const item of entry.state.recommendations ?? []) {
+        add(item.turn_id, { label: 'Recommendation rationale', text: item.rationale });
+      }
+    }
+    return result;
+  }, [plans.entries]);
+  const citationCounts = useMemo(() => new Map((active?.messages ?? []).filter(message => message.role === 'assistant')
+    .map(message => [message.turn_id, new Set(message.citations.filter(citation => citation.verified).map(citation => citation.evidence_id)).size])),
+  [active?.messages]);
   const timeline = useMemo(() => {
     if (!active) return [];
     const turns = [...active.turns];
@@ -696,7 +714,8 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
                 if (node.kind === 'activity') return <MessageScrollerItem key={`activity-${node.turn.id}`} messageId={`activity-${node.turn.id}`}
                   data-activity-turn={node.turn.id}>
                   <Message align="start" className="chat-message chat-activity-message" data-role="activity"><MessageContent>
-                    <TurnActivityTrace turn={node.turn} reply={reply?.token === node.turn.id ? reply : null}/>
+                    <TurnActivityTrace turn={node.turn} reply={reply?.token === node.turn.id ? reply : null}
+                      rationales={rationaleByTurn.get(node.turn.id)} verifiedCitations={citationCounts.get(node.turn.id)}/>
                     {node.turn.request_origin === 'plan_tool' && <ChatTurnContext projectId={active.project_id} conversationId={active.id} turnId={node.turn.id}
                       pendingOnly={!active.turns.some(turn => turn.id === node.turn.id)}
                       pendingLabels={reply?.token === node.turn.id ? reply.attachments : []}/>}
@@ -934,53 +953,4 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
         }
       }}/>}
   </section>;
-}
-
-type ActiveTurn = NonNullable<Conversations['reply']>;
-function TurnActivityTrace({ turn, reply }: { turn?: ConversationTurn; reply?: ActiveTurn | null }) {
-  const [clock, setClock] = useState(Date.now());
-  const active = !!reply;
-  useEffect(() => {
-    if (!active) return;
-    const timer = window.setInterval(() => setClock(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, [active]);
-  const start = reply?.startedAt ?? Date.parse(turn?.created_at ?? '');
-  const end = reply ? clock : Date.parse(turn?.updated_at ?? '');
-  const elapsed = Number.isFinite(start) && Number.isFinite(end) ? `${Math.max(0, Math.floor((end - start) / 1000))}s` : '';
-  const status = turn?.status;
-  const title = reply?.stopping ? 'Stopping' : active ? reply.stage === 'provider_starting' ? 'Processing' : 'Sending'
-    : status === 'completed' ? `Worked for ${elapsed}` : status === 'cancelled' ? `Stopped after ${elapsed}`
-    : status === 'failed' ? `Failed after ${elapsed}` : status === 'outcome_unknown' ? `Outcome unknown after ${elapsed}`
-    : status === 'interrupted' ? `Interrupted after ${elapsed}` : 'Working';
-  const failed = status === 'failed' || status === 'outcome_unknown' || status === 'interrupted';
-  const stage = reply?.stage;
-  const origin = reply?.origin ?? turn?.request_origin;
-  const purpose = reply?.purpose ?? turn?.purpose;
-  const action = origin === 'plan_tool' ? purpose === 'plan' ? 'Plan suggestion requested'
-    : purpose === 'step_proposal' ? 'Operation suggestion requested' : purpose === 'progress' ? 'Progress evaluation requested'
-    : purpose === 'synthesis' ? 'Synthesis requested' : 'Investigation request' : null;
-  return <Trace className="chat-turn-trace" data-slot="chat-turn-trace"
-    data-state={reply?.stopping ? 'cancelling' : active ? reply.stage === 'provider_starting' ? 'processing' : 'sending' : status}
-    data-origin={origin}>
-    <TraceCollapsible key={active ? 'active' : status} defaultOpen={active}>
-      <TraceCollapsibleTrigger aria-label={title}>
-        <TraceLine status={failed ? 'error' : active ? 'running' : undefined}>
-          {!active && status === 'completed' && <TraceIcon><CircleCheck/></TraceIcon>}
-          <TraceTitle>{action ? `${action} · ${title}` : title}</TraceTitle>{active && <TraceDescription>{elapsed}</TraceDescription>}
-        </TraceLine>
-      </TraceCollapsibleTrigger>
-      <TraceCollapsibleContent>
-        <Trace>
-          {active && <TraceLine status={stage === 'subscription_check' ? 'running' : undefined}><TraceTitle>{stage === 'subscription_check' ? 'Checking subscription and account' : 'Subscription and account checked'}</TraceTitle></TraceLine>}
-          {active && stage !== 'subscription_check' && <TraceLine><TraceTitle>Context prepared for disclosure</TraceTitle></TraceLine>}
-          {(stage === 'context_saved' || stage === 'provider_starting' || turn && turn.status !== 'prepared') && <TraceLine><TraceTitle>{origin === 'plan_tool' ? 'Investigation action recorded' : 'Question saved to this conversation'}</TraceTitle></TraceLine>}
-          {stage === 'provider_starting' && <TraceLine status="running"><TraceTitle>Codex request in progress</TraceTitle></TraceLine>}
-          {reply?.stopping && <TraceLine status="running"><TraceTitle>Stop requested</TraceTitle></TraceLine>}
-          {status === 'completed' && <TraceLine><TraceTitle>Codex reply received and saved</TraceTitle></TraceLine>}
-          {status && status !== 'completed' && status !== 'local_only' && !active && <TraceLine status={failed ? 'error' : undefined}><TraceTitle>{title}</TraceTitle></TraceLine>}
-        </Trace>
-      </TraceCollapsibleContent>
-    </TraceCollapsible>
-  </Trace>;
 }

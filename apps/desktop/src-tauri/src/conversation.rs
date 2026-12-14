@@ -18,6 +18,8 @@ pub(super) mod chart;
 pub(super) mod grants;
 #[path = "conversation_mentions.rs"]
 pub(super) mod mentions;
+#[path = "conversation_trace.rs"]
+pub(super) mod trace;
 
 const DEFAULT_TITLE: &str = "New conversation";
 pub(crate) const MAX_CONVERSATIONS: i64 = 200;
@@ -109,6 +111,8 @@ struct ConversationTurn {
     updated_at: String,
     request_origin: RequestOrigin,
     purpose: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    trace: Vec<trace::TraceActivity>,
 }
 
 pub(crate) fn create_lifecycle_columns(conn: &Connection) -> Result<()> {
@@ -267,6 +271,7 @@ fn turn_from_row(row: &Row<'_>) -> rusqlite::Result<ConversationTurn> {
             _ => return Err(rusqlite::Error::InvalidQuery),
         },
         purpose: row.get(8)?,
+        trace: trace::decode(&row.get::<_, String>(9)?)?,
     })
 }
 
@@ -305,7 +310,7 @@ fn detail(conn: &Connection, summary: ConversationSummary) -> Result<Conversatio
     }
     let mut turns = conn
         .prepare(
-            "SELECT id, conversation_id, sequence, schema_version, status, created_at, updated_at, request_origin, purpose
+            "SELECT id, conversation_id, sequence, schema_version, status, created_at, updated_at, request_origin, purpose, trace_json
              FROM conversation_turns WHERE conversation_id=?1 ORDER BY sequence",
         )
         .map_err(|_| storage_error())?;

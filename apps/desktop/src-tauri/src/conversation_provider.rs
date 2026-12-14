@@ -11,6 +11,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::*;
+use super::trace::TraceActivity;
 use crate::{
     audit::advisory::{self, codex::{self, ConversationIdentity}, stream},
 };
@@ -278,6 +279,7 @@ pub(crate) struct Preview {
 pub(crate) enum Progress {
     Waiting,
     Stage { stage: &'static str },
+    Activity { activity: TraceActivity },
     Progress { text: String },
 }
 
@@ -703,10 +705,11 @@ fn claim(grant: &Grant) -> Result<()> {
     ensure_capacity(&tx, id)?;
     let turn = grant.token.to_string();
     tx.execute(
-        "INSERT INTO conversation_turns(id,conversation_id,sequence,status,created_at,updated_at,request_origin,purpose,request_text,payload_snapshot)
-         SELECT ?1,?2,COALESCE(MAX(sequence),0)+1,'running',?3,?3,?4,?5,?6,?7
+        "INSERT INTO conversation_turns(id,conversation_id,sequence,status,created_at,updated_at,request_origin,purpose,request_text,payload_snapshot,trace_json)
+         SELECT ?1,?2,COALESCE(MAX(sequence),0)+1,'running',?3,?3,?4,?5,?6,?7,?8
          FROM conversation_turns WHERE conversation_id=?2",
-        params![turn,id,now(),grant.request_origin.as_str(),grant.mode.purpose(),grant.text,grant.markdown],
+        params![turn,id,now(),grant.request_origin.as_str(),grant.mode.purpose(),grant.text,grant.markdown,
+            trace::encode(&[TraceActivity::ContextPinned { records: evidence.pins.len() }])?],
     ).map_err(|_| storage_error())?;
     if let Some((investigation,revision,digest)) = &planned {
         let payload_hash = format!("{:x}",Sha256::digest(grant.markdown.as_bytes()));
@@ -732,19 +735,29 @@ fn claim(grant: &Grant) -> Result<()> {
     tx.commit().map_err(|_| storage_error())
 }
 
+#[cfg(test)]
 fn finish(grant: &Grant, outcome: Result<String>) -> Result<ConversationDetail> {
+    finish_observed(grant, outcome, None, &[])
+}
+
+fn finish_observed(grant: &Grant, outcome: Result<String>, summary_text: Option<String>,
+    observed: &[TraceActivity]) -> Result<ConversationDetail> {
     let mut conn = connected(&grant.project, &grant.project_id)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|_| storage_error())?;
     let id = &grant.conversation_id;
     let turn = grant.token.to_string();
-    let old: String = tx.query_row(
-        "SELECT status FROM conversation_turns WHERE conversation_id=?1 AND id=?2",
-        params![id, turn], |row| row.get(0),
+    let (old, mut activity): (String, Vec<TraceActivity>) = tx.query_row(
+        "SELECT status,trace_json FROM conversation_turns WHERE conversation_id=?1 AND id=?2",
+        params![id, turn], |row| Ok((row.get(0)?, trace::decode(&row.get::<_, String>(1)?)?)),
     ).map_err(|_| storage_error())?;
+    for event in observed {
+        if !activity.contains(event) { activity.push(event.clone()); }
+    }
     if !matches!(old.as_str(), "running" | "cancel_requested") {
         return Err(error("conversation_turn_ended", "This conversation turn has already ended."));
     }
     let mut rejected = None;
+    let mut validated = Vec::new();
     let status = match outcome {
         Ok(text) if old == "running" && !text.trim().is_empty() && text.len() <= MAX_ANSWER_BYTES
             && text.chars().all(|ch| !ch.is_control() || matches!(ch, '\r' | '\n' | '\t')) => {
@@ -760,7 +773,9 @@ fn finish(grant: &Grant, outcome: Result<String>) -> Result<ConversationDetail> 
                     }
                 }
                 if grant.mode == ReplyMode::Synthesis {
-                    return synthesis::publish(&tx,grant,&turn,&text);
+                    synthesis::publish(&tx,grant,&turn,&text)?;
+                    validated.push(TraceActivity::SynthesisValidated);
+                    return Ok(());
                 }
                 if grant.mode == ReplyMode::Progress {
                     let binding = grant.progress_binding.as_ref().ok_or_else(storage_error)?;
@@ -798,6 +813,9 @@ fn finish(grant: &Grant, outcome: Result<String>) -> Result<ConversationDetail> 
                         recommendation.kind,&recommendation.rationale,&recommendation.evidence_ids,
                         recommendation.target_step_id.as_deref(),proposal_id.as_deref(),draft_id.as_deref())?;
                     insert_message(&tx,id,&turn,"assistant",&cited_answer)?;
+                    validated.push(TraceActivity::RecommendationValidated);
+                    if proposal_id.is_some() { validated.push(TraceActivity::ProposalValidated { count: 1 }); }
+                    if draft_id.is_some() { validated.push(TraceActivity::PlanDraftValidated); }
                     return Ok(());
                 }
                 let (answer, proposals, draft) = if grant.mode == ReplyMode::Plan {
@@ -816,15 +834,20 @@ fn finish(grant: &Grant, outcome: Result<String>) -> Result<ConversationDetail> 
                 if let Some(draft) = draft {
                     crate::investigation::plan::propose_model_in_tx(&tx, &grant.project_id, id, &turn,
                         grant.plan_binding.as_ref().ok_or_else(storage_error)?, draft)?;
+                    validated.push(TraceActivity::PlanDraftValidated);
                 }
+                let mut valid_count = 0;
                 for proposal in proposals {
                     let response = proposal.to_string();
-                    if let Err(cause) = proposal::propose_bound_in_tx(&tx, &grant.project, &grant.project_id,
+                    match proposal::propose_bound_in_tx(&tx, &grant.project, &grant.project_id,
                         id, &turn, &response, grant.step_binding.as_ref()) {
-                        if grant.mode != ReplyMode::Ask || cause.code == "storage_error" { return Err(cause); }
+                        Ok(_) => valid_count += 1,
+                        Err(cause) if grant.mode != ReplyMode::Ask || cause.code == "storage_error" => return Err(cause),
+                        Err(_) => {}
                     }
                 }
                 insert_message(&tx, id, &turn, "assistant", &answer)?;
+                if valid_count > 0 { validated.push(TraceActivity::ProposalValidated { count: valid_count }); }
                 Ok(())
             })();
             if let Err(cause) = publish {
@@ -833,24 +856,36 @@ fn finish(grant: &Grant, outcome: Result<String>) -> Result<ConversationDetail> 
                     "failed"
                 } else { return Err(cause); }
             } else {
+                if let Some(text) = summary_text { activity.push(TraceActivity::ReasoningSummary { text }); }
+                activity.extend(validated);
                 "completed"
             }
         }
         Ok(_) if old == "cancel_requested" => "interrupted",
         Err(cause) if cause.code == "audit_advisory_cancelled" && old == "cancel_requested" => "cancelled",
-        Err(cause) if cause.code == "audit_advisory_provider_failed" => "failed",
-        _ => "outcome_unknown",
+        Err(cause) => {
+            activity.push(trace::issue(cause.code));
+            if cause.code == "audit_advisory_provider_failed" { "failed" } else { "outcome_unknown" }
+        }
+        Ok(_) => {
+            activity.push(trace::issue("conversation_invalid_reply"));
+            "outcome_unknown"
+        }
     };
     if let Some(cause) = rejected {
         tx.rollback().map_err(|_| storage_error())?;
-        conn.execute("UPDATE conversation_turns SET status='failed',updated_at=?1 WHERE id=?2 AND conversation_id=?3",
-            params![now(),turn,id]).map_err(|_| storage_error())?;
-        conn.execute("UPDATE conversations SET updated_at=?1 WHERE id=?2", params![now(),id])
+        activity.push(trace::issue(cause.code));
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|_| storage_error())?;
+        tx.execute("UPDATE conversation_turns SET status='failed',updated_at=?1,trace_json=?2 WHERE id=?3 AND conversation_id=?4",
+            params![now(),trace::encode(&activity)?,turn,id]).map_err(|_| storage_error())?;
+        tx.execute("UPDATE conversations SET updated_at=?1 WHERE id=?2", params![now(),id])
             .map_err(|_| storage_error())?;
+        tx.commit().map_err(|_| storage_error())?;
         return Err(cause);
     }
     let timestamp = now();
-    tx.execute("UPDATE conversation_turns SET status=?1,updated_at=?2 WHERE id=?3", params![status,timestamp,turn])
+    tx.execute("UPDATE conversation_turns SET status=?1,updated_at=?2,trace_json=?3 WHERE id=?4 AND conversation_id=?5",
+        params![status,timestamp,trace::encode(&activity)?,turn,id])
         .map_err(|_| storage_error())?;
     tx.execute("UPDATE conversations SET updated_at=?1 WHERE id=?2", params![timestamp,id])
         .map_err(|_| storage_error())?;
@@ -895,11 +930,12 @@ fn start_guarded(
     }
     let scratch = Scratch::new(&project)?;
     let mut command = codex::chat_command(&diagnostic, &grant.model, &scratch.0)?;
-    dispatch(&grant, &mut command, cancelled, &mut emit, #[cfg(test)] live_diagnostics)
+    dispatch(&grant, &mut command, cancelled, &mut emit, codex::supports_chat_reasoning_summary(&diagnostic),
+        #[cfg(test)] live_diagnostics)
 }
 
 fn dispatch(grant: &Grant, command: &mut std::process::Command, cancelled: impl Fn() -> bool,
-    emit: &mut impl FnMut(Progress), #[cfg(test)] live_diagnostics: bool,
+    emit: &mut impl FnMut(Progress), verified_summary_stream: bool, #[cfg(test)] live_diagnostics: bool,
 ) -> Result<ConversationDetail> {
     {
         let state = CONTROL.lock().map_err(|_| storage_error())?;
@@ -908,14 +944,18 @@ fn dispatch(grant: &Grant, command: &mut std::process::Command, cancelled: impl 
         }
         claim(grant)?;
     }
+    let mut activity = vec![TraceActivity::ContextPinned { records: grant.evidence.pins.len() }];
     emit(Progress::Stage { stage: "context_saved" });
+    emit(Progress::Activity { activity: activity[0].clone() });
+    let token = grant.token.to_string();
     if let Some(scoped) = &grant.scoped {
         if let Err(cause) = super::grants::prelaunch_check(&scoped.session,&grant.conversation_id,
-            &scoped.grant_id,&grant.token.to_string(),&grant.markdown) {
+            &scoped.grant_id,&token,&grant.markdown) {
+            activity.push(trace::issue(cause.code));
             let conn = connected(&grant.project,&grant.project_id)?;
-            conn.execute("UPDATE conversation_turns SET status='interrupted',updated_at=?1
-                WHERE id=?2 AND conversation_id=?3 AND status='running'",
-                params![now(),grant.token.to_string(),grant.conversation_id]).map_err(|_| storage_error())?;
+            conn.execute("UPDATE conversation_turns SET status='interrupted',updated_at=?1,trace_json=?2
+                WHERE id=?3 AND conversation_id=?4 AND status='running'",
+                params![now(),trace::encode(&activity)?,token,grant.conversation_id]).map_err(|_| storage_error())?;
             return Err(cause);
         }
     }
@@ -923,21 +963,37 @@ fn dispatch(grant: &Grant, command: &mut std::process::Command, cancelled: impl 
     let mut diagnostics = stream::Diagnostics::default();
     #[cfg(test)]
     let started = Instant::now();
-    let completed = stream::chat_text(command, grant.markdown.clone(), &mut || Ok(cancelled()), &mut diagnostics);
+    let completed = stream::chat_text(command, grant.markdown.clone(), &mut || Ok(cancelled()), &mut |event| {
+        let milestone = match event {
+            stream::Progress::Reviewing => TraceActivity::ProviderStarted,
+            stream::Progress::ResponseReceived => TraceActivity::ResponseReceived,
+            _ => return,
+        };
+        if activity.contains(&milestone) { return; }
+        activity.push(milestone.clone());
+        // A transient storage error here cannot make the display or turn result authoritative.
+        // Normal terminal publication retries the observed checkpoints in its transaction.
+        if let Ok(conn) = connected(&grant.project, &grant.project_id) {
+            let _ = trace::save_active(&conn, &grant.conversation_id, &token, &activity);
+        }
+        emit(Progress::Activity { activity: milestone });
+    }, &mut diagnostics, verified_summary_stream);
     #[cfg(test)]
     if live_diagnostics {
         match &completed {
-            Ok((_, usage)) => println!("exec elapsed: {} ms; token usage: {}", started.elapsed().as_millis(),
+            Ok((_, usage, _)) => println!("exec elapsed: {} ms; token usage: {}", started.elapsed().as_millis(),
                 serde_json::to_value(usage).unwrap()),
             Err(cause) => println!("exec elapsed: {} ms; {}; diagnostics: {}", started.elapsed().as_millis(),
                 cause.code, serde_json::to_value(&diagnostics).unwrap()),
         }
     }
-    let outcome = completed.map(|(text, _)| text);
+    let (outcome, summary_text) = match completed {
+        Ok((text, _, summary)) => (Ok(text), summary),
+        Err(cause) => (Err(cause), None),
+    };
     let state = CONTROL.lock().map_err(|_| storage_error())?;
-    let token = grant.token.to_string();
     if state.closing { mark_stop(&grant.project, &grant.project_id, &grant.conversation_id, &token)?; }
-    let detail = finish(grant, outcome)?;
+    let detail = finish_observed(grant, outcome, summary_text, &activity)?;
     drop(state);
     if let Some(message) = detail.messages.last().filter(|message| {
         message.turn_id == token && matches!(message.role, MessageRole::Assistant)
@@ -989,6 +1045,88 @@ mod tests {
     use super::*;
     use serde_json::json;
     mod synthesis_tests { include!("conversation_synthesis_tests.rs"); }
+
+    #[cfg(windows)]
+    #[test]
+    fn cp7_trace_records_observed_checkpoints_and_publishes_only_verified_terminal_summary() {
+        use std::cell::Cell;
+
+        for (case, trusted_summary) in [("success", true), ("success", false), ("provider-failed", true),
+            ("invalid-plan", true), ("cancelled", true)] {
+            let (root, grant, _) = synthetic_plan(true);
+            let answer = if case == "invalid-plan" { "No structured reply".to_owned() } else { plan_response(None) };
+            let mut command = std::process::Command::new("node.exe");
+            command.args(["-e", r#"
+                require('node:fs').readFileSync(0);
+                const [testCase, answer] = process.argv.slice(1);
+                const emit = event => console.log(JSON.stringify(event));
+                emit({type:'thread.started',thread_id:'fixture'});
+                emit({type:'turn.started'});
+                emit({type:'item.updated',item:{type:'reasoning',id:'delta',text:'UNPUBLISHED-DELTA'}});
+                emit({type:'item.completed',item:{type:'reasoning',id:'raw',text:'OUT-OF-SCHEMA',content:['PRIVATE-RAW']}});
+                emit({type:'item.completed',item:{type:'reasoning',id:'oversized',text:'X'.repeat(5000)}});
+                emit({type:'item.completed',item:{type:'reasoning',id:'summary',text:'I compared the selected inputs.'}});
+                emit({type:'item.completed',item:{type:'reasoning',id:'summary',text:'DUPLICATED-SUMMARY'}});
+                emit({type:'item.completed',item:{type:'agent_message',id:'reply',text:answer}});
+                if (testCase === 'provider-failed') {
+                  emit({type:'turn.failed',error:{message:'PROVIDER-DETAIL'}});
+                } else {
+                  emit({type:'turn.completed',usage:{input_tokens:5,cached_input_tokens:0,output_tokens:2,reasoning_output_tokens:1}});
+                }
+            "#, case, &answer]);
+            let cancelled = Cell::new(false);
+            let mut updates = Vec::new();
+            let result = dispatch(&grant, &mut command, || cancelled.get(), &mut |event| {
+                if let Progress::Activity { activity } = event {
+                    let current = open(&grant.project, &grant.project_id, &grant.conversation_id).unwrap();
+                    assert!(current.turns[0].trace.contains(&activity), "Live checkpoint should survive reopen");
+                    assert!(current.messages.iter().all(|message| matches!(message.role, MessageRole::User)));
+                    assert!(!current.turns[0].trace.iter().any(|item| matches!(item, TraceActivity::ReasoningSummary { .. })));
+                    if case == "cancelled" && activity == TraceActivity::ResponseReceived {
+                        mark_stop(&grant.project, &grant.project_id, &grant.conversation_id, &grant.token.to_string()).unwrap();
+                        cancelled.set(true);
+                    }
+                    updates.push(activity);
+                }
+            }, trusted_summary, false);
+            assert_eq!(updates, [TraceActivity::ContextPinned { records: 1 }, TraceActivity::ProviderStarted, TraceActivity::ResponseReceived]);
+            assert_eq!(result.is_err(), case == "invalid-plan");
+            crate::open_project_inner(grant.project.to_str().unwrap()).unwrap();
+            let saved = open(&grant.project, &grant.project_id, &grant.conversation_id).unwrap();
+            let activities = &saved.turns[0].trace;
+            assert!(activities.starts_with(&updates));
+            let summary = activities.iter().find_map(|event| match event {
+                TraceActivity::ReasoningSummary { text } => Some(text.as_str()),
+                _ => None,
+            });
+            assert_eq!(summary, (case == "success" && trusted_summary).then_some("I compared the selected inputs."));
+            assert_eq!(activities.contains(&TraceActivity::PlanDraftValidated), case == "success");
+            let status = serde_json::to_value(&saved.turns[0]).unwrap()["status"].clone();
+            assert_eq!(status, match case { "success" => "completed", "cancelled" => "cancelled", _ => "failed" });
+            if case == "provider-failed" || case == "invalid-plan" {
+                assert!(matches!(activities.last(), Some(TraceActivity::Issue { .. })));
+            }
+            let serialized = serde_json::to_string(activities).unwrap();
+            for sentinel in ["UNPUBLISHED-DELTA", "OUT-OF-SCHEMA", "PRIVATE-RAW", "DUPLICATED-SUMMARY", "PROVIDER-DETAIL"] {
+                assert!(!serialized.contains(sentinel));
+            }
+            let _ = fs::remove_dir_all(root);
+        }
+    }
+
+    #[test]
+    fn cp7_schema33_migration_adds_empty_trace_without_reconstructing_history() {
+        let (root, grant) = setup();
+        claim(&grant).unwrap();
+        finish(&grant, Ok("Historical reply".into())).unwrap();
+        let conn = connected(&grant.project, &grant.project_id).unwrap();
+        conn.execute_batch("ALTER TABLE conversation_turns DROP COLUMN trace_json; PRAGMA user_version=33;").unwrap();
+        drop(conn);
+        let saved = open(&grant.project, &grant.project_id, &grant.conversation_id).unwrap();
+        assert!(saved.turns[0].trace.is_empty());
+        assert_eq!(saved.messages.last().unwrap().text, "Historical reply");
+        let _ = fs::remove_dir_all(root);
+    }
 
     #[test]
     fn cp6_inline_objective_saves_exact_message_snapshot_and_idempotent_identity() {
@@ -1232,7 +1370,7 @@ mod tests {
         let (prepared,cancel,_active)=consume(&CONTROL,&project,&project_id,&conversation,&token,false,false).unwrap();
         cancel.store(true,Ordering::Release);
         let mut command=std::process::Command::new("never-launched-synthetic-command");
-        dispatch(&prepared,&mut command,||cancel.load(Ordering::Acquire),&mut |_|{},false).unwrap();
+        dispatch(&prepared,&mut command,||cancel.load(Ordering::Acquire),&mut |_|{},false,false).unwrap();
         let conn=connected(&project,&project_id).unwrap();
         let count:i64=conn.query_row("SELECT count(*) FROM conversation_scoped_grant_claims",[],|r|r.get(0)).unwrap();
         assert_eq!(count,0);
@@ -2043,6 +2181,10 @@ mod tests {
         drop(conn);
         let reopened = open(&grant.project, &grant.project_id, &grant.conversation_id).unwrap();
         assert_eq!(reopened.messages.last().unwrap().text, "The selected values total 18.");
+        assert_eq!(reopened.turns.last().unwrap().trace, vec![
+            trace::TraceActivity::ContextPinned { records: 1 },
+            trace::TraceActivity::ProposalValidated { count: 2 },
+        ]);
         assert_eq!(proposal::list(&grant.project, &grant.project_id, &grant.conversation_id).unwrap().len(), 2);
     }
 
@@ -2900,9 +3042,9 @@ mod tests {
                         assert_eq!(saved.messages.last().unwrap().text, text);
                         published = true;
                     }
-                    Progress::Waiting => {}
+                    Progress::Waiting | Progress::Activity { .. } => {}
                 }
-            }, false).unwrap();
+            }, false, false).unwrap();
             assert!(published);
             assert_eq!(stages, ["context_saved", "provider_starting"]);
             crate::open_project_inner(grant.project.to_str().unwrap()).unwrap();

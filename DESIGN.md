@@ -218,6 +218,8 @@ A compact Trace beside the turn shows Sending, Processing, Stopping, or the reco
 
 Assistant citations to disclosed context appear as compact inline controls. Their hover cards show the historical pinned projection and current source status separately, with a navigation action when the source is available. Unsupported references remain visibly labeled. Native WebView2 interaction for these controls is still awaiting acceptance.
 
+Expanded analytical Trace shows pinned context, observed Codex milestones, and the artifacts the host validated. Routine admission checks stay in the sending state. Actionable failures appear in the affected Trace or at the composer when the request was never claimed. The shared Trace implements the shadcn Task and Reasoning patterns. A published Codex summary or saved plan rationale opens in a separate text disclosure within the Trace. In-progress traces open by default. Terminal and reopened traces start collapsed.
+
 ### AI Providers settings
 
 The title bar opens a compact AI Providers dialog. A narrow selected Codex row echoes the reference provider navigation, while divided detail rows show live diagnostic state, model catalog choices, usage windows, admission reasons, and the subscription confirmation. It uses existing shared controls and design tokens. The disclosure states that cloud inference uses the trusted local Codex harness, whose filesystem reads may extend beyond the audit package. Provider settings explains the safeguards and directs review authorization to the selected audit's disclosure.

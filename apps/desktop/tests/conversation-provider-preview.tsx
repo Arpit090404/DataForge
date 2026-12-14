@@ -8,7 +8,7 @@ import type { AnalyticalProposal } from '../src/ChatProposal';
 import type { PlanHeader, PlanState } from '../src/InvestigationPlan';
 import { contextKey, type ContextOption, type ContextSelection } from '../src/chatContext';
 import { datasetMentions, reconcileMentionDraft, visibleMentionText } from '../src/chatMentions';
-import { useConversations, type ConversationMessage, type ConversationTurn } from '../src/conversations';
+import { useConversations, type ConversationMessage, type ConversationTurn, type TraceActivity, type TraceCheckpoint } from '../src/conversations';
 
 const fixtureMode = new URLSearchParams(location.search);
 const scopedMode = fixtureMode.has('scope-chat') || fixtureMode.has('scope-plan');
@@ -549,27 +549,42 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
         grant = null;
         const events = args.events as { id: number };
         const callback = callbacks.get(events.id);
+        let eventIndex = 0;
+        const emit = (message: Record<string, unknown>) => callback?.({ index: eventIndex++, message });
+        function checkpoint(activity: TraceCheckpoint) {
+          turns = turns.map(turn => turn.id === grantId ? { ...turn, trace: [...turn.trace ?? [], activity] } : turn);
+          emit({ kind: 'activity', activity });
+        }
         if (fixtureMode.has('sent-attachment')) await new Promise(resolve => setTimeout(resolve, 400));
-        callback?.({ index: 0, message: { kind: 'waiting' } });
+        emit({ kind: 'waiting' });
         if (lifecycleMode) await new Promise(resolve => setTimeout(resolve, 120));
         if (fixtureMode.has('preflight-failed')) throw { code: 'synthetic_admission_failure', message: 'Subscription admission failed before dispatch.' };
         if (!fixtureMode.has('preflight')) {
-          callback?.({ index: 1, message: { kind: 'stage', stage: 'subscription_admitted' } });
+          emit({ kind: 'stage', stage: 'subscription_admitted' });
           persistUser(question, 'running', grantId, requestOrigin, responseMode as ConversationTurn['purpose']);
+          if (fixtureMode.has('trace')) checkpoint({ kind: 'context_pinned', records: new Set([
+            ...requestContext(id).map(item => contextKey(item.selection)),
+            ...datasetMentions(question).map(item => contextKey({ kind: 'dataset', id: item.id })),
+          ]).size });
           savedContext.delete(id);
           contextRevision++;
-          callback?.({ index: 2, message: { kind: 'stage', stage: 'context_saved' } });
+          emit({ kind: 'stage', stage: 'context_saved' });
           if (lifecycleMode) await new Promise(resolve => setTimeout(resolve, 120));
-          callback?.({ index: 3, message: { kind: 'stage', stage: 'provider_starting' } });
+          emit({ kind: 'stage', stage: 'provider_starting' });
+          if (fixtureMode.has('trace')) {
+            checkpoint({ kind: 'provider_started' });
+            await new Promise(resolve => setTimeout(resolve, 130));
+            checkpoint({ kind: 'response_received' });
+          }
         }
         await new Promise<void>(resolve => { finish = resolve; });
         if (fixtureMode.has('analyze-invalid')) {
           turns = turns.map(turn => turn.id === grantId ? { ...turn, status: 'failed' as const } : turn);
-          callback?.({ index: 4, end: true });
+          callback?.({ index: eventIndex, end: true });
           throw { code: 'unknown_column', message: 'The selected column is not in this dataset.' };
         }
         if (fixtureMode.has('preflight') && stopped) {
-          callback?.({ index: 4, end: true });
+          callback?.({ index: eventIndex, end: true });
           return detail();
         }
         const status = stopped ? 'cancelled' : fixtureMode.has('failed') ? 'outcome_unknown' : 'completed';
@@ -593,7 +608,7 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
               id: 'new-synthesis', turn_id: turnId, revision_id: 'revision-1', created_at: now,
               status: 'draft', complete, sufficient, evidence_ids: [evidenceId] }] };
           }
-          if (fixtureMode.has('bigmart')) proposals.push({
+          if (fixtureMode.has('bigmart') || fixtureMode.has('trace') && responseMode === 'analyze') proposals.push({
             id: 'proposal-1', conversation_id: id, turn_id: turnId, investigation_id: 'synthetic-investigation',
             dataset_id: 'dataset', source_fingerprint: 'a'.repeat(64), binding: 'b'.repeat(64), created_at: now, decided_at: null,
             status: 'pending', request: { kind: 'group', filters: null, sort: [], group_by: ['Item_Type'],
@@ -610,7 +625,18 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
           });
           conversationRevision++;
         }
-        callback?.({ index: 4, end: true });
+        if (fixtureMode.has('trace')) {
+          const published: TraceActivity[] = [];
+          if (status === 'completed') {
+            if (!fixtureMode.has('no-summary')) published.push({ kind: 'reasoning_summary', text: 'Use the selected sales schema to plan a comparison.' });
+            if (responseMode === 'plan') published.push({ kind: 'plan_draft_validated' });
+            if (responseMode === 'analyze') published.push({ kind: 'proposal_validated', count: 1 });
+          } else if (status === 'outcome_unknown') {
+            published.push({ kind: 'issue', message: 'Codex did not confirm completion. Review the saved turn before retrying.' });
+          }
+          turns = turns.map(turn => turn.id === turnId ? { ...turn, trace: [...turn.trace ?? [], ...published] } : turn);
+        }
+        callback?.({ index: eventIndex, end: true });
         return detail();
       }
       case 'stop_conversation_turn_v1':
@@ -840,6 +866,14 @@ if (fixtureMode.has('verify')) {
         return;
       }
       await waitFor('processing lifecycle state', () => document.querySelector('[data-slot="chat-turn-trace"][data-state="processing"]'));
+      if (fixtureMode.has('trace')) {
+        const live = await waitFor('received response checkpoint', () => document.querySelector('[data-trace-kind="response_received"]'));
+        const trace = live.closest('[data-slot="chat-turn-trace"]')!;
+        check(trace.querySelector('button[aria-expanded="true"]') && trace.querySelector('[data-trace-kind="context_pinned"]') &&
+          trace.querySelector('[data-trace-kind="provider_started"]') && live.textContent?.includes('checking before saving') &&
+          !trace.querySelector('[data-trace-kind="reasoning_summary"]') && !trace.textContent?.includes('Checking subscription'),
+          'Live Trace omitted observed checkpoints or exposed unpublished text');
+      }
       check(optimistic.isConnected && document.querySelectorAll('.chat-message[data-role="user"]').length === originalUserCount + 1 &&
         messages.filter(message => message.role === 'user').length === originalUserCount + 1,
         'Claim reconciliation remounted or duplicated the analyst bubble');
@@ -869,6 +903,31 @@ if (fixtureMode.has('verify')) {
       check(document.querySelectorAll('.chat-message[data-role="user"]').length === originalUserCount + 1 &&
         !!document.querySelector('.chat-message[data-role="user"] .chat-inline-mention') && dispatches === 1,
         'Reopening lost saved mention history or resent the request');
+      if (fixtureMode.has('trace')) {
+        const trace = document.querySelector(`[data-slot="chat-turn-trace"][data-state="${expected}"]`)!;
+        const trigger = trace.querySelector<HTMLButtonElement>('button')!;
+        check(trigger.getAttribute('aria-expanded') === 'false', 'Saved Trace did not default to collapsed');
+        trigger.click();
+        await waitFor('reopened saved context checkpoint', () => trace.querySelector('[data-trace-kind="context_pinned"]'));
+        check(trace.querySelector('[data-trace-kind="response_received"]'), 'Progressive checkpoint was lost on reopen');
+        if (expected === 'completed') {
+          if (mode === 'Analyze') check(trace.querySelector('[data-trace-kind="proposal_validated"]'), 'Proposal validation was lost');
+          if (mode === 'Investigate') {
+            check(trace.querySelector('[data-trace-kind="plan_draft_validated"]'), 'Draft validation was lost');
+            (await waitFor('stored plan rationale', () => trace.querySelector<HTMLButtonElement>('[data-trace-kind="analytical_rationale"] button'))).click();
+            await waitFor('exact stored plan rationale', () => trace.textContent?.includes('Review the selected source.'));
+          }
+          if (fixtureMode.has('no-summary')) check(!trace.querySelector('[data-trace-kind="reasoning_summary"]'), 'Missing provider summary was fabricated');
+          else {
+            (await waitFor('saved reasoning summary', () => trace.querySelector<HTMLButtonElement>('[data-trace-kind="reasoning_summary"] button'))).click();
+            await waitFor('exact provider summary text', () => trace.textContent?.includes('Use the selected sales schema to plan a comparison.'));
+          }
+        } else {
+          check(!trace.querySelector('[data-trace-kind="reasoning_summary"], [data-trace-kind$="_validated"]'), 'Unpublished response showed reasoning or successful validation');
+          if (expected === 'outcome_unknown') check(trace.querySelector('[data-trace-kind="issue"]')?.textContent?.includes('before retrying'),
+            'Actionable failure detail was lost after reopening');
+        }
+      }
       if (fixtureMode.has('regenerate')) {
         const originalAnswer = messages.find(message => message.role === 'assistant')!;
         const originalQuestion = messages.find(message => message.role === 'user')!;
@@ -1949,7 +2008,7 @@ if (fixtureMode.has('verify')) {
     }
     check(composer.value === '', 'Composer did not clear after authorization');
     check(document.querySelector('[data-slot="chat-turn-trace"] button[aria-expanded="true"]'), 'Active trace is not expanded');
-    if (!fixtureMode.has('preflight')) await waitFor('host processing checkpoint', () => document.body.textContent?.includes('Codex request in progress'));
+    if (!fixtureMode.has('preflight')) await waitFor('host processing checkpoint', () => document.body.textContent?.includes('Starting Codex'));
     if (!fixtureMode.has('preflight')) check(messages.length === 1, 'Claimed question was not persisted');
     if (fixtureMode.has('cancel') || fixtureMode.has('preflight')) {
       (await waitFor('stop', () => button('Stop reply'))).click();

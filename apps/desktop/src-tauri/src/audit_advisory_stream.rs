@@ -9,6 +9,7 @@ use crate::{error, Result};
 const STREAM_BYTES: usize = 256 * 1024;
 const LINE_BYTES: usize = 64 * 1024;
 const STDERR_SUMMARY_BYTES: usize = 16 * 1024;
+const CHAT_SUMMARY_BYTES: usize = 4096;
 const POLL: Duration = Duration::from_millis(25);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -77,7 +78,7 @@ fn chat_rejects_a_tool_notification_before_accepting_a_terminal_answer() {
         ]) console.log(JSON.stringify(event));
     "#]);
     let mut diagnostics = Diagnostics::default();
-    assert!(chat_text(&mut command, "Synthetic context".into(), &mut || Ok(false), &mut diagnostics).is_err());
+    assert!(chat_text(&mut command, "Synthetic context".into(), &mut || Ok(false), &mut |_| (), &mut diagnostics, true).is_err());
     assert_eq!(diagnostics.rejected.unwrap().reason, "unexpected_chat_item");
 }
 
@@ -167,7 +168,7 @@ pub(super) fn review(
 ) -> Result<CompletedReview> {
     let started = Instant::now();
     let (text, token_usage) = execute_text(command, input.disclosure.markdown.clone(), timeout,
-        cancelled, progress, diagnostics, false)?;
+        cancelled, progress, diagnostics, false, None)?;
     let advisory = serde_json::from_str::<Advisory>(&text).map_err(|_| invalid_response())?;
     validate(&advisory, &input.evidence)?;
     if cancelled()? { return Err(error("audit_advisory_cancelled", "Advisory review was cancelled.")); }
@@ -179,15 +180,45 @@ pub(super) fn review(
 
 pub(crate) fn chat_text(
     command: &mut Command, markdown: String, cancelled: &mut dyn FnMut() -> Result<bool>,
-    diagnostics: &mut Diagnostics,
-) -> Result<(String, Usage)> {
-    execute_text(command, markdown, Duration::from_secs(120), cancelled, &mut |_| (), diagnostics, true)
+    progress: &mut dyn FnMut(Progress), diagnostics: &mut Diagnostics, verified_summary_stream: bool,
+) -> Result<(String, Usage, Option<String>)> {
+    let mut summary = ChatSummary::default();
+    let (text, usage) = execute_text(command, markdown, Duration::from_secs(120), cancelled,
+        progress, diagnostics, true, verified_summary_stream.then_some(&mut summary))?;
+    Ok((text, usage, (!summary.text.is_empty()).then_some(summary.text)))
+}
+
+#[derive(Default)]
+struct ChatSummary {
+    text: String,
+    items: Vec<String>,
+}
+
+impl ChatSummary {
+    fn observe_completed(&mut self, line: &[u8], id: String, text: &str) {
+        // The reviewed exec wire shape has no raw-content field or extensions.
+        let exact_shape = serde_json::from_slice::<Value>(line).ok().is_some_and(|frame| {
+            frame.as_object().is_some_and(|fields| fields.len() == 2)
+                && frame["item"].as_object().is_some_and(|fields| fields.len() == 3
+                    && fields.contains_key("type") && fields.contains_key("id") && fields.contains_key("text"))
+        });
+        let text = text.trim();
+        if !exact_shape || self.items.len() >= 4 || id.len() > 128 || self.items.contains(&id)
+            || self.text.len() + text.len() + 2 > CHAT_SUMMARY_BYTES
+            || text.chars().any(|ch| ch.is_control() && !matches!(ch, '\r' | '\n' | '\t'))
+        {
+            return;
+        }
+        if !self.text.is_empty() { self.text.push_str("\n\n"); }
+        self.text.push_str(text);
+        self.items.push(id);
+    }
 }
 
 fn execute_text(
     command: &mut Command, markdown: String, timeout: Duration,
     cancelled: &mut dyn FnMut() -> Result<bool>, progress: &mut dyn FnMut(Progress),
-    diagnostics: &mut Diagnostics, text_only: bool,
+    diagnostics: &mut Diagnostics, text_only: bool, mut chat_summary: Option<&mut ChatSummary>,
 ) -> Result<(String, Usage)> {
     let check = |cancelled: &mut dyn FnMut() -> Result<bool>, deadline: Instant| {
         if cancelled()? { return Err(error("audit_advisory_cancelled", "Advisory review was cancelled.")); }
@@ -273,7 +304,11 @@ fn execute_text(
                     progress(Progress::ResponseReceived);
                 }
                 (Phase::InTurn, Event::ItemCompleted { item: Item { id, kind: ItemKind::Reasoning { text } } })
-                    if !id.trim().is_empty() && !text.trim().is_empty() => {}
+                    if !id.trim().is_empty() && !text.trim().is_empty() => {
+                    if let Some(summary) = chat_summary.as_deref_mut() {
+                        summary.observe_completed(&line, id, &text);
+                    }
+                }
                 (Phase::AwaitingTurn | Phase::InTurn, Event::ItemCompleted { item: Item { id, kind: ItemKind::Error { message } } })
                     if !id.trim().is_empty() && !message.trim().is_empty() => {
                     // The pinned CLI multiplexes reroutes and dropped-event notices into warning items.
