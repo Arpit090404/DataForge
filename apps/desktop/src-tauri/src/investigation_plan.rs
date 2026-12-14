@@ -1010,17 +1010,37 @@ pub(crate) fn create(project: &Path, project_id: &str, title: &str, objective_te
 
 pub(crate) fn create_in_conversation(project: &Path, project_id: &str, conversation_id: &str,
     title: &str, objective_text: &str) -> Result<String> {
+    create_in_conversation_with_message(project,project_id,conversation_id,title,objective_text,None)
+}
+
+pub(crate) fn create_in_conversation_with_message(project: &Path, project_id: &str, conversation_id: &str,
+    title: &str, objective_text: &str, message_id: Option<&str>) -> Result<String> {
     let mut conn = db(project)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|_| storage_error())?;
     let belongs: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM conversations WHERE id=?1 AND project_id=?2)",
         params![conversation_id,project_id], |r| r.get(0)).map_err(|_| storage_error())?;
     if !belongs { return Err(error("conversation_missing", "This conversation is not in the active project.")); }
+    if let Some(message_id) = message_id {
+        let existing: Option<(String,String,String)> = tx.query_row("SELECT p.investigation_id,m.conversation_id,m.body
+            FROM investigation_plans p JOIN conversation_messages m ON m.id=p.origin_turn_id
+            WHERE p.origin_turn_id=?1",[message_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))
+            .optional().map_err(|_| storage_error())?;
+        if let Some((investigation,owner,body)) = existing {
+            if owner != conversation_id || body != objective_text {
+                return Err(error("conversation_message_conflict", "That message ID is already in use."));
+            }
+            return Ok(investigation);
+        }
+    }
     let occupied: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM investigation_plans WHERE conversation_id=?1 AND active=1)",
         [conversation_id], |r| r.get(0)).map_err(|_| storage_error())?;
     if occupied { return Err(error("investigation_active", "Finish the current planned investigation first.")); }
     let investigation_id = insert(&tx,title,objective_text)?;
-    tx.execute("INSERT INTO investigation_plans(investigation_id,conversation_id,active,created_at)
-        VALUES(?1,?2,1,?3)", params![investigation_id,conversation_id,now()])
+    if let Some(message_id) = message_id {
+        crate::conversation::record_investigation_objective(&tx,project_id,conversation_id,message_id,objective_text)?;
+    }
+    tx.execute("INSERT INTO investigation_plans(investigation_id,conversation_id,active,created_at,origin_turn_id)
+        VALUES(?1,?2,1,?3,?4)", params![investigation_id,conversation_id,now(),message_id])
         .map_err(|_| storage_error())?;
     tx.commit().map_err(|_| storage_error())?;
     Ok(investigation_id)

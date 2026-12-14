@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { ArrowDown, ArrowUp, Check, ChevronDown, CircleCheck, Copy, Ellipsis, MessageSquare, Pencil, Plus, RotateCcw, Square, Trash2 } from 'lucide-react';
@@ -34,8 +34,12 @@ import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigg
 
 type ChatActions = Conversations & { start: () => void };
 type OutboundRequest = { id: string; investigationId?: string; question: string; mode: DisclosureMode;
-  targetStepId?: string; regenerateFrom?: string; originalDraft?: string };
+  targetStepId?: string; regenerateFrom?: string; originalDraft?: string; requestOrigin?: 'analyst' | 'plan_tool' };
 type Edit = { kind: 'rename' | 'delete'; item: ConversationSummary };
+
+const ChatResponse = memo(function ChatResponse(props: Parameters<typeof CitedMarkdown>[0]) {
+  return <div className="chat-response"><CitedMarkdown {...props}/></div>;
+});
 
 function MessageAction({ label, disabled, onClick, children }: {
   label: string; disabled?: boolean; onClick: () => void; children: ReactNode;
@@ -46,9 +50,10 @@ function MessageAction({ label, disabled, onClick, children }: {
     : <TooltipTrigger render={button}/>}<TooltipContent>{label}</TooltipContent></Tooltip>;
 }
 
-function MessageActions({ text, createdAt, user, canEdit, canRegenerate, onEdit, onRegenerate }: {
+function MessageActions({ text, createdAt, user, canEdit, canRegenerate, onEdit, onRegenerate, pendingLabel }: {
   text: string; createdAt: string; user: boolean; canEdit: boolean; canRegenerate?: boolean;
   onEdit: () => void; onRegenerate: () => void;
+  pendingLabel?: string;
 }) {
   const [copied, setCopied] = useState(false);
   const [copyFailed, setCopyFailed] = useState(false);
@@ -66,6 +71,7 @@ function MessageActions({ text, createdAt, user, canEdit, canRegenerate, onEdit,
     <time dateTime={createdAt} title={new Date(createdAt).toLocaleString()}>
       {new Date(createdAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}
     </time>
+    {pendingLabel && <span role="status">{pendingLabel}</span>}
     <span className="chat-message-actions">
       <MessageAction label={copyFailed ? 'Copy failed' : copied ? 'Copied' : 'Copy message'} onClick={() => void copy()}>
         {copied ? <Check aria-hidden="true"/> : <Copy aria-hidden="true"/>}
@@ -161,6 +167,7 @@ export function ChatSidebar({ chat, enabled, visible, onOpen, errorMessage }: {
 
 type TimelineEntry =
   | { kind: 'plan'; entry: PlanEntry }
+  | { kind: 'activity'; turn: ConversationTurn }
   | { kind: 'message'; message: ConversationMessage };
 
 function buildChatTimeline(
@@ -169,8 +176,16 @@ function buildChatTimeline(
   entries: PlanEntry[],
   proposals: AnalyticalProposal[],
 ): TimelineEntry[] {
-  if (!entries.length) return messages.map(message => ({ kind: 'message', message }));
   const turnById = new Map(turns.map(turn => [turn.id, turn]));
+  const base: TimelineEntry[] = messages.map(message => ({ kind: 'message', message }));
+  // A single stable activity item survives optimistic, claimed, and terminal reads.
+  for (const turn of turns) {
+    if (turn.status === 'local_only') continue;
+    const index = base.findIndex(node => node.kind === 'message' && ((node.message.turn_id === turn.id && node.message.role === 'assistant') ||
+      (turnById.get(node.message.turn_id)?.sequence ?? Infinity) > turn.sequence));
+    base.splice(index < 0 ? base.length : index, 0, { kind: 'activity', turn });
+  }
+  if (!entries.length) return base;
   const firstTurnSeq = new Map<string, number>();
   const recordTurn = (investigationId: string, turnId: string | null | undefined) => {
     if (!turnId) return;
@@ -195,12 +210,14 @@ function buildChatTimeline(
   const timeline: TimelineEntry[] = [];
   const seenTurns = new Set<string>();
   let planIdx = 0;
-  for (const message of messages) {
-    if (!seenTurns.has(message.turn_id)) {
-      seenTurns.add(message.turn_id);
-      const turn = turnById.get(message.turn_id);
+  for (const node of base) {
+    if (node.kind === 'plan') continue;
+    const turnId = node.kind === 'activity' ? node.turn.id : node.message.turn_id;
+    if (!seenTurns.has(turnId)) {
+      seenTurns.add(turnId);
+      const turn = turnById.get(turnId);
       const turnSeq = turn?.sequence ?? Infinity;
-      const turnTimeMs = Date.parse(turn?.created_at ?? message.created_at);
+      const turnTimeMs = Date.parse(turn?.created_at ?? (node.kind === 'message' ? node.message.created_at : ''));
       while (planIdx < orderedEntries.length) {
         const entry = orderedEntries[planIdx];
         const planSeq = firstTurnSeq.get(entry.state.investigation_id) ?? Infinity;
@@ -213,7 +230,7 @@ function buildChatTimeline(
         planIdx += 1;
       }
     }
-    timeline.push({ kind: 'message', message });
+    timeline.push(node);
   }
   while (planIdx < orderedEntries.length) {
     timeline.push({ kind: 'plan', entry: orderedEntries[planIdx] });
@@ -293,6 +310,8 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
   const [consentRequest, setConsentRequest] = useState<OutboundRequest | null>(null);
   const [scopeStatus, setScopeStatus] = useState<ScopeStatus | null>(null);
   const [exactNext, setExactNext] = useState(false);
+  const [preparing, setPreparing] = useState(false);
+  const requestPreparation = useRef<symbol | null>(null);
   const [mode, setMode] = useState<'ask' | 'analyze' | 'investigate'>('ask');
   const [atBottom, setAtBottom] = useState(true);
   const [model, setModel] = useState<{ id: string; label: string }>();
@@ -309,6 +328,25 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
   const promptActions = useRef<HTMLButtonElement>(null);
   const priorReply = useRef(false);
   const reply = chat.reply;
+  const optimistic = chat.localSubmission ?? (reply?.origin === 'analyst' ? reply : null);
+  const timeline = useMemo(() => {
+    if (!active) return [];
+    const turns = [...active.turns];
+    const messages = [...active.messages];
+    const pendingTurn = reply ?? chat.localSubmission;
+    if (pendingTurn && !turns.some(turn => turn.id === pendingTurn.token)) turns.push({
+      id: pendingTurn.token, conversation_id: active.id, sequence: (turns.at(-1)?.sequence ?? 0) + 1,
+      schema_version: 1, status: chat.localSubmission ? 'local_only' : 'prepared',
+      created_at: new Date(pendingTurn.startedAt).toISOString(), updated_at: new Date(pendingTurn.startedAt).toISOString(),
+      request_origin: reply?.origin, purpose: reply?.purpose,
+    });
+    if (optimistic && !messages.some(message => message.turn_id === optimistic.token && message.role === 'user')) messages.push({
+      id: optimistic.token, conversation_id: active.id, turn_id: optimistic.token, sequence: (messages.at(-1)?.sequence ?? 0) + 1,
+      schema_version: 1, status: 'saved', role: 'user', text: optimistic.question,
+      created_at: new Date(optimistic.startedAt).toISOString(), citations: [],
+    });
+    return buildChatTimeline(messages, turns, plans.entries, proposals.items);
+  }, [active?.messages, active?.turns, active?.id, reply?.token, chat.localSubmission, plans.entries, proposals.items]);
   const activeIdentity = useRef(`${active?.project_id}:${active?.id}`);
   activeIdentity.current = `${active?.project_id}:${active?.id}`;
   const identity = activeIdentity.current;
@@ -322,46 +360,52 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
       if (activeIdentity.current === expected) { setScopeStatus(null); setContextError(conversationError(cause)); }
     }
   }
-  useEffect(() => { setScopeStatus(null); void refreshScope(); }, [identity, persistent.value?.revision, reply?.stage]);
+  useEffect(() => { setScopeStatus(null); void refreshScope(); }, [identity, persistent.value?.revision, !!reply]);
 
   async function beginRequest(request: OutboundRequest, authorized?: ScopeStatus) {
     const expected = `${active?.project_id}:${request.id}`;
-    if (!active || activeIdentity.current !== expected || chat.pending || reply) return;
-    setContextError(undefined);
-    // Temporary attachments have their own exact disclosure. Standing grants cover only reviewed persistent selections.
-    const mentionedText = request.question + '\n' + (request.investigationId && activePlan?.investigation_id === request.investigationId
-      ? activePlan.objective : '');
-    const outsideStandingScope = datasetMentions(mentionedText).some(mention =>
-      !persistent.value?.selected.some(item => item.selection.kind === 'dataset' && item.selection.id === mention.id));
-    if (context.value?.selected.length || outsideStandingScope || exactNext) {
-      setExactNext(false); setDisclosure(request); return;
-    }
-    let standing = authorized;
+    if (!active || activeIdentity.current !== expected || chat.pending || reply || requestPreparation.current) return;
+    const preparation = Symbol();
+    requestPreparation.current = preparation;
+    setPreparing(true);
     try {
-      if (!standing) standing = await invoke<ScopeStatus | null>('get_conversation_scope_v1', { projectId: active.project_id, id: request.id }) ?? undefined;
-      if (activeIdentity.current !== expected) return;
+      setContextError(undefined);
+      // Standing grants cover only reviewed persistent selections.
+      const mentionedText = request.question + '\n' + (request.investigationId && activePlan?.investigation_id === request.investigationId
+        ? activePlan.objective : '');
+      const outsideStandingScope = datasetMentions(mentionedText).some(mention =>
+        !persistent.value?.selected.some(item => item.selection.kind === 'dataset' && item.selection.id === mention.id));
+      if (context.value?.selected.length || outsideStandingScope || exactNext) {
+        setExactNext(false); setDisclosure(request); return;
+      }
+      const standing = authorized ?? await invoke<ScopeStatus | null>('get_conversation_scope_v1', { projectId: active.project_id, id: request.id });
+      if (activeIdentity.current !== expected || requestPreparation.current !== preparation) return;
       setScopeStatus(standing ?? null);
       if (standing?.status !== 'active' || standing.remaining <= 0) { setConsentRequest(request); return; }
       const prepared = await invoke<TurnDisclosure>('prepare_scoped_conversation_turn_v1', {
         projectId: active.project_id, id: request.id, grantId: standing.id,
         investigationId: request.investigationId, text: request.question, model: standing.model,
         replaceThread: false, mode: request.mode, targetStepId: request.targetStepId,
+        requestOrigin: request.requestOrigin ?? 'analyst',
       });
-      if (activeIdentity.current !== expected) return;
+      if (activeIdentity.current !== expected || requestPreparation.current !== preparation) return;
       if (chat.startReply(request.id, request.question, prepared, false,
         (prepared.evidence ?? []).map(evidence => allContextItems.find(item => contextKey(item.selection) === contextKey(evidence.selection))?.label ?? evidence.selection.kind),
-        request.originalDraft ?? (request.regenerateFrom ? '' : request.question), context.refresh, true)) {
+        request.originalDraft ?? (request.regenerateFrom ? '' : request.question), context.refresh, true,
+        request.requestOrigin, request.mode)) {
         followBottom.current = true;
         setHiddenDraftToken(prepared.token);
         void refreshScope();
       } else setContextError('The conversation or draft changed. Send again from the current conversation.');
     } catch (cause) {
-      if (activeIdentity.current !== expected) return;
+      if (activeIdentity.current !== expected || requestPreparation.current !== preparation) return;
       const code = conversationErrorCode(cause);
       if (code?.startsWith('conversation_grant_')) {
         void refreshScope(); setConsentRequest(request);
         setContextError(`${conversationError(cause)} Review the scope or use exact disclosure.`);
       } else setContextError(`${conversationError(cause)} Your draft and attachments are still available.`);
+    } finally {
+      if (requestPreparation.current === preparation) { requestPreparation.current = null; setPreparing(false); }
     }
   }
   useEffect(() => {
@@ -389,19 +433,21 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
       setContextError('Keep only saved results from completed steps in this investigation attached for synthesis.');
       return;
     }
-    const question = chat.draft.trim() ? chat.draft : planAction.kind === 'plan'
+    const question = planAction.kind === 'plan'
       ? 'Propose an ordered plan for the current investigation objective.'
       : planAction.kind === 'step_proposal' ? `Suggest a typed analytical operation for “${planAction.title}”.`
       : planAction.kind === 'progress' ? 'Evaluate the completed investigation steps and recommend the next action.'
       : 'Synthesize the completed investigation steps using the selected results.';
     setContextError(undefined);
     void beginRequest({ id: active.id, investigationId: planAction.investigationId, question,
-      originalDraft: chat.draft, mode: planAction.kind, targetStepId: planAction.stepId });
+      originalDraft: chat.draft, mode: planAction.kind, targetStepId: planAction.stepId, requestOrigin: 'plan_tool' });
   }, [planAction?.serial]);
   const replyToken = reply?.token;
-  const empty = active?.messages.length === 0 && !reply && plans.entries.length === 0;
+  const empty = timeline.length === 0;
   useEffect(() => { setMode('ask'); }, [active?.id]);
   useLayoutEffect(() => {
+    requestPreparation.current = null;
+    setPreparing(false);
     setDisclosure(current => current && !current.regenerateFrom ? null : current);
   }, [mode]);
   useLayoutEffect(() => {
@@ -414,6 +460,8 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
     });
   }, [planBinding, plans.mutationRevision]);
   useLayoutEffect(() => {
+    requestPreparation.current = null;
+    setPreparing(false);
     setDisclosure(null);
   }, [contextBinding]);
   if (active && seen.current.conversation !== active.id) {
@@ -461,21 +509,26 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
   function scrollToLatest(instant = false) {
     const node = viewport.current;
     if (!node) return;
-    if (scrollAnimation.current !== null) cancelAnimationFrame(scrollAnimation.current);
-    scrollAnimation.current = null;
     if (instant || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      if (scrollAnimation.current !== null) cancelAnimationFrame(scrollAnimation.current);
+      scrollAnimation.current = null;
       node.scrollTop = node.scrollHeight;
       return;
     }
-    const start = performance.now();
-    const from = node.scrollTop;
-    if (node.scrollHeight - node.clientHeight - from < 1) return;
+    if (scrollAnimation.current !== null) return;
+    let previousTime = performance.now();
     const step = (time: number) => {
-      const progress = Math.min(1, (time - start) / 280);
-      const ease = 1 - (1 - progress) ** 3;
-      node.scrollTop = from + (node.scrollHeight - node.clientHeight - from) * ease;
-      if (progress < 1 && followBottom.current) scrollAnimation.current = requestAnimationFrame(step);
-      else { scrollAnimation.current = null; node.scrollTop = node.scrollHeight; }
+      if (!followBottom.current) { scrollAnimation.current = null; return; }
+      const remaining = node.scrollHeight - node.clientHeight - node.scrollTop;
+      const blend = 1 - Math.exp(-Math.min(64, time - previousTime) / 65);
+      previousTime = time;
+      if (Math.abs(remaining) <= 1) {
+        scrollAnimation.current = null;
+        node.scrollTop = node.scrollHeight;
+        return;
+      }
+      node.scrollTop += Math.sign(remaining) * Math.max(1, Math.abs(remaining) * blend);
+      scrollAnimation.current = requestAnimationFrame(step);
     };
     scrollAnimation.current = requestAnimationFrame(step);
   }
@@ -508,21 +561,29 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
       scrollAnimation.current = null;
       followBottom.current = false;
     };
+    const keyboardScroll = (event: KeyboardEvent) => {
+      if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)) cancelFollow();
+    };
     const resize = new ResizeObserver(() => { if (followBottom.current) scrollToLatest(); });
     node.addEventListener('scroll', onScroll, { passive: true });
     node.addEventListener('wheel', cancelFollow, { passive: true });
     node.addEventListener('touchstart', cancelFollow, { passive: true });
+    node.addEventListener('keydown', keyboardScroll);
     resize.observe(content);
+    resize.observe(node);
     scrollToLatest(true);
     return () => { node.removeEventListener('scroll', onScroll); node.removeEventListener('wheel', cancelFollow);
       node.removeEventListener('touchstart', cancelFollow);
+      node.removeEventListener('keydown', keyboardScroll);
       resize.disconnect(); if (scrollAnimation.current !== null) cancelAnimationFrame(scrollAnimation.current);
       scrollAnimation.current = null; };
   }, [active?.id, empty]);
   useLayoutEffect(() => {
     if (followBottom.current) scrollToLatest();
-  }, [active?.messages.length, replyToken, reply?.stage, proposals.items, plans.entries.length]);
+  }, [active?.messages.length, replyToken, chat.localSubmission?.token, proposals.items, plans.entries.length]);
   useLayoutEffect(() => {
+    requestPreparation.current = null;
+    setPreparing(false);
     setDisclosure(null);
     setConsentRequest(null);
     setExactNext(false);
@@ -530,8 +591,8 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
     setContextError(undefined);
   }, [active?.project_id, active?.id]);
   useLayoutEffect(() => {
-    if (reply?.ready) stopButton.current?.focus();
-    if (!reply && priorReply.current) composer.current?.focus();
+    if (reply?.ready) stopButton.current?.focus({ preventScroll: true });
+    if (!reply && priorReply.current) composer.current?.focus({ preventScroll: true });
     priorReply.current = !!reply;
   }, [reply?.ready, replyToken]);
   useLayoutEffect(() => {
@@ -589,15 +650,26 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
     const source = active.messages.find(item => item.role === 'user' && item.turn_id === turnId);
     const response = active.messages.find(item => item.id === messageId && item.role === 'assistant' && item.turn_id === turnId);
     if (!source || !response) return;
-    setDisclosure({ id: active.id, question: source.text, mode: 'ask', regenerateFrom: messageId });
+    const purpose = active.turns.find(turn => turn.id === turnId)?.purpose;
+    const requestMode = purpose === 'analyze' || purpose === 'plan' || purpose === 'step_proposal' || purpose === 'progress' || purpose === 'synthesis'
+      ? purpose : 'ask';
+    const planned = requestMode !== 'ask' && requestMode !== 'analyze';
+    const owner = planned ? plans.entries.find(entry => entry.state.drafts.some(draft => draft.origin_turn_id === turnId) ||
+      entry.state.recommendations?.some(item => item.turn_id === turnId) || entry.state.syntheses?.some(item => item.turn_id === turnId) ||
+      proposals.items.some(item => item.turn_id === turnId && item.investigation_id === entry.state.investigation_id)) : undefined;
+    const targetStepId = requestMode === 'step_proposal' ? proposals.items.find(item => item.turn_id === turnId)?.planned_step_id ?? undefined : undefined;
+    if (planned && (!owner?.header.active || owner.state.investigation_status === 'completed' || owner.state.investigation_status === 'archived' ||
+      requestMode === 'step_proposal' && !owner.state.revisions.at(-1)?.steps.some(step => step.step_id === targetStepId))) {
+      setContextError('This historical investigation request cannot be regenerated. Use the active Plan tool for a new request.'); return;
+    }
+    setDisclosure({ id: active.id, question: source.text, mode: requestMode, investigationId: owner?.state.investigation_id,
+      targetStepId, regenerateFrom: messageId });
   }
 
-  const canSave = !chat.pending && !reply && !!chat.draft.trim();
+  const canSave = !chat.pending && !reply && !preparing && !!chat.draft.trim();
   const hasDatasetContext = allContextItems.some(item => item.selection.kind === 'dataset') || datasetMentions(chat.draft).length > 0;
   const canSend = canSave && context.ready && persistent.ready && !persistent.busy &&
     (mode === 'ask' || mode === 'analyze' && hasDatasetContext);
-  const pendingVisible = !!reply && !active.messages.some(message => message.role === 'user' && message.turn_id === reply.token);
-  const timeline = buildChatTimeline(active.messages, active.turns, plans.entries, proposals.items);
   const planByInvestigation = new Map(plans.entries.map(entry => [entry.state.investigation_id, entry]));
   const synthesisByTurn = new Map(plans.entries.flatMap(entry =>
     (entry.state.syntheses ?? []).map(item => [item.turn_id, { entry, item }] as const)));
@@ -614,6 +686,15 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
           <MessageScrollerViewport ref={viewport} className="chat-transcript" tabIndex={0} aria-label="Conversation messages">
             <MessageScrollerContent ref={thread} className="chat-thread">
               {timeline.map(node => {
+                if (node.kind === 'activity') return <MessageScrollerItem key={`activity-${node.turn.id}`} messageId={`activity-${node.turn.id}`}
+                  data-activity-turn={node.turn.id}>
+                  <Message align="start" className="chat-message chat-activity-message" data-role="activity"><MessageContent>
+                    <TurnActivityTrace turn={node.turn} reply={reply?.token === node.turn.id ? reply : null}/>
+                    {node.turn.request_origin === 'plan_tool' && <ChatTurnContext projectId={active.project_id} conversationId={active.id} turnId={node.turn.id}
+                      pendingOnly={!active.turns.some(turn => turn.id === node.turn.id)}
+                      pendingLabels={reply?.token === node.turn.id ? reply.attachments : []}/>}
+                  </MessageContent></Message>
+                </MessageScrollerItem>;
                 if (node.kind === 'plan') {
                   const entry = node.entry;
                   const entryId = entry.state.investigation_id;
@@ -640,14 +721,18 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
                 const message = node.message;
                 const turn = active.turns.find(turn => turn.id === message.turn_id);
                 const user = message.role === 'user';
+                const unsaved = user && !active.messages.some(saved => saved.id === message.id);
+                const pending = optimistic?.token === message.turn_id ? optimistic : null;
                 const synthesis = user ? undefined : synthesisByTurn.get(message.turn_id);
-                const response = <div className="chat-response"><CitedMarkdown message={message} projectId={active.project_id} conversationId={active.id} onNavigate={onNavigateEvidence}/></div>;
-                return <MessageScrollerItem key={message.id} messageId={message.id}>
-                  <Message align={user ? 'end' : 'start'} className="chat-message" data-role={message.role} data-arrival={arriving.current.responses.has(message.id) ? 'response' : undefined}>
+                const response = <ChatResponse message={message} projectId={active.project_id} conversationId={active.id} onNavigate={onNavigateEvidence}/>;
+                const itemId = user ? `user-${message.turn_id}` : message.id;
+                return <MessageScrollerItem key={itemId} messageId={itemId} data-response-turn={!user ? message.turn_id : undefined}>
+                  <Message align={user ? 'end' : 'start'} className="chat-message" data-role={message.role}
+                    data-message-state={unsaved ? 'pending' : turn?.status} data-arrival={arriving.current.responses.has(message.id) ? 'response' : undefined}>
                     <MessageContent>
-                      {user && turn && <ChatTurnContext projectId={active.project_id} conversationId={active.id}
-                        turnId={turn.id} pendingLabels={reply?.token === turn.id ? reply.attachments : []}/>}
-                      {!user && turn && <TurnActivityTrace turn={turn}/>}
+                      {user && <ChatTurnContext projectId={active.project_id} conversationId={active.id}
+                        turnId={message.turn_id} pendingOnly={unsaved} localOnly={turn?.status === 'local_only' || chat.localSubmission?.token === message.turn_id}
+                        pendingLabels={pending?.attachments ?? []}/>}
                       {user ? <Bubble align="end" variant="muted" className="chat-user-bubble">
                         <BubbleContent className="chat-message-body"><MentionText text={message.text}
                           missingIds={datasetMentions(message.text).filter(item => !datasets.some(source => source.id === item.id)).map(item => item.id)}/></BubbleContent>
@@ -661,8 +746,9 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
                         {response}
                       </SynthesisReview> : response}
                       <MessageActions text={user ? visibleMentionText(message.text) : message.text} createdAt={message.created_at} user={user}
-                        canEdit={!chat.pending && !reply && !chat.draft} canRegenerate={synthesis ? undefined : !chat.pending && !reply && !chat.draft && context.ready &&
-                          !!active.messages.find(item => item.role === 'user' && item.turn_id === message.turn_id)}
+                        pendingLabel={unsaved && chat.localSubmission?.token === message.turn_id ? 'Saving' : undefined}
+                        canEdit={!chat.pending && !reply && !chat.draft} canRegenerate={synthesis || !active.messages.some(item => item.role === 'user' && item.turn_id === message.turn_id)
+                          ? undefined : !chat.pending && !reply && !chat.draft && context.ready}
                         onEdit={() => { chat.setDraft(message.text); composer.current?.focus(); }}
                         onRegenerate={() => regenerate(message.id, message.turn_id)}/>
                       {!user && plans.entries.flatMap(entry =>
@@ -700,27 +786,10 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
                       })}
                     </MessageContent>
                   </Message>
-                  {user && turn && turn.status !== 'local_only' && !active.messages.some(other => other.role === 'assistant' && other.turn_id === turn.id) &&
-                    <Message align="start" className="chat-message chat-activity-message" data-role="activity"><MessageContent>
-                      <TurnActivityTrace turn={turn} reply={reply?.token === turn.id ? reply : null}/>
-                    </MessageContent></Message>}
                 </MessageScrollerItem>;
               })}
               {planLoadError && <p className="inline-error" role="alert">{planLoadError}</p>}
               {proposals.error && <p className="inline-error" role="alert">{proposals.error}</p>}
-              {pendingVisible && reply && <MessageScrollerItem messageId={`pending-${reply.token}`}>
-                <Message align="end" className="chat-message" data-role="user"><MessageContent>
-                  {reply.attachments.length > 0 && <ChatTurnContext projectId={active.project_id} conversationId={active.id}
-                    turnId={reply.token} pendingLabels={reply.attachments} pendingOnly/>}
-                  <Bubble align="end" variant="muted" className="chat-user-bubble"><BubbleContent className="chat-message-body"><MentionText text={reply.question}/></BubbleContent></Bubble>
-                  <MessageFooter className="chat-message-footer"><time dateTime={new Date(reply.startedAt).toISOString()}>
-                    {new Date(reply.startedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}
-                  </time></MessageFooter>
-                </MessageContent></Message>
-                <Message align="start" className="chat-message chat-activity-message" data-role="activity"><MessageContent>
-                  <TurnActivityTrace reply={reply}/>
-                </MessageContent></Message>
-              </MessageScrollerItem>}
             </MessageScrollerContent>
           </MessageScrollerViewport>
           {!atBottom && <Button type="button" variant="secondary" size="small" className="chat-jump-bottom" data-slot="message-scroller-button"
@@ -742,7 +811,9 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
           if (activePlan && !activePlanExhausted && context.ready && persistent.ready && !persistent.busy) {
             void beginRequest({ id: active.id, investigationId: activePlan.investigation_id, question: chat.draft, mode: 'plan' });
           } else if (!activePlan) {
-            chat.createPlan(active.id, chat.draft, () => { chat.setDraft(''); plans.refresh(); }, cause => setContextError(conversationError(cause)));
+            followBottom.current = true;
+            chat.createPlan(active.id, chat.draft, () => { context.refresh(); plans.refresh(); }, cause => setContextError(conversationError(cause)),
+              (context.value?.selected ?? []).map(item => item.label));
           }
         } else if (canSend) {
           void beginRequest({ id: active.id, question: chat.draft, mode });
@@ -843,6 +914,7 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
     }
     {disclosure?.id === active.id && <ConversationDisclosureDialog projectId={active.project_id} id={active.id}
       investigationId={disclosure.investigationId}
+      requestOrigin={disclosure.requestOrigin}
       question={disclosure.question} mode={disclosure.mode} targetStepId={disclosure.targetStepId} regeneration={!!disclosure.regenerateFrom} preferredModel={model?.id}
       onModelSelected={(id, label) => setModel({ id, label })}
       contextItems={allContextItems}
@@ -856,7 +928,8 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
         }
         if (chat.startReply(active.id, disclosure.question, grant, reloadOff,
           (grant.evidence ?? []).map(evidence => allContextItems.find(item => contextKey(item.selection) === contextKey(evidence.selection))?.label ?? evidence.selection.kind),
-          disclosure.originalDraft ?? (disclosure.regenerateFrom ? '' : disclosure.question), context.refresh)) {
+          disclosure.originalDraft ?? (disclosure.regenerateFrom ? '' : disclosure.question), context.refresh, false,
+          disclosure.requestOrigin, disclosure.mode)) {
           followBottom.current = true;
           setHiddenDraftToken(grant.token);
           setDisclosure(null);
@@ -881,25 +954,32 @@ function TurnActivityTrace({ turn, reply }: { turn?: ConversationTurn; reply?: A
   const end = reply ? clock : Date.parse(turn?.updated_at ?? '');
   const elapsed = Number.isFinite(start) && Number.isFinite(end) ? `${Math.max(0, Math.floor((end - start) / 1000))}s` : '';
   const status = turn?.status;
-  const title = reply?.stopping ? 'Stopping' : active ? 'Working'
+  const title = reply?.stopping ? 'Stopping' : active ? reply.stage === 'provider_starting' ? 'Processing' : 'Sending'
     : status === 'completed' ? `Worked for ${elapsed}` : status === 'cancelled' ? `Stopped after ${elapsed}`
     : status === 'failed' ? `Failed after ${elapsed}` : status === 'outcome_unknown' ? `Outcome unknown after ${elapsed}`
     : status === 'interrupted' ? `Interrupted after ${elapsed}` : 'Working';
   const failed = status === 'failed' || status === 'outcome_unknown' || status === 'interrupted';
   const stage = reply?.stage;
-  return <Trace className="chat-turn-trace" data-slot="chat-turn-trace" aria-live={active ? 'polite' : 'off'}>
+  const origin = reply?.origin ?? turn?.request_origin;
+  const purpose = reply?.purpose ?? turn?.purpose;
+  const action = origin === 'plan_tool' ? purpose === 'plan' ? 'Plan suggestion requested'
+    : purpose === 'step_proposal' ? 'Operation suggestion requested' : purpose === 'progress' ? 'Progress evaluation requested'
+    : purpose === 'synthesis' ? 'Synthesis requested' : 'Investigation request' : null;
+  return <Trace className="chat-turn-trace" data-slot="chat-turn-trace"
+    data-state={reply?.stopping ? 'cancelling' : active ? reply.stage === 'provider_starting' ? 'processing' : 'sending' : status}
+    data-origin={origin}>
     <TraceCollapsible key={active ? 'active' : status} defaultOpen={active}>
       <TraceCollapsibleTrigger aria-label={title}>
         <TraceLine status={failed ? 'error' : active ? 'running' : undefined}>
           {!active && status === 'completed' && <TraceIcon><CircleCheck/></TraceIcon>}
-          <TraceTitle>{title}</TraceTitle>{active && <TraceDescription>{elapsed}</TraceDescription>}
+          <TraceTitle>{action ? `${action} · ${title}` : title}</TraceTitle>{active && <TraceDescription>{elapsed}</TraceDescription>}
         </TraceLine>
       </TraceCollapsibleTrigger>
       <TraceCollapsibleContent>
         <Trace>
           {active && <TraceLine status={stage === 'subscription_check' ? 'running' : undefined}><TraceTitle>{stage === 'subscription_check' ? 'Checking subscription and account' : 'Subscription and account checked'}</TraceTitle></TraceLine>}
           {active && stage !== 'subscription_check' && <TraceLine><TraceTitle>Context prepared for disclosure</TraceTitle></TraceLine>}
-          {(stage === 'context_saved' || stage === 'provider_starting' || !!turn) && <TraceLine><TraceTitle>Question saved to this conversation</TraceTitle></TraceLine>}
+          {(stage === 'context_saved' || stage === 'provider_starting' || turn && turn.status !== 'prepared') && <TraceLine><TraceTitle>{origin === 'plan_tool' ? 'Investigation action recorded' : 'Question saved to this conversation'}</TraceTitle></TraceLine>}
           {stage === 'provider_starting' && <TraceLine status="running"><TraceTitle>Codex request in progress</TraceTitle></TraceLine>}
           {reply?.stopping && <TraceLine status="running"><TraceTitle>Stop requested</TraceTitle></TraceLine>}
           {status === 'completed' && <TraceLine><TraceTitle>Codex reply received and saved</TraceTitle></TraceLine>}

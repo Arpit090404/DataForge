@@ -66,8 +66,10 @@ async function inspect() {
   });
   await call('Page.enable');
 
-  for (const mode of (process.env.CHAT_FIXTURE_MODE ? [process.env.CHAT_FIXTURE_MODE] : ['mentions', 'mentions&mentions-removed', 'scope-chat', 'scope-chat&scope-change', 'scope-chat&scope-expired', 'scope-chat&scope-admission', 'scope-plan&plan-tool', 'empty', 'analyze', 'bigmart', 'analyze-invalid', 'citations', 'attachment-wrap', 'attachments&actions-menu', 'attachments&tile', 'attachments', 'persistent-context', 'persistent-context&persistent-changed', 'persistent-race', 'sent-attachment', 'blocked', 'disclosure', 'replace', 'cancel', 'failed', 'preflight', 'long', 'proposals', 'proposal-run', 'proposal-cancel', 'proposal-fail', 'proposal-reopen', 'result-delivery', 'result-historical', 'result-partial', 'chart-result', 'chart-time', 'message-actions', 'plan', 'plan-step', 'plan-progress', 'plan-tool&plan-progress', 'synthesis', 'synthesis&incomplete', 'synthesis&insufficient', 'synthesis&exhausted', 'plan-create', 'plan-timeline', 'plan-history', 'plan-disclosure', 'plan-switch', 'plan-tool', 'plan-error-recovery'])) {
-    if (mode.startsWith('persistent-') || mode.startsWith('scope-chat') || mode.startsWith('mentions')) await call('Emulation.setDeviceMetricsOverride', { width: 900, height: 600, deviceScaleFactor: 1, mobile: false });
+  for (const mode of (process.env.CHAT_FIXTURE_MODE ? [process.env.CHAT_FIXTURE_MODE] : ['lifecycle', 'lifecycle&analyze', 'lifecycle&investigate', 'lifecycle&cancel', 'lifecycle&analyze&cancel', 'lifecycle&investigate&cancel', 'lifecycle&failed', 'lifecycle&investigate&failed', 'lifecycle&preflight-failed', 'lifecycle&reduced-motion', 'lifecycle&regenerate', 'lifecycle&analyze&regenerate', 'lifecycle&investigate&regenerate', 'plan-tool&sidebar-lifecycle', 'mentions', 'mentions&mentions-removed', 'scope-chat', 'scope-chat&scope-change', 'scope-chat&scope-expired', 'scope-chat&scope-admission', 'scope-chat&scope-race', 'scope-plan&plan-tool', 'empty', 'analyze', 'bigmart', 'analyze-invalid', 'citations', 'attachment-wrap', 'attachments&actions-menu', 'attachments&tile', 'attachments', 'persistent-context', 'persistent-context&persistent-changed', 'persistent-race', 'sent-attachment', 'blocked', 'disclosure', 'replace', 'cancel', 'failed', 'preflight', 'long', 'proposals', 'proposal-run', 'proposal-cancel', 'proposal-fail', 'proposal-reopen', 'result-delivery', 'result-historical', 'result-partial', 'chart-result', 'chart-time', 'message-actions', 'plan', 'plan-step', 'plan-progress', 'plan-tool&plan-progress', 'synthesis', 'synthesis&incomplete', 'synthesis&insufficient', 'synthesis&exhausted', 'plan-create', 'plan-create&create-failed', 'plan-create&create-uncertain', 'plan-timeline', 'plan-history', 'plan-disclosure', 'plan-switch', 'plan-tool', 'plan-error-recovery'])) {
+    const narrow = mode.startsWith('persistent-') || mode.startsWith('scope-chat') || mode.startsWith('mentions') || mode.startsWith('lifecycle');
+    if (narrow) await call('Emulation.setDeviceMetricsOverride', { width: 900, height: 600, deviceScaleFactor: 1, mobile: false });
+    await call('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: mode.includes('reduced-motion') ? 'reduce' : 'no-preference' }] });
     const url = `http://127.0.0.1:1420/tests/conversation-provider-preview.html?${mode}&verify${process.env.CHAT_INSPECT_INITIAL ? '&inspect-initial' : ''}${process.env.CHAT_INSPECT_EDITOR ? '&inspect-editor' : ''}`;
     await call('Page.navigate', { url });
     let result;
@@ -85,13 +87,19 @@ async function inspect() {
       throw Error(`${mode}: ${result?.failure ?? 'timed out'}\n${detail.result?.result?.value ?? ''}`);
     }
     process.stdout.write(`${mode}: passed\n`);
+    if (mode === 'lifecycle&investigate' || mode === 'plan-tool&sidebar-lifecycle') {
+      await pause(350);
+      const capture = await call('Page.captureScreenshot', { format: 'png' });
+      const imagePath = path.join(os.tmpdir(), mode === 'lifecycle&investigate' ? 'dataforge-investigate-lifecycle.png' : 'dataforge-plan-activity.png');
+      fs.writeFileSync(imagePath, Buffer.from(capture.result.data, 'base64'));
+    }
     if (mode === 'mentions' || mode === 'mentions&mentions-menu') {
       const capture = await call('Page.captureScreenshot', { format: 'png' });
       const imagePath = path.join(os.tmpdir(), mode === 'mentions' ? 'dataforge-chat-mentions.png' : 'dataforge-chat-mention-menu.png');
       fs.writeFileSync(imagePath, Buffer.from(capture.result.data, 'base64'));
       process.stdout.write(`Mentions screenshot: ${imagePath}\n`);
     }
-    if (mode.startsWith('persistent-') || mode.startsWith('scope-chat') || mode.startsWith('mentions')) await call('Emulation.clearDeviceMetricsOverride');
+    if (narrow) await call('Emulation.clearDeviceMetricsOverride');
     if (mode === 'synthesis' || mode === 'synthesis&incomplete' || mode === 'plan-tool' || mode === 'plan-tool&plan-progress' || mode === 'bigmart' || mode === 'proposal-run' || mode === 'proposal-fail' || mode === 'proposal-reopen' || mode === 'result-delivery' || mode === 'chart-result' || mode === 'chart-time' || mode === 'message-actions' || mode === 'plan' || mode === 'plan-step' || mode.startsWith('plan-step&inspect-') || mode === 'plan-progress') {
       if (mode === 'plan') {
         await call('Runtime.evaluate', { expression: '(() => { const viewport = document.querySelector(".chat-transcript"); viewport.dispatchEvent(new WheelEvent("wheel", { bubbles: true })); viewport.scrollTop = 0; })()' });

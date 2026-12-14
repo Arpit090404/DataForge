@@ -12,13 +12,14 @@ import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigg
 
 export type DisclosureMode = 'ask' | 'analyze' | 'plan' | 'step_proposal' | 'progress' | 'synthesis';
 
-export function ConversationDisclosureDialog({ projectId, id, investigationId, question, mode, targetStepId, regeneration, contextItems, preferredModel, onModelSelected, onClose, onAuthorize }: {
+export function ConversationDisclosureDialog({ projectId, id, investigationId, question, mode, targetStepId, requestOrigin = 'analyst', regeneration, contextItems, preferredModel, onModelSelected, onClose, onAuthorize }: {
   projectId: string;
   id: string;
   investigationId?: string;
   question: string;
   mode: DisclosureMode;
   targetStepId?: string;
+  requestOrigin?: 'analyst' | 'plan_tool';
   regeneration?: boolean;
   contextItems: ContextOption[];
   preferredModel?: string;
@@ -67,7 +68,7 @@ export function ConversationDisclosureDialog({ projectId, id, investigationId, q
     let expiry: number | undefined;
     const command = isPlannedMode ? 'prepare_conversation_turn_v2' : 'prepare_conversation_turn_v1';
     const args = isPlannedMode
-      ? { projectId, id, investigationId, text: question, model, replaceThread, mode, targetStepId }
+      ? { projectId, id, investigationId, text: question, model, replaceThread, mode, targetStepId, requestOrigin }
       : { projectId, id, text: question, model, replaceThread, mode, targetStepId };
     invoke<TurnDisclosure>(command, args)
       .then(disclosure => {
@@ -81,7 +82,7 @@ export function ConversationDisclosureDialog({ projectId, id, investigationId, q
       current = false;
       window.clearTimeout(expiry);
     };
-  }, [projectId, id, investigationId, question, model, replaceThread, mode, targetStepId]);
+  }, [projectId, id, investigationId, question, model, replaceThread, mode, targetStepId, requestOrigin]);
 
   function resetPreview() {
     setPreview(undefined);

@@ -226,6 +226,7 @@ struct Grant {
     evidence: context::EvidenceContext,
     replace: bool,
     mode: ReplyMode,
+    request_origin: RequestOrigin,
     plan_binding: Option<crate::investigation::plan::RequestBinding>,
     step_binding: Option<crate::investigation::plan::StepBinding>,
     progress_binding: Option<crate::investigation::plan::ProgressBinding>,
@@ -395,7 +396,17 @@ fn conversation_markdown_mode_for(project: Option<&Path>, conn: &Connection, pro
     question: &str, omit_history: bool, mode: ReplyMode, target_step_id: Option<&str>,
     investigation_id: Option<&str>) -> Result<(String, bool, context::EvidenceContext)>
 {
+    conversation_markdown_mode_for_origin(project,conn,project_id,id,question,omit_history,mode,target_step_id,
+        investigation_id,RequestOrigin::Analyst)
+}
+
+fn conversation_markdown_mode_for_origin(project: Option<&Path>, conn: &Connection, project_id: &str, id: &str,
+    question: &str, omit_history: bool, mode: ReplyMode, target_step_id: Option<&str>,
+    investigation_id: Option<&str>, request_origin: RequestOrigin) -> Result<(String, bool, context::EvidenceContext)>
+{
     const INTRO: &str = "# DataForge conversation\nReply to the latest user message. Earlier messages are conversation context. Do not use tools.\n\n";
+    const ACTION_INTRO: &str = "# DataForge conversation\nReply to the requested investigation action. Earlier messages are conversation context. Do not use tools.\n\n";
+    let intro = if request_origin == RequestOrigin::PlanTool { ACTION_INTRO } else { INTRO };
     const HISTORY_LIMITATION: &str = "Older conversation messages were omitted to fit the context limit.\n\n";
     fn section(role: &str, text: &str) -> String {
         let mut block = format!("## {role}\n\n");
@@ -410,7 +421,8 @@ fn conversation_markdown_mode_for(project: Option<&Path>, conn: &Connection, pro
 
     let omit_history = omit_history || matches!(mode, ReplyMode::Plan | ReplyMode::Synthesis);
     let (display_question, mut mentioned) = super::mentions::resolve(conn, project_id, question)?;
-    let latest = section("Latest user message", &display_question);
+    let latest = section(if request_origin == RequestOrigin::PlanTool { "Requested investigation action" }
+        else { "Latest user message" }, &display_question);
     let mut synthesis_binding = None;
     let plan_context = if mode == ReplyMode::Plan {
         let binding = if let Some(investigation_id) = investigation_id {
@@ -455,7 +467,7 @@ fn conversation_markdown_mode_for(project: Option<&Path>, conn: &Connection, pro
         ReplyMode::Analyze => ANALYZE_INSTRUCTIONS, ReplyMode::Plan => PLAN_INSTRUCTIONS,
         ReplyMode::StepProposal => STEP_INSTRUCTIONS, ReplyMode::Progress => PROGRESS_INSTRUCTIONS,
         ReplyMode::Synthesis => synthesis::INSTRUCTIONS };
-    let mut size = INTRO.len() + instructions.len() + plan_context.len() + latest.len();
+    let mut size = intro.len() + instructions.len() + plan_context.len() + latest.len();
     if size > CONTEXT_BYTES {
         return Err(error("conversation_context_limit", "The message exceeds the Codex disclosure limit."));
     }
@@ -489,7 +501,7 @@ fn conversation_markdown_mode_for(project: Option<&Path>, conn: &Connection, pro
         }
     }
     let mut markdown = String::with_capacity(size);
-    markdown.push_str(INTRO);
+    markdown.push_str(intro);
     markdown.push_str(instructions);
     markdown.push_str(&plan_context);
     if truncated {
@@ -511,43 +523,44 @@ pub(crate) fn clear_grant() -> Result<()> {
 
 pub(crate) fn prepare(
     active_project: impl FnOnce() -> Result<PathBuf>, project_id: &str, id: &str,
-    text: String, model: String, replace: bool, mode: ReplyMode, target_step_id: Option<String>,
+    text: String, model: String, replace: bool, mode: ReplyMode, target_step_id: Option<String>, request_origin: RequestOrigin,
 ) -> Result<Preview> {
     production_gate()?;
-    prepare_guarded_mode(active_project, project_id, id, text, model, replace, mode, target_step_id,None,None)
+    prepare_guarded_mode(active_project, project_id, id, text, model, replace, mode, target_step_id,None,None,request_origin)
 }
 
 pub(crate) fn prepare_for(
     active_project: impl FnOnce() -> Result<PathBuf>, project_id: &str, id: &str,
     investigation_id: String, text: String, model: String, replace: bool,
-    mode: ReplyMode, target_step_id: Option<String>,
+    mode: ReplyMode, target_step_id: Option<String>, request_origin: RequestOrigin,
 ) -> Result<Preview> {
     production_gate()?;
-    prepare_guarded_mode(active_project,project_id,id,text,model,replace,mode,target_step_id,Some(investigation_id),None)
+    prepare_guarded_mode(active_project,project_id,id,text,model,replace,mode,target_step_id,Some(investigation_id),None,request_origin)
 }
 
 fn prepare_guarded(
     active_project: impl FnOnce() -> Result<PathBuf>, project_id: &str, id: &str,
     text: String, model: String, replace: bool,
 ) -> Result<Preview> {
-    prepare_guarded_mode(active_project, project_id, id, text, model, replace, ReplyMode::Ask, None,None,None)
+    prepare_guarded_mode(active_project, project_id, id, text, model, replace, ReplyMode::Ask, None,None,None,RequestOrigin::Analyst)
 }
 
 /// Scoped preparation reuses the exact bounded payload and evidence assembly path.
 pub(crate) fn prepare_scoped(session: super::grants::ProjectSession, grant_id: String,
     conversation_id: &str, text: String, model: String, replace: bool, mode: ReplyMode,
-    target_step_id: Option<String>, investigation_id: Option<String>) -> Result<Preview> {
+    target_step_id: Option<String>, investigation_id: Option<String>, request_origin: RequestOrigin) -> Result<Preview> {
     production_gate()?;
     let project = session.path().to_path_buf();
     let project_id = session.project_id().to_owned();
     prepare_guarded_mode(|| Ok(project), &project_id,conversation_id,
-        text,model,replace,mode,target_step_id,investigation_id,Some((session,grant_id)))
+        text,model,replace,mode,target_step_id,investigation_id,Some((session,grant_id)),request_origin)
 }
 
 fn prepare_guarded_mode(
     active_project: impl FnOnce() -> Result<PathBuf>, project_id: &str, id: &str,
     text: String, model: String, replace: bool, mode: ReplyMode, target_step_id: Option<String>,
     investigation_id: Option<String>, scoped_request: Option<(super::grants::ProjectSession,String)>,
+    request_origin: RequestOrigin,
 ) -> Result<Preview> {
     let _slot = advisory::acquire_provider()?;
     let project = active_project()?;
@@ -565,6 +578,9 @@ fn prepare_guarded_mode(
     if investigation_id.is_some() && mode.planned_purpose().is_none() {
         return Err(error("plan_binding_invalid","Ask and Analyze cannot inherit a planned investigation."));
     }
+    if request_origin == RequestOrigin::PlanTool && (investigation_id.is_none() || mode.planned_purpose().is_none()) {
+        return Err(error("plan_binding_invalid","Plan activity requires an explicit planned investigation request."));
+    }
     let plan_binding = if mode == ReplyMode::Plan { Some(if let Some(investigation_id) = &investigation_id {
         crate::investigation::plan::request_binding_for(&tx,project_id,id,investigation_id)?
     } else { crate::investigation::plan::request_binding(&tx, project_id, id)? }) } else { None };
@@ -576,8 +592,8 @@ fn prepare_guarded_mode(
             target_step_id.as_deref().ok_or_else(storage_error)?)?
     } else { crate::investigation::plan::step_binding(&tx, project_id, id,
         target_step_id.as_deref().ok_or_else(storage_error)?)? }) } else { None };
-    let (markdown, includes_history, evidence) = conversation_markdown_mode_for(Some(&project), &tx, project_id, id, &text,
-        replace, mode, target_step_id.as_deref(),investigation_id.as_deref())?;
+    let (markdown, includes_history, evidence) = conversation_markdown_mode_for_origin(Some(&project), &tx, project_id, id, &text,
+        replace, mode, target_step_id.as_deref(),investigation_id.as_deref(),request_origin)?;
     if let Some(binding) = &progress_binding {
         let mut selected_result = false;
         for (_,execution,_,_) in &binding.completed {
@@ -614,7 +630,7 @@ fn prepare_guarded_mode(
     if state.closing { return Err(provider_error()); }
     state.grant = Some(Grant { token, project, project_id: project_id.into(), conversation_id: id.into(),
         expires: Instant::now() + GRANT_TTL, text, model, identity, markdown, evidence, replace, mode,
-        plan_binding, step_binding, progress_binding, scoped });
+        plan_binding, step_binding, progress_binding, scoped, request_origin });
     Ok(preview)
 }
 
@@ -656,9 +672,12 @@ fn claim(grant: &Grant) -> Result<()> {
     let id = &grant.conversation_id;
     summary(&tx, &grant.project_id, id)?;
     let planned = grant.planned_identity()?;
-    let (markdown, _, evidence) = conversation_markdown_mode_for(Some(&grant.project), &tx, &grant.project_id, id,
+    if grant.request_origin == RequestOrigin::PlanTool && planned.is_none() {
+        return Err(error("plan_binding_invalid","Plan activity requires an explicit planned investigation request."));
+    }
+    let (markdown, _, evidence) = conversation_markdown_mode_for_origin(Some(&grant.project), &tx, &grant.project_id, id,
         &grant.text, grant.replace, grant.mode, grant.step_binding.as_ref().map(|step| step.step_id.as_str()),
-        planned.as_ref().map(|(investigation,_,_)| investigation.as_str()))?;
+        planned.as_ref().map(|(investigation,_,_)| investigation.as_str()),grant.request_origin)?;
     if markdown != grant.markdown || evidence != grant.evidence {
         return Err(consent_required());
     }
@@ -684,10 +703,10 @@ fn claim(grant: &Grant) -> Result<()> {
     ensure_capacity(&tx, id)?;
     let turn = grant.token.to_string();
     tx.execute(
-        "INSERT INTO conversation_turns(id,conversation_id,sequence,status,created_at,updated_at)
-         SELECT ?1,?2,COALESCE(MAX(sequence),0)+1,'running',?3,?3
+        "INSERT INTO conversation_turns(id,conversation_id,sequence,status,created_at,updated_at,request_origin,purpose,request_text,payload_snapshot)
+         SELECT ?1,?2,COALESCE(MAX(sequence),0)+1,'running',?3,?3,?4,?5,?6,?7
          FROM conversation_turns WHERE conversation_id=?2",
-        params![turn,id,now()],
+        params![turn,id,now(),grant.request_origin.as_str(),grant.mode.purpose(),grant.text,grant.markdown],
     ).map_err(|_| storage_error())?;
     if let Some((investigation,revision,digest)) = &planned {
         let payload_hash = format!("{:x}",Sha256::digest(grant.markdown.as_bytes()));
@@ -704,7 +723,9 @@ fn claim(grant: &Grant) -> Result<()> {
                 payload:&grant.markdown,evidence_digest:&scoped.evidence_digest })?;
     }
     context::pin(&tx, &turn, &evidence)?;
-    insert_message(&tx, id, &turn, "user", &grant.text)?;
+    if grant.request_origin == RequestOrigin::Analyst {
+        insert_message(&tx, id, &turn, "user", &grant.text)?;
+    }
     context::clear_after_pin(&tx, id)?;
     tx.execute("UPDATE conversations SET updated_at=?1 WHERE id=?2", params![now(),id])
         .map_err(|_| storage_error())?;
@@ -968,6 +989,133 @@ mod tests {
     use super::*;
     use serde_json::json;
     mod synthesis_tests { include!("conversation_synthesis_tests.rs"); }
+
+    #[test]
+    fn cp6_inline_objective_saves_exact_message_snapshot_and_idempotent_identity() {
+        let (root,grant) = setup();
+        let csv = root.join("objective.csv");
+        fs::write(&csv,"category,amount\nA,7\n").unwrap();
+        let dataset = crate::register_csv_inner(&grant.project,csv.to_str().unwrap()).unwrap();
+        let selection = context::Selection::Dataset { id:dataset.id.clone() };
+        context::set(&grant.project,&grant.project_id,&grant.conversation_id,vec![selection.clone()]).unwrap();
+        context::persistent::add(&grant.project,&grant.project_id,&grant.conversation_id,selection,0).unwrap();
+        let message = format!("  Compare @{{dataset:{}|6f626a6563746976652e637376}}\nKeep this exact objective.  ",dataset.id);
+        let message_id = Uuid::new_v4().to_string();
+        let plan = crate::investigation::plan::create_in_conversation_with_message(&grant.project,&grant.project_id,
+            &grant.conversation_id,"Objective",&message,Some(&message_id)).unwrap();
+        let same = crate::investigation::plan::create_in_conversation_with_message(&grant.project,&grant.project_id,
+            &grant.conversation_id,"Objective",&message,Some(&message_id)).unwrap();
+        assert_eq!(same,plan);
+        assert_eq!(crate::investigation::plan::create_in_conversation_with_message(&grant.project,&grant.project_id,
+            &grant.conversation_id,"Objective","Changed body",Some(&message_id)).unwrap_err().code,"conversation_message_conflict");
+        let saved = open(&grant.project,&grant.project_id,&grant.conversation_id).unwrap();
+        assert_eq!(saved.messages.len(),1);
+        assert_eq!(saved.messages[0].text,message);
+        assert_eq!(saved.messages[0].id,message_id);
+        assert_eq!(saved.messages[0].turn_id,message_id);
+        assert_eq!(saved.turns[0].purpose,"investigation_objective");
+        assert_eq!(saved.turns[0].request_origin,RequestOrigin::Analyst);
+        let pins = serde_json::to_value(context::get_pins(&grant.project,&grant.project_id,&grant.conversation_id,&message_id).unwrap()).unwrap();
+        assert_eq!(pins.as_array().unwrap().len(),1);
+        assert_eq!(context::get(&grant.project,&grant.project_id,&grant.conversation_id).unwrap().len(),1);
+        fs::write(&csv,"category,amount\nA,99\n").unwrap();
+        crate::open_project_inner(grant.project.to_str().unwrap()).unwrap();
+        assert_eq!(open(&grant.project,&grant.project_id,&grant.conversation_id).unwrap().messages[0].text,message);
+        assert_eq!(serde_json::to_value(context::get_pins(&grant.project,&grant.project_id,&grant.conversation_id,&message_id).unwrap()).unwrap(),pins);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn cp6_objective_validation_rolls_back_investigation_and_message_together() {
+        let (root,grant) = setup();
+        assert_eq!(crate::investigation::plan::create_in_conversation_with_message(&grant.project,&grant.project_id,
+            &grant.conversation_id,"Objective","A valid objective",Some("not-a-uuid")).unwrap_err().code,"invalid_message_id");
+        let conn = connected(&grant.project,&grant.project_id).unwrap();
+        assert_eq!(conn.query_row::<i64,_,_>("SELECT COUNT(*) FROM investigation_plans WHERE conversation_id=?1",
+            [&grant.conversation_id],|r|r.get(0)).unwrap(),0);
+        assert!(open(&grant.project,&grant.project_id,&grant.conversation_id).unwrap().messages.is_empty());
+        drop(conn);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn cp6_plan_tool_activity_has_durable_origin_without_fabricated_message() {
+        for terminal in ["completed","failed","cancelled"] {
+            let (root,mut grant,_) = synthetic_plan(true);
+            grant.request_origin = RequestOrigin::PlanTool;
+            assert_eq!(claim(&grant).unwrap_err().code,"conversation_consent_required");
+            let conn = connected(&grant.project,&grant.project_id).unwrap();
+            (grant.markdown,_,grant.evidence) = conversation_markdown_mode_for_origin(Some(&grant.project),&conn,
+                &grant.project_id,&grant.conversation_id,&grant.text,grant.replace,grant.mode,None,
+                Some(&grant.plan_binding.as_ref().unwrap().investigation_id),grant.request_origin).unwrap();
+            assert!(grant.markdown.contains("## Requested investigation action"));
+            assert!(!grant.markdown.contains("## Latest user message"));
+            drop(conn);
+            claim(&grant).unwrap();
+            let pending = open(&grant.project,&grant.project_id,&grant.conversation_id).unwrap();
+            assert!(pending.messages.is_empty());
+            assert_eq!(pending.turns[0].request_origin,RequestOrigin::PlanTool);
+            assert_eq!(pending.turns[0].purpose,"plan");
+            let snapshot = |conn: &Connection| conn.query_row::<(String,String),_,_>(
+                "SELECT request_text,payload_snapshot FROM conversation_turns WHERE id=?1 AND conversation_id=?2",
+                params![grant.token.to_string(),grant.conversation_id],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
+            let conn = connected(&grant.project,&grant.project_id).unwrap();
+            assert_eq!(snapshot(&conn),(grant.text.clone(),grant.markdown.clone()));
+            drop(conn);
+            let saved = match terminal {
+                "completed" => finish(&grant,Ok(plan_response(None))).unwrap(),
+                "failed" => finish(&grant,Err(error("audit_advisory_provider_failed","Synthetic failure"))).unwrap(),
+                _ => {
+                    mark_stop(&grant.project,&grant.project_id,&grant.conversation_id,&grant.token.to_string()).unwrap();
+                    finish(&grant,Err(error("audit_advisory_cancelled","Synthetic cancellation"))).unwrap()
+                }
+            };
+            assert!(saved.messages.iter().all(|m| matches!(m.role,MessageRole::Assistant)));
+            assert_eq!(serde_json::to_value(&saved.turns[0]).unwrap()["status"],terminal);
+            crate::open_project_inner(grant.project.to_str().unwrap()).unwrap();
+            let reopened = open(&grant.project,&grant.project_id,&grant.conversation_id).unwrap();
+            assert_eq!(reopened.turns[0].request_origin,RequestOrigin::PlanTool);
+            assert_eq!(serde_json::to_value(&reopened.turns[0]).unwrap()["status"],terminal);
+            let conn = connected(&grant.project,&grant.project_id).unwrap();
+            assert_eq!(snapshot(&conn),(grant.text.clone(),grant.markdown.clone()));
+            drop(conn);
+            let _ = fs::remove_dir_all(root);
+        }
+        let (root,mut ordinary) = setup();
+        ordinary.request_origin = RequestOrigin::PlanTool;
+        assert_eq!(claim(&ordinary).unwrap_err().code,"plan_binding_invalid");
+        assert!(open(&ordinary.project,&ordinary.project_id,&ordinary.conversation_id).unwrap().turns.is_empty());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn cp6_schema32_migration_preserves_existing_messages_and_evidence() {
+        let (root,grant) = setup();
+        claim(&grant).unwrap();
+        finish(&grant,Ok("Saved answer".into())).unwrap();
+        let before = open(&grant.project,&grant.project_id,&grant.conversation_id).unwrap();
+        let conn = connected(&grant.project,&grant.project_id).unwrap();
+        conn.execute_batch("DROP INDEX investigation_plan_origin_turn;
+            ALTER TABLE investigation_plans DROP COLUMN origin_turn_id;
+            ALTER TABLE conversation_turns DROP COLUMN request_origin;
+            ALTER TABLE conversation_turns DROP COLUMN purpose;
+            ALTER TABLE conversation_turns DROP COLUMN payload_snapshot;
+            ALTER TABLE conversation_turns DROP COLUMN request_text;
+            PRAGMA user_version=32;").unwrap();
+        drop(conn);
+        crate::open_project_inner(grant.project.to_str().unwrap()).unwrap();
+        let after = open(&grant.project,&grant.project_id,&grant.conversation_id).unwrap();
+        assert_eq!(serde_json::to_value(before.messages).unwrap(),serde_json::to_value(after.messages).unwrap());
+        assert_eq!(after.turns[0].request_origin,RequestOrigin::Analyst);
+        assert_eq!(after.turns[0].purpose,"ask");
+        assert!(matches!(after.turns[0].status,TurnStatus::Completed));
+        let conn = connected(&grant.project,&grant.project_id).unwrap();
+        assert_eq!(conn.query_row::<(Option<String>,Option<String>),_,_>(
+            "SELECT request_text,payload_snapshot FROM conversation_turns WHERE id=?1",[grant.token.to_string()],
+            |r|Ok((r.get(0)?,r.get(1)?))).unwrap(),(None,None));
+        drop(conn);
+        let _ = fs::remove_dir_all(root);
+    }
 
     fn attach_scoped(grant: &mut Grant, claim_limit: i64) -> super::super::grants::ProjectSession {
         let session = super::super::grants::ProjectSession::new(grant.project.clone(),grant.project_id.clone());
@@ -1318,7 +1466,7 @@ mod tests {
         assert_ne!(first,ordinary_owner);
         for blocked in [ReplyMode::Ask, ReplyMode::Analyze] {
             let err = prepare_for(|| Ok(grant.project.clone()),&grant.project_id,&conversation,
-                first.clone(),"Check".into(),"gpt-5.4".into(),false,blocked,None).err().unwrap();
+                first.clone(),"Check".into(),"gpt-5.4".into(),false,blocked,None,RequestOrigin::Analyst).err().unwrap();
             assert_eq!(err.code,"plan_binding_invalid");
         }
         assert_eq!(open(&grant.project,&grant.project_id,&conversation).unwrap().summary.investigation_id,ordinary_owner);
@@ -1938,7 +2086,7 @@ mod tests {
         let follow_up = Grant { token:Uuid::new_v4(), text:"Interpret the two grouped totals and their combined amount.".into(),
             markdown, evidence:context, replace:false, expires:Instant::now()+GRANT_TTL,
             project:grant.project.clone(), project_id:grant.project_id.clone(), conversation_id:grant.conversation_id.clone(),
-            model:grant.model.clone(), identity:grant.identity.clone(), mode:ReplyMode::Ask, plan_binding:None, step_binding:None, progress_binding:None, scoped:None };
+            model:grant.model.clone(), identity:grant.identity.clone(), mode:ReplyMode::Ask, plan_binding:None, step_binding:None, progress_binding:None, scoped:None, request_origin:RequestOrigin::Analyst };
         claim(&follow_up).unwrap();
         let interpretation = format!("Category A totals 18 and B totals 2; combined amount 20 [{citation}].");
         let saved = finish(&follow_up,Ok(interpretation.clone())).unwrap();
@@ -2495,7 +2643,7 @@ mod tests {
             conversation_id: chat.summary.id, expires: Instant::now() + GRANT_TTL,
             text, model: "synthetic".into(),
             identity: ConversationIdentity { harness: "fixture".into(), account: [1; 32] },
-            markdown, evidence: context::EvidenceContext::default(), replace: false, mode: ReplyMode::Ask, plan_binding:None, step_binding:None, progress_binding:None, scoped:None,
+            markdown, evidence: context::EvidenceContext::default(), replace: false, mode: ReplyMode::Ask, plan_binding:None, step_binding:None, progress_binding:None, scoped:None, request_origin:RequestOrigin::Analyst,
         })
     }
 
