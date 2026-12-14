@@ -201,10 +201,7 @@ pub(super) fn propose_bound_in_tx(tx: &rusqlite::Transaction<'_>, project: &Path
         crate::investigation::plan::require_step_binding(tx,project_id,conversation_id,binding)?;
         crate::investigation::plan::require_new_artifact_turn(tx,project_id,conversation_id,turn_id,
             &binding.investigation_id,&binding.revision_id,&binding.revision_digest)?;
-        let open: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM conversation_proposals WHERE planned_step_id=?1
-            AND (status IN ('pending','approved') OR run_status IN ('claimed','running','cancel_requested','succeeded')))",
-            [&binding.step_id], |r| r.get(0)).map_err(|_| storage_error())?;
-        if open { return Err(error("plan_step_proposal_exists", "This step already has an active or completed proposal.")); }
+        crate::investigation::plan::require_available_proposal_slot(tx, binding)?;
     } else if crate::investigation::plan::is_managed(tx,&conversation.investigation_id)? {
         return Err(error("plan_authority_required","Ordinary Ask or Analyze cannot create a planned operation."));
     }

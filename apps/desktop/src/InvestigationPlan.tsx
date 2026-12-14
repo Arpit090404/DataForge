@@ -22,6 +22,17 @@ export type Recommendation = { id: string; turn_id: string; revision_id: string;
   draft_id: string | null; status: 'pending' | 'accepted' | 'rejected' | 'invalidated'; created_at: string };
 export type Synthesis = { id: string; turn_id: string; revision_id: string; created_at: string;
   status: 'draft' | 'accepted' | 'superseded'; complete: boolean; sufficient: boolean; evidence_ids: string[] };
+
+export function CompleteInvestigation({ busy, onComplete }: { busy: boolean; onComplete: () => Promise<void> }) {
+  const [confirming, setConfirming] = useState(false);
+  return <>
+    <Button type="button" size="small" variant="secondary" disabled={busy} onClick={() => setConfirming(true)}>Complete investigation</Button>
+    <ConfirmationDialog open={confirming} title="Accept synthesis and complete investigation?"
+      description="Confirm that you reviewed the findings, calculations, citations and limitations. The investigation will become read-only. Any pending drafts, recommendations and unused operations will close."
+      confirmLabel="Confirm completion" busy={busy} onCancel={() => setConfirming(false)}
+      onConfirm={() => { void onComplete().then(() => setConfirming(false)); }}/>
+  </>;
+}
 export type PlanHeader = {
   schema_version: 1;
   investigation_id: string;
@@ -49,6 +60,7 @@ export function useInvestigationPlans(projectId?: string, conversationId?: strin
   const [error, setError] = useState<{ investigationId?: string; synthesisId?: string; message: string } | null>(null);
   const [errorContext, setErrorContext] = useState('');
   const [revision, setRevision] = useState(0);
+  const [refreshingMutation, setRefreshingMutation] = useState(false);
   const [mutationRevision, setMutationRevision] = useState(0);
   const contextKey = `${projectId ?? ''}/${conversationId ?? ''}`;
   const [loadedContext, setLoadedContext] = useState('');
@@ -78,6 +90,7 @@ export function useInvestigationPlans(projectId?: string, conversationId?: strin
       setError(null);
       busyRef.current = false;
       setBusy(false);
+      setRefreshingMutation(false);
     }
     let live = true;
     void (async () => {
@@ -87,6 +100,7 @@ export function useInvestigationPlans(projectId?: string, conversationId?: strin
         if (!headers.length) {
           setEntries([]);
           setLoadedContext(contextKey);
+          setRefreshingMutation(false);
           setError(null);
           return;
         }
@@ -102,11 +116,13 @@ export function useInvestigationPlans(projectId?: string, conversationId?: strin
           entry.state.conversation_id !== conversationId)) throw Error('Investigation identity mismatch. Reload the conversation.');
         setEntries(loaded);
         setLoadedContext(contextKey);
+        setRefreshingMutation(false);
         setError(null);
       } catch (cause) {
         if (!live || gen !== loadGeneration.current || currentContext.current !== contextKey) return;
         setEntries([]);
         setLoadedContext('');
+        setRefreshingMutation(false);
         setErrorContext(contextKey);
         setError({ message: conversationError(cause) });
       }
@@ -120,7 +136,7 @@ export function useInvestigationPlans(projectId?: string, conversationId?: strin
   }
 
   async function mutate(investigationId: string, command: string, args: Record<string, unknown>) {
-    if (!projectId || !conversationId || busyRef.current) return false;
+    if (!projectId || !conversationId || busyRef.current || refreshingMutation) return false;
     const target = loadedContext === contextKey && entries.find(entry => entry.state.investigation_id === investigationId);
     if (!target || !target.header.active || target.state.investigation_status === 'archived' || target.state.investigation_status === 'completed') {
       return false;
@@ -138,7 +154,7 @@ export function useInvestigationPlans(projectId?: string, conversationId?: strin
       }
       if (currentContext.current !== expectedContext || contextEpoch.current !== expectedEpoch) return false;
       setMutationRevision(value => value + 1);
-      setLoadedContext('');
+      setRefreshingMutation(true);
       refresh();
       return true;
     } catch (cause) {
@@ -160,7 +176,7 @@ export function useInvestigationPlans(projectId?: string, conversationId?: strin
   const activeEntry = visibleEntries.find(entry =>
     entry.header.active && entry.state.investigation_status !== 'archived' && entry.state.investigation_status !== 'completed');
 
-  return { entries: visibleEntries, activeEntry, busy, error: errorContext === contextKey ? error : null,
+  return { entries: visibleEntries, activeEntry, busy: busy || refreshingMutation, error: errorContext === contextKey ? error : null,
     refresh, mutate, mutationRevision, ready: loadedContext === contextKey };
 }
 

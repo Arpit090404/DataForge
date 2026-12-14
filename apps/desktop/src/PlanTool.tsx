@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
 import { ArrowUpRight, ChartNoAxesColumn, ChevronDown, Circle, CircleAlert, CircleCheck, CircleDot, Ellipsis, Plus } from 'lucide-react';
-import type { PlanEntry, useInvestigationPlans } from './InvestigationPlan';
+import { CompleteInvestigation, type PlanEntry, type useInvestigationPlans } from './InvestigationPlan';
 import { ProposalRequestDetails, type useChatProposals } from './ChatProposal';
-import type { useChatContext } from './chatContext';
+import type { useChatContext, usePersistentChatContext } from './chatContext';
 import { Button, IconButton } from './components/ui/button';
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from './components/ui/accordion';
 import { Select, SelectContent, SelectItem, SelectRoot, SelectTrigger } from './components/ui/select';
@@ -10,23 +10,32 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from './component
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from './components/ui/dropdown-menu';
 import { Progress, ProgressLabel } from './components/ui/progress';
 import { Spinner } from './components/ui/spinner';
+import { Item, ItemActions, ItemContent } from './components/ui/item';
+import { TraceLine, TraceTitle } from './components/ui/trace';
 import { MentionText } from './chatMentions';
 
 type PlanToolProps = {
   plans: ReturnType<typeof useInvestigationPlans>;
   proposals: ReturnType<typeof useChatProposals>;
   context: ReturnType<typeof useChatContext>;
+  persistent: ReturnType<typeof usePersistentChatContext>;
   datasets: { id: string; name: string }[];
   onProposal: (investigationId: string, stepId: string, revisionId: string, proposalId: string) => void;
   onSynthesis: (investigationId: string, synthesisId: string) => void;
   onAction: (action: Omit<PlanToolAction, 'serial'>) => void;
   onSelectResult: (executionId: string) => void;
-  onUseResultsOnly: () => void;
+  request?: PlanToolRequest;
+  onStopRequest: () => void;
   blocked?: boolean;
 };
 
 export type PlanToolAction = { serial: number; investigationId: string; revisionId?: string; kind: 'plan' | 'step_proposal' | 'progress' | 'synthesis'; stepId?: string; title?: string };
+export type PlanRequestState = { text: string; error?: boolean; stoppable?: boolean };
+export type PlanToolRequest = PlanToolAction & PlanRequestState;
 
+export function planRequestLabel(kind: PlanToolAction['kind']) {
+  return { plan: 'Requesting plan…', step_proposal: 'Requesting operation…', progress: 'Evaluating progress…', synthesis: 'Requesting synthesis…' }[kind];
+}
 // These labels are for scanning. The original title is kept in details and in the operation request.
 function stepLabel(title: string) {
   const summary = title.split(/\r?\n|;|[.!?]\s/)[0]
@@ -36,7 +45,7 @@ function stepLabel(title: string) {
   return words.length > 8 ? `${words.slice(0, 8).join(' ')}…` : summary || title;
 }
 
-export function PlanTool({ plans, proposals, context, datasets, onProposal, onSynthesis, onAction, onSelectResult, onUseResultsOnly, blocked = false }: PlanToolProps) {
+export function PlanTool({ plans, proposals, context, persistent, datasets, onProposal, onSynthesis, onAction, onSelectResult, request, onStopRequest, blocked = false }: PlanToolProps) {
   const [selectedId, setSelectedId] = useState<string>();
   const entry = plans.entries.find(item => item.state.investigation_id === selectedId)
     ?? plans.activeEntry ?? plans.entries.at(-1);
@@ -54,14 +63,15 @@ export function PlanTool({ plans, proposals, context, datasets, onProposal, onSy
             {header.active ? 'Current investigation' : `History · ${header.title}`}
           </option>)}
         </Select>}
-        <PlanDetails key={entry.state.investigation_id} entry={entry} plans={plans} proposals={proposals} context={context}
+        <PlanDetails key={entry.state.investigation_id} entry={entry} plans={plans} proposals={proposals} context={context} persistent={persistent}
           busy={plans.busy || blocked} datasets={datasets} onProposal={onProposal} onSynthesis={onSynthesis} onAction={onAction}
-          onSelectResult={onSelectResult} onUseResultsOnly={onUseResultsOnly}/>
+          onSelectResult={onSelectResult} request={request?.investigationId === entry.state.investigation_id ? request : undefined}
+          onStopRequest={onStopRequest}/>
       </>}
   </section>;
 }
 
-function PlanDetails({ entry, plans, proposals, context, busy, datasets, onProposal, onSynthesis, onAction, onSelectResult, onUseResultsOnly }: {
+function PlanDetails({ entry, plans, proposals, context, persistent, busy, datasets, onProposal, onSynthesis, onAction, onSelectResult, request, onStopRequest }: {
   entry: PlanEntry; busy: boolean;
 } & Omit<PlanToolProps, 'blocked'>) {
   const { state, header, investigation } = entry;
@@ -71,6 +81,8 @@ function PlanDetails({ entry, plans, proposals, context, busy, datasets, onPropo
   const revision = state.revisions.find(item => item.id === versionId) ?? (proposed ? undefined : current);
   const draft = revision ? undefined : proposed;
   const version = revision ?? draft;
+  const pendingRecommendation = state.recommendations?.find(item => item.revision_id === current?.id && item.status === 'pending');
+  const draftNeedsDecision = !!draft && pendingRecommendation?.draft_id === draft.id;
   const historical = !header.active || !!revision && revision.id !== current?.id;
   const statuses = new Map(investigation?.plan_steps.map(step => [step.id, step.status]));
   const steps = revision ? revision.steps.map(step => ({
@@ -82,24 +94,41 @@ function PlanDetails({ entry, plans, proposals, context, busy, datasets, onPropo
   const done = steps.filter(step => step.status === 'succeeded').length;
   const remaining = (limit: number, used: number) => Math.max(0, limit - used);
   const editable = header.active && !['archived', 'completed'].includes(state.investigation_status);
-  const canPlanRequest = editable && !busy && !historical && !draft && state.model_requests_used < state.model_requests_limit;
+  const canPlanRequest = editable && !busy && !historical && !draft && !pendingRecommendation && context.ready &&
+    persistent.ready && !persistent.busy && state.model_requests_used < state.model_requests_limit;
   const canRequest = canPlanRequest && !state.objective_stale;
-  const hasSelectedResult = !!context.value?.selected.some(item => item.selection.kind === 'analytical_result');
-  const hasOtherContext = !!context.value?.selected.some(item => item.selection.kind !== 'analytical_result');
+  const selections = [...(context.value?.selected ?? []), ...(persistent.value?.selected.filter(item => item.current_status === 'current') ?? [])]
+    .map(item => item.selection);
+  const savedResults = proposals.items.filter(item => item.investigation_id === state.investigation_id &&
+    !!item.planned_step_id && current?.steps.some(step => step.step_id === item.planned_step_id) &&
+    statuses.get(item.planned_step_id) === 'succeeded' && item.run_status === 'succeeded' && !!item.execution_id);
+  const hasSelectedResult = selections.some(item => item.kind === 'analytical_result' &&
+    savedResults.some(result => item.id === result.execution_id || item.id === result.result_id));
   const next = editable && !draft && !historical ? steps.find(step =>
     ['authorized', 'running', 'cancel_requested'].includes(step.status)) ?? steps.find(step =>
     ['awaiting_review', 'failed', 'cancelled', 'interrupted'].includes(step.status) &&
     step.dependencies.every(id => statuses.get(id) === 'succeeded')) : undefined;
-  const [openStep, setOpenStep] = useState<string>();
-  useEffect(() => { if (next?.id) setOpenStep(next.id); }, [next?.id]);
+  const [openStep, setOpenStep] = useState<string | undefined>(next?.id);
+  useEffect(() => {
+    if (next?.id) setOpenStep(next.id);
+  }, [next?.id]);
   const selectedLabel = draft ? 'Proposed draft' : `Revision ${revision?.version ?? '—'}`;
   const choices = [...(proposed ? [{ value: proposed.id, label: 'Proposed draft' }] : []),
     ...[...state.revisions].reverse().map(item => ({ value: item.id, label: `Revision ${item.version}` }))];
   const canSuggestPlan = canPlanRequest && state.revisions.length < state.revisions_limit;
-  const canEvaluate = done > 0 && canRequest;
-  const resultsOnly = editable && !historical && hasSelectedResult && hasOtherContext;
+  const canEvaluate = done > 0 && canRequest && proposals.ready;
+  const nextResult = savedResults.at(-1)?.execution_id;
+  const reviewedSynthesis = state.syntheses?.filter(item => item.revision_id === current?.id &&
+    item.complete && item.sufficient && item.status === 'draft').at(-1);
+  const evidenceAction = (kind: 'progress' | 'synthesis') => onAction({ investigationId: state.investigation_id, revisionId: current?.id, kind });
   const suggestPlan = () => onAction({ investigationId: state.investigation_id, revisionId: current?.id, kind: 'plan' });
   const requestLimit = remaining(state.model_requests_limit, state.model_requests_used);
+  const requestFeedback = request && !historical ? <div className="plan-tool-actions" data-slot="plan-request-status">
+    <span className={request.error ? 'inline-error' : 'plan-tool-progress-label'} role={request.error ? 'alert' : 'status'}>
+      {request.text}
+    </span>
+    {request.stoppable && <Button variant="ghost" size="small" onClick={onStopRequest}>Stop request</Button>}
+  </div> : null;
 
   return <>
     <div>
@@ -110,6 +139,7 @@ function PlanDetails({ entry, plans, proposals, context, busy, datasets, onPropo
     {plans.error?.investigationId === state.investigation_id && <p className="inline-error" role="alert">{plans.error.message}</p>}
     {proposals.error && <p className="inline-error" role="alert">{proposals.error}</p>}
     {context.error && <p className="inline-error" role="alert">{context.error}</p>}
+    {(!request?.stepId || request.stepId !== openStep || !steps.some(step => step.id === openStep)) && requestFeedback}
     {(choices.length > 0 || editable && !!version) && <div className="plan-tool-toolbar">
     {choices.length > 0 && <SelectRoot items={choices} value={version?.id ?? null}
       onValueChange={value => { if (value) setVersionId(value === (proposed ?? current)?.id ? undefined : value); }}>
@@ -121,21 +151,18 @@ function PlanDetails({ entry, plans, proposals, context, busy, datasets, onPropo
         </SelectItem>)}
       </SelectContent>
     </SelectRoot>}
-    {version && !draft && (canSuggestPlan || canEvaluate || resultsOnly) && <DropdownMenu>
+    {version && !draft && (canSuggestPlan || canEvaluate) && <DropdownMenu>
       <DropdownMenuTrigger render={<Button type="button" variant="icon" aria-label="Plan tool actions" title="Plan actions"/>}><Ellipsis aria-hidden="true"/></DropdownMenuTrigger>
       <DropdownMenuContent className="plan-tool-action-menu">
         {canSuggestPlan && <DropdownMenuItem onClick={suggestPlan}>Suggest plan</DropdownMenuItem>}
         {canEvaluate && <>
-          <DropdownMenuItem disabled={!hasSelectedResult} onClick={() => onAction({ investigationId: state.investigation_id,
-            revisionId: current?.id, kind: 'progress' })}>Evaluate progress</DropdownMenuItem>
-          <DropdownMenuItem disabled={!hasSelectedResult || hasOtherContext} onClick={() => onAction({ investigationId: state.investigation_id,
-            revisionId: revision?.id, kind: 'synthesis' })}>Request synthesis</DropdownMenuItem>
+          <DropdownMenuItem disabled={!hasSelectedResult} onClick={() => evidenceAction('progress')}>Evaluate progress</DropdownMenuItem>
+          <DropdownMenuItem disabled={!hasSelectedResult} onClick={() => evidenceAction('synthesis')}>Request synthesis</DropdownMenuItem>
         </>}
-        {resultsOnly && <DropdownMenuItem disabled={busy} onClick={onUseResultsOnly}>Keep only selected results</DropdownMenuItem>}
       </DropdownMenuContent>
     </DropdownMenu>}
     </div>}
-    {draft && editable && <div className="plan-tool-draft-actions" aria-label="Review proposed plan">
+    {draft && editable && !draftNeedsDecision && <div className="plan-tool-draft-actions" aria-label="Review proposed plan">
       <p className="inspector-hint">{draft.input.reason}</p>
       <div className="plan-tool-actions">
         <Button variant="ghost" size="small" disabled={busy} onClick={() => void plans.mutate(state.investigation_id,
@@ -155,13 +182,14 @@ function PlanDetails({ entry, plans, proposals, context, busy, datasets, onPropo
           </Progress>}
         <Accordion className="plan-tool-steps" value={openStep ? [openStep] : []}
           onValueChange={value => setOpenStep(value[0])}>
-          {steps.map((step, index) => {
+          {steps.map(step => {
             const dependencies = steps.filter(prior => step.dependencies.includes(prior.id));
             const related = revision ? proposals.items.filter(item => item.investigation_id === state.investigation_id &&
-              item.plan_revision_id === revision.id && item.planned_step_id === step.id) : [];
+              item.planned_step_id === step.id && (item.plan_revision_id === revision.id ||
+                !historical && step.status === 'succeeded' && item.run_status === 'succeeded')) : [];
             const activeProposal = related.some(item => item.status === 'pending' ||
               item.status === 'approved' && (!item.run_status || ['claimed', 'running', 'cancel_requested', 'succeeded'].includes(item.run_status)));
-            const canRun = editable && !historical && !draft && !busy && !proposals.busy;
+            const canRun = editable && !historical && !draft && !busy && !proposals.busy && !state.objective_stale;
             const label = stepLabel(step.title);
             const failed = ['failed', 'cancelled', 'interrupted'].includes(step.status);
             const working = ['running', 'cancel_requested'].includes(step.status);
@@ -176,30 +204,53 @@ function PlanDetails({ entry, plans, proposals, context, busy, datasets, onPropo
                 </span>
               </AccordionTrigger>
               <AccordionContent>
-                {next?.id === step.id && canRequest && !activeProposal &&
+                {request?.stepId === step.id && requestFeedback}
+                {next?.id === step.id && canRequest && proposals.ready && !activeProposal &&
                   ['awaiting_review', 'failed', 'cancelled', 'interrupted'].includes(step.status) && <Button variant="secondary" size="small"
                     className="plan-tool-primary" onClick={() => onAction({ investigationId: state.investigation_id, revisionId: version.id,
                       kind: 'step_proposal', stepId: step.id, title: step.title })}><CircleDot aria-hidden="true"/>Suggest operation</Button>}
                 {related.map(proposal => {
-                  const selected = !!proposal.execution_id && context.value?.selected.some(item =>
-                    item.selection.kind === 'analytical_result' && item.selection.id === proposal.execution_id);
+                  const selected = !!proposal.execution_id && selections.some(item =>
+                    item.kind === 'analytical_result' && (item.id === proposal.execution_id || item.id === proposal.result_id));
+                  const recommendation = state.recommendations?.find(item => item.proposal_id === proposal.id);
+                  const reviewable = canRun && (!recommendation || recommendation.status === 'accepted');
                   return <div key={proposal.id} className="plan-tool-proposal" data-proposal-id={proposal.id}>
-                    {proposal.status === 'pending' && (!historical && editable
-                      ? <Button variant="ghost" size="small" className="plan-tool-ghost" onClick={() => onProposal(state.investigation_id, step.id, version.id, proposal.id)}>
-                          <Spinner aria-hidden="true"/> Review approval <ArrowUpRight aria-hidden="true"/>
-                        </Button>
-                      : <span className="plan-tool-progress-label">Awaiting approval</span>)}
+                    {proposal.status === 'pending' && <>
+                      <span className="plan-tool-progress-label">{recommendation?.status === 'pending' ? 'Review recommendation first' : 'Awaiting approval'}</span>
+                      {!historical && editable && <>
+                        <Item size="xs" variant="muted"><ItemContent className="min-w-0">
+                          <p className="plan-tool-proposal-title">{proposal.request.kind === 'rows' ? 'View rows' : 'Grouped summary'}</p>
+                          <p className="plan-tool-step-outcome">{datasets.find(dataset => dataset.id === proposal.dataset_id)?.name ?? proposal.dataset_id}</p>
+                          {!!proposal.request.group_by.length && <p className="plan-tool-step-outcome">
+                            Group by {proposal.request.group_by.map(column => column.replaceAll('_', ' ')).join(', ')}
+                          </p>}
+                          {proposal.request.aggregations.map(aggregation => <p key={aggregation.alias} className="plan-tool-step-outcome">
+                            {aggregation.op.replaceAll('_', ' ')} {aggregation.column?.replaceAll('_', ' ') ?? 'rows'}
+                          </p>)}
+                        </ItemContent></Item>
+                        <ItemActions className="plan-tool-actions">
+                          <Button variant="ghost" size="small" disabled={!reviewable} onClick={() => void proposals.decide(proposal, false)}>Reject</Button>
+                          <Button variant="secondary" size="small" disabled={!reviewable} onClick={() => void proposals.decide(proposal, true)}>Approve operation</Button>
+                        </ItemActions>
+                      </>}
+                    </>}
+                    {proposal.status === 'approved' && !proposal.run_status && !historical && !proposals.runningId &&
+                      <span className="plan-tool-progress-label" role="status">Approved</span>}
                     {proposal.status === 'approved' && !proposal.run_status && canRun &&
                       <Button variant="secondary" size="small" className="plan-tool-primary" disabled={!!proposals.runningId}
                         onClick={() => void proposals.run(proposal)}><CircleCheck aria-hidden="true"/>Run analysis</Button>}
                     {(['claimed', 'running', 'cancel_requested'].includes(proposal.run_status ?? '') || proposals.runningId === proposal.id) &&
-                      <span className="plan-tool-progress-label" role="status">{proposal.run_status === 'cancel_requested' ? 'Stopping analysis…' : 'Running analysis…'}</span>}
+                      <TraceLine className="plan-tool-progress-label" role="status" status="running">
+                        <TraceTitle>{proposal.run_status === 'cancel_requested' || proposals.cancellingId === proposal.id ? 'Stopping analysis…' : proposal.run_status ? 'Running analysis…' : 'Starting analysis…'}</TraceTitle>
+                      </TraceLine>}
                     {proposal.run_error && <p className="inline-error" role="alert">{proposal.run_error}</p>}
-                    {['claimed', 'running'].includes(proposal.run_status ?? '') && canRun &&
+                    {!proposal.run_error && ['cancelled', 'interrupted', 'failed'].includes(proposal.run_status ?? '') &&
+                      <p className="plan-tool-progress-label" role="status">Analysis {proposal.run_status}</p>}
+                    {['claimed', 'running'].includes(proposal.run_status ?? '') && editable && !historical &&
                       <Button variant="ghost" size="small" disabled={proposals.cancellingId === proposal.id}
                         onClick={() => void proposals.cancel(proposal)}>Stop analysis</Button>}
                     {proposal.run_status === 'succeeded' && proposal.execution_id && <div className="plan-tool-actions">
-                      <Button variant="ghost" size="small" className="plan-tool-result" onClick={() => onProposal(state.investigation_id, step.id, version.id, proposal.id)}>
+                      <Button variant="ghost" size="small" className="plan-tool-result" onClick={() => onProposal(state.investigation_id, step.id, proposal.plan_revision_id!, proposal.id)}>
                         <ChartNoAxesColumn aria-hidden="true"/>View Result<ArrowUpRight aria-hidden="true"/>
                       </Button>
                       {editable && !historical && !draft && !selected &&
@@ -210,7 +261,7 @@ function PlanDetails({ entry, plans, proposals, context, busy, datasets, onPropo
                     </div>}
                   </div>;
                 })}
-                <Collapsible key={`${version.id}/${index}`} className="plan-tool-step-details">
+                <Collapsible key={`${version.id}/${step.id}`} className="plan-tool-step-details">
                   <CollapsibleTrigger render={<Button variant="ghost" size="xs" className="plan-tool-ghost"/>}>Step details <ChevronDown aria-hidden="true"/></CollapsibleTrigger>
                   <CollapsibleContent>
                     {label !== step.title && <p className="plan-tool-step-outcome"><strong>{step.title}</strong></p>}
@@ -225,12 +276,19 @@ function PlanDetails({ entry, plans, proposals, context, busy, datasets, onPropo
           })}
         </Accordion>
       </>}
+    {!next && !draft && !historical && editable && !reviewedSynthesis && !pendingRecommendation && done > 0 && <>
+      {canEvaluate && hasSelectedResult && <Button variant="secondary" size="small" className="plan-tool-primary"
+        onClick={() => evidenceAction('synthesis')}>Request synthesis</Button>}
+      {canEvaluate && !hasSelectedResult && nextResult && <Button variant="secondary" size="small" className="plan-tool-primary"
+        disabled={(context.value?.selected.length ?? 0) >= (context.value?.limit ?? 0)}
+        onClick={() => onSelectResult(nextResult)}>Add result to context</Button>}
+    </>}
     {!!state.recommendations?.length && <div className="inspector-group" aria-label="Investigation recommendations">
       <span className="group-label">RECOMMENDATIONS</span>
       {[...state.recommendations].reverse().map(item => {
         const ownerRevision = state.revisions.find(candidate => candidate.id === item.revision_id);
         const target = ownerRevision?.steps.find(step => step.step_id === item.target_step_id);
-        const actionable = editable && !busy && !historical && !draft &&
+        const actionable = editable && !busy && !historical && (!draft || item.draft_id === draft.id) &&
           item.revision_id === current?.id && item.status === 'pending';
         return <div key={item.id} className="plan-tool-recommendation" data-recommendation-id={item.id}>
           <p className="plan-tool-proposal-title">{item.kind === 'continue' ? 'Continue' : item.kind === 'revise' ? 'Revise' : 'Conclude'} · {item.status}</p>
@@ -245,7 +303,8 @@ function PlanDetails({ entry, plans, proposals, context, busy, datasets, onPropo
           {target && <Button variant="ghost" size="small" onClick={() => { setVersionId(ownerRevision?.id); setOpenStep(target.step_id); }}>Review step</Button>}
         </div>;
       })}
-    </div>}    {!!state.syntheses?.length && <div className="inspector-group">
+    </div>}
+    {!!state.syntheses?.length && <div className="inspector-group">
       <span className="group-label">SYNTHESIS</span>
       {[...state.syntheses].reverse().map((item, index, items) => {
         const version = state.revisions.find(revision => revision.id === item.revision_id)?.version;
@@ -256,6 +315,11 @@ function PlanDetails({ entry, plans, proposals, context, busy, datasets, onPropo
           Show synthesis{items.length > 1 ? ` ${items.length - index}` : ''} · v{version} · {status}
         </Button>;
       })}
+      {editable && !historical && !draft && !state.objective_stale && reviewedSynthesis &&
+        <CompleteInvestigation busy={busy || !!proposals.runningId} onComplete={async () => {
+          if (await plans.mutate(state.investigation_id, 'complete_investigation_synthesis_v2',
+            { synthesisId: reviewedSynthesis.id })) proposals.refresh();
+        }}/>}
     </div>}
     <p className="plan-tool-limits" title={`${remaining(state.steps_limit, state.steps_used)} steps and ${remaining(state.revisions_limit, state.revisions.length)} revisions remaining`}>
       {requestLimit} model {requestLimit === 1 ? 'request' : 'requests'} remaining

@@ -27,7 +27,7 @@ const ANALYZE_INSTRUCTIONS: &str = "## Analyst-requested typed analysis\n\nThe a
 const PLAN_INSTRUCTIONS: &str = "## Investigation plan request\n\nPropose an inert, ordered analytical plan for the objective below. Use only explicitly selected evidence. Current selected dataset records include exact cached_schema columns. Supported step capabilities are rows, group, and evidence_review. rows and group require the exact dataset_id of a selected current dataset with cached_schema. evidence_review needs no dataset_id. Do not claim an operation ran, invent results, or emit SQL or Python. Dependencies may refer only to earlier step keys. Return only a fenced dataforge-investigation JSON object with schema_version 1, purpose \"plan\", answer (concise Markdown), and plan_draft. plan_draft has schema_version 1, expected_plan_digest (exact value below or null), reason, and 1–12 steps. Each step has key, step_id (null for a new plan), title, intended_outcome, depends_on (earlier keys), capability (rows, group, or evidence_review), and dataset_id (exact selected ID for rows/group, null for evidence_review). This proposes a draft only; the analyst separately reviews and accepts it. Cite selected evidence IDs for claims about the source.\n\n";
 
 const STEP_INSTRUCTIONS: &str = "## Investigation step operation request\n\nSuggest one typed rows or group analytical operation for the accepted plan step below. Use only a current selected dataset and exact cached_schema column names. Do not emit SQL, Python, numeric results, or execution claims. Earlier dependency evidence IDs identify completed steps but their result data is not disclosed unless explicitly selected below. Return only a fenced dataforge-investigation JSON object with schema_version 1, purpose \"step_proposal\", the exact plan_revision_id and step_id below, answer (concise Markdown), and proposals (exactly one version 1 dataset_id/request object). A request has kind rows or group, filters (or null), sort, group_by, aggregations, limit, and offset. Filters support eq, ne, gt, lt, ge, le, contains, is_null, is_not_null, and/or; sorting supports asc/desc and nulls first/last; group aggregations support count, sum, average, min, max, distinct_count. Example JSON body: {\"schema_version\":1,\"purpose\":\"step_proposal\",\"plan_revision_id\":\"<exact revision ID>\",\"step_id\":\"<exact step ID>\",\"answer\":\"I prepared a grouped summary for review.\",\"proposals\":[{\"schema_version\":1,\"dataset_id\":\"<selected dataset ID>\",\"request\":{\"kind\":\"group\",\"filters\":null,\"sort\":[],\"group_by\":[\"<exact category column>\"],\"aggregations\":[{\"op\":\"sum\",\"column\":\"<exact numeric column>\",\"alias\":\"total\"}],\"limit\":50,\"offset\":0}}]}. Replace all placeholders with disclosed IDs and column names. Approval and Run are separate analyst actions. Cite only selected evidence IDs for source claims.\n\n";
-const PROGRESS_INSTRUCTIONS: &str = "## Investigation progress recommendation\n\nEvaluate the accepted plan using only the explicitly selected current analytical results below. Return only a fenced dataforge-investigation JSON object with schema_version 1, purpose \"progress\", the exact plan_revision_id below, answer (concise Markdown), and recommendation. Recommendation has kind continue, revise, or conclude; rationale (concise Markdown with exact selected result citations); evidence_ids (one or more exact cited selected result IDs); target_step_id (eligible accepted step ID for continue, null otherwise); proposal (optional version 1 dataset_id/request object for continue only); and plan_draft (version 1 revision draft for revise only, null otherwise). An optional next proposal uses kind rows/group, filters, sort, group_by, aggregations, limit, and offset and only a selected current dataset and cached_schema columns. A revision draft uses the same steps contract as a plan suggestion, with exact expected_plan_digest. Do not invent data, cite unselected evidence, emit SQL/Python, approve a proposal, run analysis, or complete the investigation. A recommendation is inert until the analyst reviews it.\n\n";
+const PROGRESS_INSTRUCTIONS: &str = "## Investigation progress recommendation\n\nEvaluate the accepted plan using only the explicitly selected current analytical results below. Explain how the recommendation serves the bound investigation objective. Any continuation or revision must keep that objective, and conclusion must address it directly. Return only a fenced dataforge-investigation JSON object with schema_version 1, purpose \"progress\", the exact plan_revision_id below, answer (concise Markdown), and recommendation. Recommendation has kind continue, revise, or conclude; rationale (concise Markdown with exact selected result citations); evidence_ids (one or more exact cited selected result IDs); target_step_id (eligible accepted step ID for continue, null otherwise); proposal (optional version 1 dataset_id/request object for continue only); and plan_draft (version 1 revision draft for revise only, null otherwise). An optional next proposal uses kind rows/group, filters, sort, group_by, aggregations, limit, and offset and only a selected current dataset and cached_schema columns. A revision draft uses the same steps contract as a plan suggestion, with exact expected_plan_digest. Do not invent data, cite unselected evidence, emit SQL/Python, approve a proposal, run analysis, or complete the investigation. A recommendation is inert until the analyst reviews it.\n\n";
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "snake_case")]
@@ -421,7 +421,7 @@ fn conversation_markdown_mode_for_origin(project: Option<&Path>, conn: &Connecti
         block
     }
 
-    let omit_history = omit_history || matches!(mode, ReplyMode::Plan | ReplyMode::Synthesis);
+    let omit_history = omit_history || matches!(mode, ReplyMode::Plan | ReplyMode::Progress | ReplyMode::Synthesis);
     let (display_question, mut mentioned) = super::mentions::resolve(conn, project_id, question)?;
     let latest = section(if request_origin == RequestOrigin::PlanTool { "Requested investigation action" }
         else { "Latest user message" }, &display_question);
@@ -441,7 +441,7 @@ fn conversation_markdown_mode_for_origin(project: Option<&Path>, conn: &Connecti
             crate::investigation::plan::progress_binding_for(conn,project_id,id,investigation_id)?
         } else { crate::investigation::plan::progress_binding(conn,project_id,id)? };
         let (objective, resources) = super::mentions::resolve(conn, project_id, &binding.objective)?;
-        mentioned.extend(resources);
+        if mode == ReplyMode::Progress { mentioned.extend(resources); }
         let mut description = format!("## Accepted investigation progress\n\nInvestigation ID: {}\nObjective: {}\nObjective revision: {}\nPlan revision ID: {}\nPlan digest: {}\nAccepted steps: {}\nCompleted steps (step ID, execution ID, evidence ID, saved result ID): {}\n\n",
             binding.investigation_id,objective,binding.objective_revision_id,binding.revision_id,binding.revision_digest,
             binding.steps_json,serde_json::to_string(&binding.completed).map_err(|_| storage_error())?);
@@ -480,7 +480,9 @@ fn conversation_markdown_mode_for_origin(project: Option<&Path>, conn: &Connecti
         ReplyMode::Plan | ReplyMode::Progress => context::assemble_mentioned(conn, Some(project.ok_or_else(storage_error)?), project_id, id, available, false, &mentioned)?,
         ReplyMode::Synthesis => {
             let binding = synthesis_binding.as_ref().ok_or_else(storage_error)?;
-            let evidence = context::assemble_mentioned(conn,None,project_id,id,available,false,&mentioned)?;
+            let completed = binding.completed.iter().flat_map(|(_, execution, _, result)|
+                std::iter::once(execution.as_str()).chain(result.as_deref())).collect();
+            let evidence = context::assemble_for_synthesis(conn,project_id,id,available,&completed)?;
             synthesis::result_ids(conn,project_id,binding,&evidence)?;
             evidence
         }
@@ -729,7 +731,11 @@ fn claim(grant: &Grant) -> Result<()> {
     if grant.request_origin == RequestOrigin::Analyst {
         insert_message(&tx, id, &turn, "user", &grant.text)?;
     }
-    context::clear_after_pin(&tx, id)?;
+    if grant.mode == ReplyMode::Synthesis {
+        context::consume_pinned_temporary(&tx, id, &evidence)?;
+    } else {
+        context::clear_after_pin(&tx, id)?;
+    }
     tx.execute("UPDATE conversations SET updated_at=?1 WHERE id=?2", params![now(),id])
         .map_err(|_| storage_error())?;
     tx.commit().map_err(|_| storage_error())
@@ -1853,6 +1859,38 @@ mod tests {
     }
 
     #[test]
+    fn cp8_step_request_rejects_pending_approved_and_completed_steps_before_claim() {
+        let (_, mut grant, dataset_id, revision_id) = synthetic_step();
+        let original_turn = grant.token.to_string();
+        claim(&grant).unwrap();
+        finish(&grant, Ok(step_response(&grant, &dataset_id, &revision_id))).unwrap();
+        let item = serde_json::to_value(&proposal::list(&grant.project, &grant.project_id,
+            &grant.conversation_id).unwrap()[0]).unwrap();
+        let proposal_id = item["id"].as_str().unwrap();
+        let approval_binding = item["binding"].as_str().unwrap();
+        let step = grant.step_binding.as_ref().unwrap().clone();
+        grant.token = Uuid::new_v4();
+        let conn = connected(&grant.project, &grant.project_id).unwrap();
+        let preview = || conversation_markdown_mode(Some(&grant.project), &conn,
+            &grant.project_id, &grant.conversation_id, &grant.text, false, ReplyMode::StepProposal, Some(&step.step_id));
+        for state in ["pending", "approved", "succeeded"] {
+            let expected = if state == "succeeded" { "plan_step_busy" } else { "plan_step_proposal_exists" };
+            assert_eq!(preview().err().unwrap().code, expected);
+            assert_eq!(claim(&grant).unwrap_err().code, expected);
+            match state {
+                "pending" => { proposal::decide(&grant.project, &grant.project_id, &grant.conversation_id,
+                    &original_turn, proposal_id, approval_binding, true).unwrap(); }
+                "approved" => { proposal::run(&grant.project, &grant.project_id, &grant.conversation_id,
+                    &original_turn, proposal_id, approval_binding, &crate::analytics::AnalyticsControl::default()).unwrap(); }
+                _ => {}
+            }
+        }
+        let claimed: i64 = conn.query_row("SELECT COUNT(*) FROM investigation_plan_requests WHERE investigation_id=?1",
+            [&step.investigation_id], |row| row.get(0)).unwrap();
+        assert_eq!(claimed, 1);
+    }
+
+    #[test]
     fn step_response_rejects_advice_wrong_revision_and_unselected_source() {
         for response_kind in [0,1,2] {
             let (_,grant,dataset_id,revision_id) = synthetic_step();
@@ -1919,7 +1957,7 @@ mod tests {
         assert_eq!(saved["run_status"],"cancelled");
         assert!(saved["evidence_id"].is_null());
         let conn = connected(&grant.project,&grant.project_id).unwrap();
-        assert!(crate::investigation::plan::check_step_binding(&conn,&grant.project_id,
+        assert!(crate::investigation::plan::step_binding(&conn,&grant.project_id,
             &grant.conversation_id,&grant.step_binding.as_ref().unwrap().step_id).is_ok());
     }
 
@@ -1960,6 +1998,22 @@ mod tests {
             "plan_revision_id":revision,"answer":"I reviewed the selected result.",
             "recommendation":{"kind":kind,"rationale":format!("The grouped result supports this step [{citation}]."),
                 "evidence_ids":[citation],"target_step_id":step,"proposal":proposal,"plan_draft":draft}}))
+    }
+
+    #[test]
+    fn cp8_progress_anchors_to_the_saved_objective_without_unrelated_history() {
+        let (_, grant, _, _, _, _) = synthetic_progress();
+        let owner = &grant.progress_binding.as_ref().unwrap().investigation_id;
+        let unrelated = "Unrelated request: forecast next year's logistics costs.";
+        super::super::save_message(&grant.project, &grant.project_id, &grant.conversation_id,
+            &Uuid::new_v4().to_string(), unrelated).unwrap();
+        let conn = connected(&grant.project, &grant.project_id).unwrap();
+        let (markdown, includes_history, _) = conversation_markdown_mode_for(Some(&grant.project), &conn,
+            &grant.project_id, &grant.conversation_id, &grant.text, false, ReplyMode::Progress, None, Some(owner)).unwrap();
+        assert!(!includes_history);
+        assert!(!markdown.contains(unrelated));
+        assert!(markdown.contains("Objective: Summarize amounts by category"));
+        assert!(markdown.contains("Explain how the recommendation serves the bound investigation objective"));
     }
 
     #[test]

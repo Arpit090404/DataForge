@@ -38,7 +38,7 @@ pub(super) fn result_ids(conn: &rusqlite::Connection, project_id: &str, binding:
         }
     }
     if ids.is_empty() || ids.len() != evidence.pins.len() {
-        return Err(error("synthesis_evidence","Attach only current saved results from completed steps in this investigation. Remove unrelated or truncated records."));
+        return Err(error("synthesis_evidence","Select current, available results from completed steps. Use one saved result or preview per step."));
     }
     Ok(ids)
 }

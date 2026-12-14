@@ -224,8 +224,8 @@ fn synthesis_rechecks_results_at_publication_and_completion() {
 }
 
 #[test]
-fn synthesis_disclosure_rechecks_discuss_preview_and_rejects_unrelated_attachments() {
-    let (grant,_) = fixture(false);
+fn cp8_synthesis_pins_only_selected_completed_results_and_preserves_other_context() {
+    let (mut grant,reply) = fixture(false);
     let binding = grant.progress_binding.as_ref().unwrap();
     let conn = connected(&grant.project,&grant.project_id).unwrap();
     let preview = context::Selection::AnalyticalResult { id:binding.completed[0].1.clone() };
@@ -236,10 +236,29 @@ fn synthesis_disclosure_rechecks_discuss_preview_and_rejects_unrelated_attachmen
     assert!(claim(&grant).is_err());
     let dataset: String = conn.query_row("SELECT dataset_id FROM conversation_proposals WHERE execution_id=?1",
         [&binding.completed[0].1],|row|row.get(0)).unwrap();
-    context::set(&grant.project,&grant.project_id,&grant.conversation_id,
-        vec![preview,context::Selection::Dataset { id:dataset }]).unwrap();
+    let source = context::Selection::Dataset { id:dataset };
+    let saved = context::persistent::add(&grant.project,&grant.project_id,&grant.conversation_id,source.clone(),0).unwrap();
+    let unrelated = context::Selection::AnalyticalResult { id:Uuid::new_v4().to_string() };
+    let preserved = vec![source, unrelated];
+    context::set(&grant.project,&grant.project_id,&grant.conversation_id,preserved.clone()).unwrap();
     assert_eq!(disclose().unwrap_err().code,"synthesis_evidence");
     assert_eq!(state(&grant)["model_requests_used"],1);
+
+    let selected = context::Selection::AnalyticalResult { id:binding.completed[0].3.clone().unwrap() };
+    let mut attachments = preserved.clone();
+    attachments.push(selected.clone());
+    context::set(&grant.project,&grant.project_id,&grant.conversation_id,attachments).unwrap();
+    let (markdown, _, evidence) = disclose().unwrap();
+    assert_eq!(evidence.pins.len(), 1);
+    assert_eq!(serde_json::to_value(&evidence.pins[0]).unwrap()["selection"], json!(selected));
+    grant.markdown = markdown;
+    grant.evidence = evidence;
+    claim(&grant).unwrap();
+    finish(&grant,Ok(response(&reply))).unwrap();
+    assert_eq!(state(&grant)["syntheses"][0]["status"],"draft");
+    assert_eq!(context::get(&grant.project,&grant.project_id,&grant.conversation_id).unwrap(),preserved);
+    let current = context::persistent::list(&grant.project,&grant.project_id,&grant.conversation_id).unwrap();
+    assert_eq!(serde_json::to_value(current).unwrap(),serde_json::to_value(saved).unwrap());
 }
 
 #[test]
