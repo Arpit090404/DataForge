@@ -130,8 +130,8 @@ pub(super) struct PythonTable {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct ColumnDef { name: String, data_type: String, physical: String }
 
-fn dataset_handle(id: &str) -> String { format!("dataset_{}", id.replace('-', "")) }
-fn dataset_names(datasets: &[crate::Dataset]) -> HashMap<String, Vec<String>> {
+pub(super) fn dataset_handle(id: &str) -> String { format!("dataset_{}", id.replace('-', "")) }
+pub(super) fn dataset_names(datasets: &[crate::Dataset]) -> HashMap<String, Vec<String>> {
     let mut counts = HashMap::new();
     for dataset in datasets { *counts.entry(dataset.name.to_lowercase()).or_insert(0usize) += 1; }
     datasets.iter().map(|dataset| {
@@ -152,6 +152,21 @@ pub(super) fn resolve_dataset<'a>(datasets: &'a [crate::Dataset], name: &str) ->
             if matches.len()>3 { ", and more" } else { "" }))),
     }
 }
+pub(super) fn result_handle(id: &str) -> String { format!("result_{}", id.replace('-', "")) }
+
+pub(super) fn legacy_source_allowed(datasets: &[crate::Dataset], explicit_dataset: bool) -> bool {
+    explicit_dataset || datasets.iter().filter(|item| item.status == "ready").count() == 1
+}
+
+pub(super) fn notebook_sql_type(logical: &str) -> &'static str {
+    match logical {
+        "integer" => "BIGINT",
+        "decimal" => "DOUBLE",
+        "boolean" => "BOOLEAN",
+        _ => "VARCHAR",
+    }
+}
+
 fn sql_mentions_name(sql: &str, name: &str) -> bool {
     let query = sql.to_lowercase();
     let quoted = format!("\"{}\"", name.replace('"', "\"\"")).to_lowercase();
@@ -252,8 +267,12 @@ fn compile_filter(expr: &FilterExpr, columns: &[ColumnDef], values: &mut Vec<Val
     }
 }
 fn infer_schema(path: &Path, cancelled: &AtomicBool, timed_out: &AtomicBool, deadline: Instant) -> Result<Vec<ColumnDef>> {
-    let mut reader = csv::ReaderBuilder::new().flexible(false).from_path(path)
-        .map_err(|_| error("malformed_csv", "Could not open the CSV for materialization."))?;
+    infer_schema_with_check(path, MAX_SOURCE_BYTES + 1, || check(cancelled, timed_out, deadline))
+}
+
+fn infer_schema_with_check(path: &Path, byte_limit: u64, check_next: impl Fn() -> Result<()>) -> Result<Vec<ColumnDef>> {
+    let file = File::open(path).map_err(|_| error("malformed_csv", "Could not open the CSV for schema inspection."))?;
+    let mut reader = csv::ReaderBuilder::new().flexible(false).from_reader(file.take(byte_limit));
     let headers = reader.headers().map_err(|_| error("malformed_csv", "CSV headers are malformed."))?.clone();
     if headers.is_empty() || headers.len() > MAX_COLUMNS { return Err(error("invalid_csv", "Analytical operations require 1–128 columns.")); }
     let mut seen = HashSet::new();
@@ -265,7 +284,7 @@ fn infer_schema(path: &Path, cancelled: &AtomicBool, timed_out: &AtomicBool, dea
     let mut all_int = vec![true; headers.len()]; let mut all_num = vec![true; headers.len()];
     let mut all_bool = vec![true; headers.len()]; let mut nonnull = vec![false; headers.len()];
     for (index, record) in reader.records().enumerate() {
-        if index % 100 == 0 { check(cancelled, timed_out, deadline)?; }
+        if index % 100 == 0 { check_next()?; }
         if index >= MAX_SOURCE_ROWS { return Err(error("dataset_limit", "This CSV exceeds the 250,000-row analytical limit. Its preview remains available.")); }
         let record = record.map_err(|_| error("malformed_csv", "A CSV row is malformed or has a different column count."))?;
         for (i, value) in record.iter().enumerate() {
@@ -280,6 +299,41 @@ fn infer_schema(path: &Path, cancelled: &AtomicBool, timed_out: &AtomicBool, dea
         data_type: if !nonnull[i] { "text" } else if all_bool[i] { "boolean" }
             else if all_int[i] { "integer" } else if all_num[i] { "decimal" } else { "text" }.into() }).collect())
 }
+pub(super) fn is_sql_source_size(size: u64) -> bool {
+    size <= MAX_SOURCE_BYTES
+}
+
+pub(super) fn cached_sql_columns(metadata: &rusqlite::Connection, id: &str, fingerprint: &str, schema_limit: usize) -> Result<Option<Vec<ResultColumn>>> {
+    let cached: Option<(String,String)> = metadata.query_row(
+        "SELECT table_name,schema_json FROM representations
+         WHERE dataset_id=?1 AND source_fingerprint=?2 AND materializer_version=?3 AND status='ready'
+           AND length(CAST(schema_json AS BLOB))<=?4
+         ORDER BY created_at DESC,id DESC LIMIT 1",
+        params![id,fingerprint,MATERIALIZER_VERSION,schema_limit],
+        |r| Ok((r.get(0)?,r.get(1)?)),
+    ).optional().map_err(|_| analytics_error())?;
+    let columns = cached.and_then(|(table, schema)| {
+        let columns: Vec<ColumnDef> = serde_json::from_str(&schema).ok()?;
+        validate_representation(&table, &columns).ok()?;
+        Some(to_result_columns(columns))
+    });
+    Ok(columns)
+}
+
+pub(super) fn inspect_sql_columns(path: &Path, size: u64, fingerprint: &str, check_next: impl Fn() -> Result<()>) -> Result<Vec<ResultColumn>> {
+    check_next()?;
+    let columns = infer_schema_with_check(path, size.saturating_add(1), &check_next)?;
+    let (actual_size, _, actual_fingerprint) = crate::source_info_checked(path, check_next)?;
+    if size != actual_size || fingerprint != actual_fingerprint {
+        return Err(error("file_changed", "The source changed while reading its SQL schema."));
+    }
+    Ok(to_result_columns(columns))
+}
+
+fn to_result_columns(columns: Vec<ColumnDef>) -> Vec<ResultColumn> {
+    columns.into_iter().map(|column| ResultColumn { name: column.name, data_type: column.data_type }).collect()
+}
+
 fn materialize(conn: &DuckConnection, path: &Path, table: &str, columns: &[ColumnDef], cancelled: &AtomicBool, timed_out: &AtomicBool, deadline: Instant) -> Result<()> {
     let definitions = columns.iter().map(|c| format!("{} VARCHAR", c.physical)).collect::<Vec<_>>().join(",");
     conn.execute_batch("BEGIN TRANSACTION").map_err(|_| analytics_error())?;
@@ -520,12 +574,9 @@ pub fn sql_worker_main() -> i32 {
                 name
             } else {relation.table.clone()};
             let projection = relation.columns.iter().map(|column| {
-                let expression = match column.data_type.as_str() {
-                    "integer" => format!("TRY_CAST({} AS BIGINT)", column.physical),
-                    "decimal" => format!("TRY_CAST({} AS DOUBLE)", column.physical),
-                    "boolean" => format!("TRY_CAST({} AS BOOLEAN)", column.physical),
-                    _ => column.physical.clone(),
-                };
+                let data_type = notebook_sql_type(&column.data_type);
+                let expression = if data_type == "VARCHAR" { column.physical.clone() }
+                    else { format!("TRY_CAST({} AS {data_type})", column.physical) };
                 format!("{expression} AS \"{}\"", column.name.replace('"', "\"\""))
             }).collect::<Vec<_>>().join(",");
             conn.execute_batch(&format!("CREATE TEMP VIEW \"{}\" AS SELECT {projection} FROM {table}", relation.name.replace('"', "\"\"")))
@@ -619,11 +670,11 @@ pub(super) fn run_notebook_sql_named_inner(project: &Path, dataset_id: &str, blo
     let available = list_datasets_inner(&metadata)?;
     let names = dataset_names(&available);
     let referenced_results=crate::named_results::list(project)?.into_iter().filter(|item|item.available &&
-        (item.name.as_deref().is_some_and(|name|sql_mentions_name(sql,name) || sql.split(|ch: char| !ch.is_alphanumeric() && ch != '_').any(|word|word.eq_ignore_ascii_case(name))) || sql_mentions_name(sql,&format!("result_{}",item.id.replace('-',""))))).collect::<Vec<_>>();
+        (item.name.as_deref().is_some_and(|name|sql_mentions_name(sql,name) || sql.split(|ch: char| !ch.is_alphanumeric() && ch != '_').any(|word|word.eq_ignore_ascii_case(name))) || sql_mentions_name(sql,&result_handle(&item.id)))).collect::<Vec<_>>();
     if referenced_results.iter().any(|result|result.name.as_deref().is_some_and(|name|available.iter().any(|dataset|dataset.name.eq_ignore_ascii_case(name) && sql_mentions_name(sql,name)))) {
         return Err(error("result_name_conflict","A dataset and result share this name. Use their stable dataset_ or result_ handles."));
     }
-    let legacy_source_allowed = !dataset_id.is_empty() || available.iter().filter(|item|item.status=="ready").count()==1;
+    let legacy_source_allowed = legacy_source_allowed(&available, !dataset_id.is_empty());
     let source_alias = dataset_id.is_empty() && legacy_source_allowed
         && sql.to_lowercase().split(|ch: char| !ch.is_alphanumeric() && ch != '_').any(|word|word=="source");
     let ambiguous = available.iter().any(|item| available.iter().filter(|other|other.name.eq_ignore_ascii_case(&item.name)).count()>1
@@ -682,7 +733,7 @@ pub(super) fn run_notebook_sql_named_inner(project: &Path, dataset_id: &str, blo
             serde_json::json!({"dataset_id":item.id,"source_fingerprint":item.fingerprint,"representation_id":id,"duckdb_version":engine,"names":names[&item.id]})).collect();
         let mut result_inputs=Vec::new();
         for item in &referenced_results {
-            let stable=format!("result_{}",item.id.replace('-',""));
+            let stable=result_handle(&item.id);
             let (_,table)=crate::named_results::resolve(&metadata,item.name.as_deref().unwrap_or(&stable))?;
             result_inputs.push((item.clone(),table));
         }
@@ -696,7 +747,7 @@ pub(super) fn run_notebook_sql_named_inner(project: &Path, dataset_id: &str, blo
         for (item,table) in result_inputs {
             let columns=table.columns.into_iter().enumerate().map(|(index,c)|ColumnDef{name:c.name,data_type:c.data_type,physical:format!("c{index}")}).collect::<Vec<_>>();
             let table_name=format!("temporary_result_{}",relations.len());
-            relations.push(SqlRelation{name:format!("result_{}",item.id.replace('-',"")),table:String::new(),columns:columns.clone(),rows:Some(table.rows)});
+            relations.push(SqlRelation{name:result_handle(&item.id),table:String::new(),columns:columns.clone(),rows:Some(table.rows)});
             if let Some(name)=item.name { relations.push(SqlRelation{name,table:table_name,columns,rows:None}); }
         }
         control.clear_interrupt(&execution_id)?;

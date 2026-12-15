@@ -25,9 +25,19 @@ const blocks = Array.from({ length: count }, (_, index) => {
     execution_id: null, created_at: timestamp, updated_at: timestamp };
 });
 let activeRun: unknown = null;
+let catalogGeneration = 0;
+let delayedSchema: (() => void) | undefined;
+const catalogProject = 'editor-fixture';
+const salesColumns = () => catalogGeneration === 0
+  ? [{ name: 'customer_id', data_type: 'BIGINT' }, { name: 'net_revenue', data_type: 'DECIMAL(12,2)' }, { name: 'order "total"', data_type: 'DOUBLE' }]
+  : [{ name: 'customer_id', data_type: 'BIGINT' }, { name: 'gross_revenue', data_type: 'DECIMAL(12,2)' }, { name: 'order "total"', data_type: 'DOUBLE' }];
 const title = 'Notebook editor verification';
 const summary = { id: 'study', title, updated_at: timestamp, block_count: blocks.length };
-const fixture = { calls, blocks, initialCount: count, finishSql: undefined as (() => void) | undefined };
+const fixture = {
+  calls, blocks, initialCount: count, finishSql: undefined as (() => void) | undefined,
+  schemaPending: () => Boolean(delayedSchema),
+  releaseSchema: () => { delayedSchema?.(); delayedSchema = undefined; },
+};
 Object.assign(window, { notebookEditorFixture: fixture });
 Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
   async invoke(command: string, args?: Record<string, unknown>) {
@@ -41,6 +51,21 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
       case 'python_environments': return [{ path: 'fixture-python', version: '3.13' }];
       case 'notebook_python_status': return { status: 'idle', python: '3.13', environment: 'fixture-python' };
       case 'active_execution': return activeRun;
+      case 'sql_completion_catalog_v1':
+        if (args?.projectId !== catalogProject) throw new Error('Unexpected catalog scope');
+        return { project_id: catalogProject, relations: [
+          { name: 'sales', kind: 'table', schema_key: 'sales:' + catalogGeneration, columns: salesColumns() },
+          { name: 'Archived Sales', kind: 'view', schema_key: 'archive', columns: [{ name: 'snapshot_id', data_type: 'BIGINT' }] },
+          { name: 'Pending Sales', kind: 'table', schema_key: 'pending:' + catalogGeneration, columns: null },
+        ], truncated: false };
+      case 'sql_completion_schema_v1': {
+        const key = args?.schemaKey;
+        if (args?.projectId !== catalogProject || (key !== 'pending:0' && key !== 'pending:1')) throw new Error('Unexpected schema scope');
+        if (key === 'pending:0') await new Promise<void>(resolve => { delayedSchema = resolve; });
+        return { project_id: catalogProject, schema_key: key, columns: [
+          { name: key === 'pending:0' ? 'obsolete_pending_id' : 'current_pending_id', data_type: 'BIGINT' },
+        ] };
+      }
       case 'run_notebook_sql': {
         activeRun = args?.executionId;
         await new Promise<void>(resolve => { fixture.finishSql = resolve; });
@@ -80,11 +105,17 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
 function Fixture() {
   const [active, setActive] = useState(true);
   const [open, setOpen] = useState(false);
+  const [catalogRevision, setCatalogRevision] = useState(0);
   return <>
+    {parameters.has('sql-completion') && <button id="change-catalog" type="button" onClick={() => {
+      catalogGeneration += 1;
+      setCatalogRevision(catalogGeneration);
+    }}>Refresh fixture catalog</button>}
     <button type="button" id="switch-mode" onClick={() => setActive(value => !value)}>Switch fixture mode</button>
     <main style={{ height: 'calc(100vh - 32px)', minHeight: 0, display: active ? 'flex' : 'none', flexDirection: 'column' }}>
       <Notebook active={active} onDirtyChange={() => {}} onResultsChange={() => {}}
-        projectId="editor-fixture" projectName="Editor fixture" sources={[{ id: 'sales', name: 'sales', status: 'ready' }]}
+        projectId={catalogProject} projectName="Editor fixture" catalogRevision={catalogRevision}
+        sources={[{ id: 'sales', name: 'sales', status: 'ready' }]}
         auditReportOpen={open} setAuditReportOpen={setOpen} />
     </main>
   </>;

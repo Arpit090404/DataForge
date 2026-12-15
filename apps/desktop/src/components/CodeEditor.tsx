@@ -1,5 +1,5 @@
 import { memo, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from 'react';
-import { closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete';
+import { autocompletion, closeBrackets, closeBracketsKeymap, closeCompletion, type Completion, type CompletionSource } from '@codemirror/autocomplete';
 import { history, historyKeymap, indentLess, indentMore, standardKeymap, toggleTabFocusMode } from '@codemirror/commands';
 import { pythonLanguage } from '@codemirror/lang-python';
 import { PostgreSQL, SQLDialect } from '@codemirror/lang-sql';
@@ -24,6 +24,7 @@ interface CodeEditorProps {
   readOnly?: boolean;
   onChange: (source: string) => void;
   onSelectionChange?: (selection: CodeSelection) => void;
+  completionSource?: CompletionSource;
   ref?: Ref<CodeEditorHandle>;
 }
 
@@ -61,6 +62,7 @@ const highlighter = tagHighlighter([
 const indent = '  ';
 const languageMode = new Compartment();
 const inputMode = new Compartment();
+const completionMode = new Compartment();
 const externalSource = Annotation.define<boolean>();
 const maxPreviewHighlightLength = 32_768;
 
@@ -132,7 +134,31 @@ const editorTheme = EditorView.theme({
     backgroundColor: 'var(--color-code-selection)',
     color: 'var(--color-code-selection-text)',
   },
-  '.cm-completionDetail': { color: 'inherit' },
+  '.cm-tooltip-autocomplete > ul': {
+    maxWidth: 'min(48ch, calc(100vw - 2 * var(--space-panel)))',
+  },
+  '.cm-tooltip-autocomplete > ul > li': {
+    display: 'flex',
+    alignItems: 'center',
+    gap: 'var(--space-2)',
+    minHeight: 'var(--control-height-xs)',
+    padding: '0 var(--space-2)',
+  },
+  '.cm-completionLabel': {
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    fontFamily: 'var(--font-family-code)',
+  },
+  '.cm-tooltip-autocomplete .cm-completionDetail': {
+    color: 'var(--color-text-secondary)',
+    fontStyle: 'normal',
+    marginInlineStart: 'auto',
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    fontSize: 'var(--font-size-secondary)',
+    maxWidth: '45%',
+  },
+  '.cm-tooltip-autocomplete li[aria-selected] .cm-completionDetail': { color: 'inherit' },
   '.cm-lintRange-error': { backgroundImage: 'none', textDecoration: 'underline wavy var(--color-error)' },
   '.cm-lintRange-warning': { backgroundImage: 'none', textDecoration: 'underline wavy var(--color-warning)' },
   '.cm-lintRange-info': { backgroundImage: 'none', textDecoration: 'underline dotted var(--color-accent)' },
@@ -142,6 +168,40 @@ const editorTheme = EditorView.theme({
   '.cm-diagnostic-hint': { borderLeftColor: 'var(--color-code-gutter)' },
   '.cm-lintRange-hint': { backgroundImage: 'none', textDecoration: 'underline dotted var(--color-code-gutter)' },
 });
+
+const completionGlyphs = new Map([
+  ['table', 'M4 4h16v16H4zM4 9h16M10 9v11'],
+  ['view', 'M2 12s4-6 10-6 10 6 10 6-4 6-10 6S2 12 2 12ZM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0Z'],
+  ['column', 'M3 5h18v14H3zM9 5v14M15 5v14'],
+  ['type', 'M5 18 12 5l7 13M8 13h8'],
+  ['keyword', 'm9 6-6 6 6 6m6-12 6 6-6 6'],
+  ['function', 'M15 5c-3-2-5 0-6 4l-2 8c-.5 2-2 3-4 2M6 11h8m2 2 5 5m0-5-5 5'],
+]);
+
+function completionIcon(option: Completion, _state: EditorState, editor: EditorView) {
+  const shape = completionGlyphs.get(option.type ?? '');
+  if (!shape) return null;
+  const namespace = 'http://www.w3.org/2000/svg';
+  const doc = editor.dom.ownerDocument;
+  const icon = doc.createElementNS(namespace, 'svg');
+  icon.setAttribute('viewBox', '0 0 24 24');
+  icon.setAttribute('class', 'code-completion-icon');
+  icon.setAttribute('aria-hidden', 'true');
+  const path = doc.createElementNS(namespace, 'path');
+  path.setAttribute('d', shape);
+  icon.append(path);
+  return icon;
+}
+
+function completionExtension(source: CompletionSource | undefined) {
+  return source ? autocompletion({
+    override: [source],
+    selectOnOpen: false,
+    icons: false,
+    maxRenderedOptions: 32,
+    addToOptions: [{ render: completionIcon, position: 20 }],
+  }) : [];
+}
 
 function foldMarker(open: boolean) {
   const marker = document.createElement('span');
@@ -172,12 +232,18 @@ function readSelection(editor: EditorView): CodeSelection {
 
 export function CodeEditor(props: CodeEditorProps) {
   const { source, language, className, label, readOnly = false, ref } = props;
+  const completion = useMemo(
+    () => completionExtension(readOnly ? undefined : props.completionSource),
+    [props.completionSource, readOnly],
+  );
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
   const latestProps = useRef(props);
+  const latestCompletion = useRef(completion);
 
   useLayoutEffect(() => {
     latestProps.current = props;
+    latestCompletion.current = completion;
   });
 
   useLayoutEffect(() => {
@@ -189,6 +255,7 @@ export function CodeEditor(props: CodeEditorProps) {
       extensions: [
         languageMode.of(languageExtensions[initial.language]),
         inputMode.of(inputExtensions(initial.label, initial.readOnly ?? false)),
+        completionMode.of(latestCompletion.current),
         editorTheme,
         EditorView.lineWrapping,
         EditorState.tabSize.of(indent.length),
@@ -228,6 +295,10 @@ export function CodeEditor(props: CodeEditorProps) {
     const editor = view.current;
     if (!editor) return;
     const effects: StateEffect<unknown>[] = [];
+    if (completionMode.get(editor.state) !== completion) {
+      closeCompletion(editor);
+      effects.push(completionMode.reconfigure(completion));
+    }
     if (languageMode.get(editor.state) !== languageExtensions[language]) {
       effects.push(languageMode.reconfigure(languageExtensions[language]));
     }
@@ -244,7 +315,7 @@ export function CodeEditor(props: CodeEditorProps) {
         annotations: [externalSource.of(true), Transaction.addToHistory.of(false)],
       });
     }
-  }, [source, language, label, readOnly]);
+  }, [source, language, label, readOnly, completion]);
 
   useImperativeHandle(ref, () => ({
     focus(selection) {

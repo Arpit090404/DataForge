@@ -7,6 +7,7 @@ use tauri::State;
 
 mod analytics;
 mod named_results;
+mod sql_completion;
 pub fn run_sql_worker() -> i32 { analytics::sql_worker_main() }
 mod notebook;
 mod python_kernel;
@@ -46,11 +47,15 @@ fn modified_ns(metadata: &fs::Metadata) -> Result<u128> {
         .map_err(|_| error("file_error", "The file modification time is invalid."))
 }
 fn hash_file(path: &Path) -> Result<String> {
+    hash_file_checked(path, || Ok(()))
+}
+fn hash_file_checked(path: &Path, check_next: impl Fn() -> Result<()>) -> Result<String> {
     let file = File::open(path).map_err(|_| error("file_error", "The source file cannot be opened for reading."))?;
     let mut reader = BufReader::new(file);
     let mut hasher = Sha256::new();
     let mut buffer = [0u8; 64 * 1024];
     loop {
+        check_next()?;
         let count = reader.read(&mut buffer).map_err(|_| error("file_error", "The source file could not be read."))?;
         if count == 0 { break; }
         hasher.update(&buffer[..count]);
@@ -58,10 +63,13 @@ fn hash_file(path: &Path) -> Result<String> {
     Ok(format!("{:x}", hasher.finalize()))
 }
 fn source_info(path: &Path) -> Result<(u64, u128, String)> {
+    source_info_checked(path, || Ok(()))
+}
+fn source_info_checked(path: &Path, check_next: impl Fn() -> Result<()>) -> Result<(u64, u128, String)> {
     let before = fs::metadata(path).map_err(|_| error("file_missing", "The source file is missing or cannot be accessed."))?;
     if !before.is_file() { return Err(error("invalid_file", "Choose a CSV file, not a folder.")); }
     let before_time = modified_ns(&before)?;
-    let hash = hash_file(path)?;
+    let hash = hash_file_checked(path, check_next)?;
     let after = fs::metadata(path).map_err(|_| error("file_missing", "The source file is missing or cannot be accessed."))?;
     if before.len() != after.len() || before_time != modified_ns(&after)? {
         return Err(error("file_changed", "The source file changed while it was being read. Try again."));
@@ -231,10 +239,10 @@ fn open_project_inner(path: &str) -> Result<ProjectState> {
     let datasets = list_datasets_inner(&conn)?;
     Ok(ProjectState { project, datasets })
 }
-fn load_datasets(conn: &Connection) -> Result<Vec<(Dataset, String)>> {
-    let mut statement = conn.prepare("SELECT id,name,path,size_bytes,modified_ns,fingerprint,registered_at,status FROM datasets ORDER BY registered_at,id")
+fn load_datasets(conn: &Connection, limit: i64) -> Result<Vec<(Dataset, String)>> {
+    let mut statement = conn.prepare("SELECT id,name,path,size_bytes,modified_ns,fingerprint,registered_at,status FROM datasets ORDER BY registered_at,id LIMIT ?1")
         .map_err(|_| storage_error())?;
-    let mapped = statement.query_map([], |r| {
+    let mapped = statement.query_map([limit], |r| {
         let canonical: String = r.get(2)?;
         Ok((Dataset { id: r.get(0)?, name: r.get(1)?, path: shown(Path::new(&canonical)),
             size_bytes: r.get(3)?, fingerprint: r.get(5)?, registered_at: r.get(6)?, status: r.get(7)? }, canonical, r.get::<_, String>(4)?))
@@ -246,15 +254,20 @@ fn load_datasets(conn: &Connection) -> Result<Vec<(Dataset, String)>> {
     }
     Ok(result)
 }
-fn current_status(path: &Path, size: u64, modified: &str, fingerprint: &str) -> &'static str {
+fn source_metadata_status(path: &Path, size: u64, modified: &str) -> &'static str {
     let Ok(meta) = fs::metadata(path) else { return "missing"; };
     if !meta.is_file() { return "missing"; }
     if meta.len() != size || modified_ns(&meta).map(|n| n.to_string()).ok().as_deref() != Some(modified) { return "changed"; }
+    "ready"
+}
+fn current_status(path: &Path, size: u64, modified: &str, fingerprint: &str) -> &'static str {
+    let status = source_metadata_status(path, size, modified);
+    if status != "ready" { return status; }
     match hash_file(path) { Ok(hash) if hash == fingerprint => "ready", Ok(_) => "changed", Err(_) => "missing" }
 }
 fn list_datasets_inner(conn: &Connection) -> Result<Vec<Dataset>> {
     let mut result = Vec::new();
-    for (mut dataset, stored) in load_datasets(conn)? {
+    for (mut dataset, stored) in load_datasets(conn, -1)? {
         let (path, modified) = stored.split_once('\0').ok_or_else(storage_error)?;
         let status = current_status(Path::new(path), dataset.size_bytes, modified, &dataset.fingerprint);
         if dataset.status != status {
@@ -437,6 +450,26 @@ async fn register_csv(path: String, state: State<'_, ActiveProject>) -> Result<D
 async fn list_datasets(state: State<'_, ActiveProject>) -> Result<Vec<Dataset>> {
     let project = active(&state)?;
     tauri::async_runtime::spawn_blocking(move || list_datasets_inner(&db(&project)?)).await.map_err(|_| storage_error())?
+}
+#[tauri::command]
+async fn sql_completion_catalog_v1(project_id: String, state: State<'_, ActiveProject>, work: State<'_, sql_completion::WorkLimit>) -> Result<sql_completion::Catalog> {
+    let session = active_session(&state)?;
+    if session.project_id() != project_id { return Err(error("project_changed", "Open the selected project again.")); }
+    let permit = work.acquire()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _permit = permit;
+        sql_completion::catalog(&session)
+    }).await.map_err(|_| storage_error())?
+}
+#[tauri::command]
+async fn sql_completion_schema_v1(project_id: String, schema_key: String, state: State<'_, ActiveProject>, work: State<'_, sql_completion::WorkLimit>) -> Result<sql_completion::Schema> {
+    let session = active_session(&state)?;
+    if session.project_id() != project_id { return Err(error("project_changed", "Open the selected project again.")); }
+    let permit = work.acquire()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _permit = permit;
+        sql_completion::schema(&session, &schema_key)
+    }).await.map_err(|_| storage_error())?
 }
 #[tauri::command]
 async fn unregister_source_v1(dataset_id: String, state: State<'_, ActiveProject>, control: State<'_, analytics::AnalyticsControl>, kernels: State<'_, python_kernel::PythonKernels>) -> Result<()> {
@@ -1207,7 +1240,8 @@ pub fn run() {
         .manage(ActiveProject::default())
         .manage(analytics::AnalyticsControl::default())
         .manage(python_kernel::PythonKernels::default())
-        .invoke_handler(tauri::generate_handler![create_project, open_project, register_csv, list_datasets, unregister_source_v1, inspect_csv,
+        .manage(sql_completion::WorkLimit::default())
+        .invoke_handler(tauri::generate_handler![create_project, open_project, register_csv, list_datasets, sql_completion_catalog_v1, sql_completion_schema_v1, unregister_source_v1, inspect_csv,
             run_analytics, run_notebook_sql, list_named_results, explore_named_results, release_named_result, python_environments, inspect_python_environment, notebook_python_status, run_notebook_python,
             interrupt_notebook_python, restart_notebook_python, close_notebook_python,
             list_executions, cancel_execution, active_execution, export_result,

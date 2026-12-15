@@ -111,7 +111,18 @@ async function inspect() {
     })()`), 'Notebook did not render its fixture cells');
     await frames();
   };
-  const focused = process.argv.includes("--interactions-only") || process.argv.includes("--dense-only");
+  const sqlCompletionOnly = process.argv.includes('--sql-completion-only');
+  const focused = sqlCompletionOnly || process.argv.includes("--interactions-only") || process.argv.includes("--dense-only");
+  const sqlFixture = async () => {
+    await call('Emulation.setDeviceMetricsOverride', { width: 900, height: 600, deviceScaleFactor: 1, mobile: false });
+    await loadDocument('Page.navigate', { url: fixture + '?sql-completion' });
+    await openNotebook();
+    await selectCell(1);
+    await frames();
+    await verifySqlCompletion({ evaluate, press, insertText, getText, frames, editor });
+    console.log('Notebook SQL completion, theme, refresh, stale response and keyboard checks passed.');
+  };
+  if (sqlCompletionOnly) return sqlFixture();
   const widths = focused ? [] : [1440, 900];
   const baseline = process.argv.includes('--baseline');
   let editorExists;
@@ -184,6 +195,152 @@ async function inspect() {
   await frames();
   assert.equal(await evaluate('document.querySelector("#standalone-preview pre").textContent'), 'SELECT (\n  ');
   console.log('Notebook editor and standalone browser checks passed.');
+  if (!process.argv.includes('--interactions-only')) await sqlFixture();
+}
+
+async function verifySqlCompletion({ evaluate, press, insertText, getText, frames, editor }) {
+  const popup = '.cm-tooltip-autocomplete';
+  const rowSelector = popup + ' [role="option"]';
+  const optionLabels = () => evaluate('Array.from(document.querySelectorAll(' + JSON.stringify(rowSelector) + '), row => row.querySelector(".cm-completionLabel")?.textContent ?? row.textContent)');
+  const hasOption = label => optionLabels().then(labels => labels.includes(label));
+  const activeEditor = () => evaluate('document.activeElement === (' + editor + ')');
+  const start = () => press(' ', 32, 2);
+  const dismiss = () => press('Escape', 27);
+  const selectCompletion = async () => {
+    await pause(85);
+    await press('ArrowDown', 40);
+  };
+  const replace = async text => {
+    if (await evaluate('!!document.querySelector(' + JSON.stringify(popup) + ')')) await dismiss();
+    await press('a', 65, 2);
+    await insertText(text);
+    await frames();
+  };
+  const open = async label => {
+    await start();
+    for (let i = 0; i < 130; i++) {
+      if (await hasOption(label)) return;
+      await pause(12);
+    }
+    throw Error('Expected SQL completion ' + label + ', received ' + JSON.stringify(await optionLabels()));
+  };
+  const countCalls = pattern => evaluate('notebookEditorFixture.calls.filter(call => ' + pattern + '.test(call.command)).length');
+
+  assert.equal(await activeEditor(), true);
+  await replace('SELECT * FROM ');
+  await open('sales');
+  assert.equal(await hasOption('Archived Sales'), true);
+  assert.equal(await evaluate('document.querySelector(' + JSON.stringify(rowSelector + ' .code-completion-icon') + ')?.getAttribute("aria-hidden")'), 'true');
+  await dismiss();
+  assert.equal(await activeEditor(), true, 'Dismissing completion leaves the active SQL editor focused');
+
+  await replace('SEL');
+  await open('SELECT');
+  await replace('SELECT ');
+  await press('s', 83, 0, 's');
+  await press('u', 85, 0, 'u');
+  await waitFor(() => hasOption('SUM'), 'Typing did not offer DuckDB functions');
+  await replace('SELECT CAST(customer_id AS DEC');
+  await open('DECIMAL');
+
+  await replace('SELECT * FROM sales AS s WHERE s.net_');
+  await open('net_revenue');
+  assert.equal(await evaluate(`document.querySelector('${rowSelector} .cm-completionDetail')?.textContent`), 'DECIMAL(12,2)');
+  await selectCompletion();
+  const selected = popup + ' [aria-selected="true"]';
+  assert.equal(await evaluate('document.querySelector(' + JSON.stringify(selected) + ')?.querySelector(".cm-completionLabel")?.textContent'), 'net_revenue');
+  for (const [mode, surface, chosen, foreground] of [
+    ['light', '#f4f0e1', '#dbe4f2', '#201b30'],
+    ['dark', '#203134', '#415b60', '#f9ebd3'],
+  ]) {
+    await evaluate(`(() => {
+      const root = document.documentElement;
+      root.style.colorScheme = ${JSON.stringify(mode)};
+      root.style.setProperty('--color-surface-elevated', ${JSON.stringify(surface)});
+      root.style.setProperty('--color-selected', ${JSON.stringify(chosen)});
+      root.style.setProperty('--color-code-selection', ${JSON.stringify(chosen)});
+      root.style.setProperty('--color-code-selection-text', ${JSON.stringify(foreground)});
+    })()`);
+    await frames();
+    const readColor = (selector, property) => evaluate('getComputedStyle(document.querySelector(' + JSON.stringify(selector) + ')).' + property);
+    const rgb = hex => 'rgb(' + [1, 3, 5].map(offset => parseInt(hex.slice(offset, offset + 2), 16)).join(', ') + ')';
+    assert.equal(await readColor(popup, 'backgroundColor'), rgb(surface));
+    assert.equal(await readColor(selected, 'backgroundColor'), rgb(chosen));
+    assert.equal(await readColor(selected, 'color'), rgb(foreground));
+    assert.equal(await activeEditor(), true);
+    assert.equal(await evaluate('document.querySelector(' + JSON.stringify(selected) + ')?.querySelector(".cm-completionLabel")?.textContent'), 'net_revenue');
+  }
+  await press('Enter', 13);
+  assert.equal(await getText(), 'SELECT * FROM sales AS s WHERE s.net_revenue');
+  assert.equal(await activeEditor(), true);
+
+  await replace('SELECT * FROM sales s WHERE s."order');
+  await open('order "total"');
+  await selectCompletion();
+  await press('Enter', 13);
+  assert.equal(await getText(), 'SELECT * FROM sales s WHERE s."order ""total"""');
+
+  await replace('SELECT * FROM "Archived Sales" AS a WHERE a.');
+  await open('snapshot_id');
+
+  await replace('SELECT * FROM "Pending Sales" AS a WHERE a.');
+  await start();
+  await waitFor(() => evaluate('notebookEditorFixture.schemaPending()'), 'Unmaterialized table did not request its schema');
+  await evaluate('document.querySelector("#change-catalog").click()');
+  await open('current_pending_id');
+  await evaluate('notebookEditorFixture.releaseSchema()');
+  await frames();
+  assert.equal(await hasOption('obsolete_pending_id'), false, 'Discard a schema reply older than its catalog');
+  assert.equal(await hasOption('current_pending_id'), true);
+
+  await replace('SELECT * FROM sales AS s WHERE s.');
+  await open('gross_revenue');
+  assert.equal(await hasOption('net_revenue'), false, 'A refreshed schema replaces old columns');
+  const warmCalls = await countCalls('/^sql_completion_/');
+  const timings = [];
+  for (let attempt = 0; attempt < 7; attempt++) {
+    await dismiss();
+    const started = performance.now();
+    await open('gross_revenue');
+    timings.push(performance.now() - started);
+  }
+  timings.sort((a, b) => a - b);
+  assert.equal(await countCalls('/^sql_completion_/'), warmCalls, 'Warm completion reuses local metadata');
+  console.log('Warm SQL completion median ' + timings[3].toFixed(1) + ' ms, range ' + timings[0].toFixed(1) + '–' + timings.at(-1).toFixed(1) + ' ms over 7 samples.');
+
+  await selectCompletion();
+  await press('Tab', 9);
+  assert.equal(await getText(), 'SELECT * FROM sales AS s WHERE s.  ', 'Tab continues to indent when a completion is selected');
+  await replace('SELECT * FROM sales AS s WHERE s.gross_');
+  await open('gross_revenue');
+  await selectCompletion();
+  const beforeSave = await getText();
+  await press('Enter', 13, 2);
+  await waitFor(() => evaluate('notebookEditorFixture.blocks[1].content === ' + JSON.stringify(beforeSave)), 'Ctrl+Enter did not save while completion was open');
+  assert.equal(await activeEditor(), true);
+  assert.equal(await getText(), beforeSave);
+  assert.equal(await countCalls('/^run_notebook_sql$/'), 0, 'Completion cannot run SQL');
+  const metadataCalls = await evaluate('notebookEditorFixture.calls.filter(call => /^sql_completion_/.test(call.command))');
+  assert.ok(metadataCalls.length > 0);
+  for (const { command, args } of metadataCalls) {
+    assert.deepEqual(Object.keys(args).sort(), command === 'sql_completion_catalog_v1' ? ['projectId'] : ['projectId', 'schemaKey']);
+  }
+
+  await replace('SELECT * FROM sales AS s WHERE s.customer_id');
+  await open('customer_id');
+  await selectCompletion();
+  await press('Enter', 13, 8);
+  await waitFor(() => evaluate('!!notebookEditorFixture.finishSql'), 'Shift+Enter did not run while completion was open');
+  await evaluate('notebookEditorFixture.finishSql()');
+  await waitFor(() => evaluate('!document.querySelector(".notebook-block.editing")'), 'Shift+Enter did not advance');
+
+  await evaluate('document.querySelector(".notebook-code-preview").click()');
+  await frames();
+  await start();
+  await frames();
+  assert.equal(await evaluate('!!document.querySelector(".cm-tooltip-autocomplete")'), false, 'Python cells do not mount completion');
+  await press('Escape', 27);
+  await waitFor(() => evaluate('!document.querySelector(".notebook-block.editing")'), 'Escape command mode did not resume');
 }
 
 async function verifyDenseNotebook(evaluate) {
