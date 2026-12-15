@@ -1,0 +1,110 @@
+import { useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import Notebook from '../src/Notebook';
+import '../src/tailwind.css';
+import '../src/styles.css';
+
+const timestamp = '2026-12-15T12:00:00Z';
+const parameters = new URLSearchParams(location.search);
+const interactions = parameters.has('interactions');
+const dense = parameters.has('dense');
+const count = interactions ? 199 : 200;
+const python = "def sample(amount: int):\n  # Estimate revenue\n  if amount > 2:\n    return 'revenue'\n  return 'refund'";
+const sql = "SELECT product, sum(amount) AS revenue\nFROM sales\nWHERE amount > 10 AND region = 'West' -- review\nGROUP BY product";
+const historyKey = 'dataforge-notebook-editor-fixture';
+const saved = JSON.parse(sessionStorage.getItem(historyKey) ?? '{}') as Record<string, string>;
+const calls: { command: string; args?: Record<string, unknown> }[] = [];
+const blocks = Array.from({ length: count }, (_, index) => {
+  const id = `cell-${index + 1}`;
+  const text = index === 2;
+  const language = index % 2 ? 'sql' : 'python';
+  const source = language === 'python' ? python : interactions && index === 1 ? sql.replace('sum(amount)', 'sum(\n  amount\n)') : sql;
+  const denseSource = dense ? Array.from({ length: 24 }, () => source).join(language === 'sql' ? ';\n' : '\n\n') : null;
+  return { id, notebook_id: 'study', position: index, kind: text && !dense ? 'markdown' : 'code', language: text && !dense ? null : language,
+    content: denseSource ?? saved[id] ?? (text ? '## Study notes' : index < 2 ? source : `${source}\n${language === 'python' ? '#' : '--'} Cell ${index + 1}`),
+    execution_id: null, created_at: timestamp, updated_at: timestamp };
+});
+let activeRun: unknown = null;
+const title = 'Notebook editor verification';
+const summary = { id: 'study', title, updated_at: timestamp, block_count: blocks.length };
+const fixture = { calls, blocks, initialCount: count, finishSql: undefined as (() => void) | undefined };
+Object.assign(window, { notebookEditorFixture: fixture });
+Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
+  async invoke(command: string, args?: Record<string, unknown>) {
+    if (command !== 'notebook_python_status' && command !== 'active_execution') calls.push({ command, args });
+    switch (command) {
+      case 'list_notebooks': return [summary];
+      case 'get_notebook': return structuredClone({ ...summary, created_at: timestamp, blocks });
+      case 'close_notebook_python': return;
+      case 'notebook_output_usage': return { total_bytes: 0, reclaimable_bytes: 0, reclaimable_blobs: 0 };
+      case 'list_executions': case 'list_audits_for_notebook_v1': case 'get_notebook_code_outputs': return [];
+      case 'python_environments': return [{ path: 'fixture-python', version: '3.13' }];
+      case 'notebook_python_status': return { status: 'idle', python: '3.13', environment: 'fixture-python' };
+      case 'active_execution': return activeRun;
+      case 'run_notebook_sql': {
+        activeRun = args?.executionId;
+        await new Promise<void>(resolve => { fixture.finishSql = resolve; });
+        fixture.finishSql = undefined;
+        activeRun = null;
+        return {
+          execution: { id: args?.executionId, status: 'succeeded', parameters: '{}', operation_type: 'sql' },
+          columns: [], rows: [], total_rows: 0, has_more: false,
+        };
+      }
+      case 'update_block': {
+        const block = blocks.find(item => item.id === args?.id);
+        if (!block || typeof args?.content !== 'string') throw new Error('Invalid fixture update');
+        block.content = args.content;
+        saved[block.id] = block.content;
+        sessionStorage.setItem(historyKey, JSON.stringify(saved));
+        return structuredClone(block);
+      }
+      case 'add_block': {
+        if (blocks.length >= 200) throw new Error('Fixture cell limit reached');
+        const reference = blocks.findIndex(block => block.id === args?.relativeTo);
+        const position = reference + (args?.placement === 'before' ? 0 : 1);
+        const block = { id: `inserted-${calls.length}`, notebook_id: 'study', position, kind: 'markdown', language: null,
+          content: '', execution_id: null, created_at: timestamp, updated_at: timestamp };
+        blocks.splice(position, 0, block);
+        return structuredClone(block);
+      }
+      case 'delete_block': {
+        blocks.splice(blocks.findIndex(block => block.id === args?.id), 1);
+        return;
+      }
+      default: throw new Error(`Unexpected fixture command: ${command}`);
+    }
+  },
+} });
+
+function Fixture() {
+  const [active, setActive] = useState(true);
+  const [open, setOpen] = useState(false);
+  return <>
+    <button type="button" id="switch-mode" onClick={() => setActive(value => !value)}>Switch fixture mode</button>
+    <main style={{ height: 'calc(100vh - 32px)', minHeight: 0, display: active ? 'flex' : 'none', flexDirection: 'column' }}>
+      <Notebook active={active} onDirtyChange={() => {}} onResultsChange={() => {}}
+        projectId="editor-fixture" projectName="Editor fixture" sources={[{ id: 'sales', name: 'sales', status: 'ready' }]}
+        auditReportOpen={open} setAuditReportOpen={setOpen} />
+    </main>
+  </>;
+}
+
+const root = createRoot(document.getElementById('root')!);
+if (parameters.has('standalone')) {
+  // Keep this import optional when measuring the original textarea checkout.
+  const url = '/src/components/CodeEditor.tsx';
+  const { CodeEditor, CodePreview } = await import(/* @vite-ignore */ url) as typeof import('../src/components/CodeEditor');
+  function StandaloneEditor() {
+    const language = parameters.has('sql') ? 'sql' : 'python';
+    const [source, setSource] = useState(language === 'sql' ? 'SELECT (' : python);
+    return <>
+      <CodeEditor source={source} language={language} label="Standalone code editor" onChange={setSource}/>
+      <button type="button" id="after-editor">After editor</button>
+      <div id="standalone-preview"><CodePreview source={source} language={language}/></div>
+    </>;
+  }
+  root.render(<StandaloneEditor/>);
+} else {
+  root.render(<Fixture/>);
+}

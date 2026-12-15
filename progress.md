@@ -1,5 +1,44 @@
 ﻿# DataForge progress
 
+## Phase 10 CodeMirror foundation (2026-12-15)
+
+Accepted [ADR 0016](spec/DECISIONS/0016-notebook-editor-and-language-assistance.md). A reusable CodeMirror 6 editor now mounts for only the active Code cell. SQL and Python use the same token classes in the editor and selectable previews. The application owns Mocha values and the editor reads them from CSS, so a palette change leaves the live view, draft, focus, selection and undo stack in place. The current Notebook keeps its frame, type, run/status gutter, separate Markdown editing, and command/save/run shortcuts. Code editing adds bracket matching and pairing, two-space indentation, and keyboard folding. Diagnostic and completion surfaces have theme styles. Their providers and theme management remain future work.
+
+An independent check of 200 valid near-20 KB Python cells produced roughly 1.6 million token ranges and took 3.37 seconds to parse and highlight in Node before React rendering. Dense notebooks now render distant previews as plain selectable source and use one observer per document to add syntax near the viewport. The rendered 200-cell fixture with at least 2 KiB per cell opened in 1,010.6 ms at 900 × 600 in the final Chrome run. It verified that distant text remained selectable, scrolling warmed the next viewport, and clearing selection allowed old token spans to be evicted.
+
+The production Vite bundle increased from 1,367.65 to 1,745.22 kB of JavaScript (+377.57 kB, +129.18 kB gzip) and from 177.41 to 178.45 kB of CSS (+1.04 kB, +0.30 kB gzip). Vite's existing large-chunk warning remains. The lowest current Mocha syntax contrast is 6.00:1 on the code background. Selected text is 7.44:1.
+
+The standard 200-cell fixture uses short alternating Python and SQL cells and a Markdown cell. Its headless Chrome 158 benchmark used Vite dev, a mocked host, and five trials per viewport. Medians are below in milliseconds. Open, edit, and switch include DevTools dispatch and two animation frames. Scroll reports the average frame interval of a 20-step scroll within each trial. These are separate runs. Development rendering, DevTools timing and machine load limit direct performance comparisons.
+
+| Viewport | Editor | Open | Enter edit | Switch cell | Scroll frame |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 1440 × 900 | Textarea | 1264.90 | 752.50 | 728.00 | 35.87 |
+| 1440 × 900 | CodeMirror | 1040.20 | 317.60 | 473.60 | 26.34 |
+| 900 × 600 | Textarea | 1338.50 | 794.30 | 730.90 | 31.32 |
+| 900 × 600 | CodeMirror | 1273.90 | 363.40 | 528.40 | 26.70 |
+
+From the repo root, `node apps/desktop/tests/notebook-editor.cjs --baseline` passed before the editor change. The same runner passed with no flags for the CodeMirror comparison and with `--interactions-only` and `--dense-only` for focused checks. It covers light and custom palettes, editing and read-only highlighting, caret and gutter, themed selection and undo, reserved diagnostic and completion styles, keyboard shortcuts, simulated SQL Run, busy and cell switching, save/reload, and stand-alone editor reuse. From `apps/desktop`, `npm.cmd run build -- --configLoader runner` passed. The focused Node files `notebook-keys.cjs`, `notebook-run.cjs`, `notebook-sql.cjs`, `notebook-result-page.cjs`, `notebook-provenance.cjs`, `notebook-home.cjs`, `notebook-analysis.cjs`, `notebook-filter-form.cjs`, and `notebook-audit.cjs` all passed. `notebook-session-results.cjs` failed an unrelated CSS assertion also absent at HEAD. The standalone `python-kernel.cjs` requires `DATAFORGE_TEST_PYTHON`, which was unset. From `apps/desktop/src-tauri`, `cargo test --locked --offline -- --test-threads=1` passed 233 tests with six intentional skips. Existing optional real-kernel cases need a configured interpreter to exercise the kernel path.
+
+The final Windows release passed `npm.cmd run tauri:build -- --config .phase10-tauri-build.tmp.json` with a temporary override for Vite's runner loader. The override was removed. The executable is 46,544,384 bytes with SHA-256 `765D8FD106F2E4DA41078EFBDC771D4E2F6947B58AEDC160C5449646B794BE4B`. Native WebView2 159 opened a disposable 200-cell Notebook through real Rust/SQLite storage at 1440 × 900 and 900 × 600. Single-run open/edit timings were 715.2/247.5 ms and 486.4/120.1 ms. The smoke test verified active syntax, palette changes with retained focus, Ctrl+Enter persistence, return to command mode, and reopening. The harness initialized the disposable project directly and exercised the Notebook tab and cells in the packaged UI. Visual inspection confirmed source alignment and the focus outline at both sizes. Native IME and screen-reader checks remain open.
+
+Phase 8.7 and Phase 9 Chat acceptance and application-wide motion retain their existing follow-up status.
+
+## Phase 10 Notebook 2.0 planning (2026-12-15)
+
+Recorded the proposed CodeMirror 6 editor, shared Mocha highlighting, local DuckDB catalog completion, and bounded IPython language assistance in [the Phase 10 specification](spec/NOTEBOOK_2_0.md) and [ADR 0016](spec/DECISIONS/0016-notebook-editor-and-language-assistance.md). The [roadmap](tasks/ROADMAP.md#phase-10--notebook-20) slices editor work, variable exploration, immutable execution history, interactive charts, and source-only Jupyter interchange into independently testable tasks. An explicit snapshot export is optional. Scripts is a future consumer of the shared editor interface.
+
+Reviewed repository source and upstream editor, kernel and file-format documentation. At this planning checkpoint, editor performance, kernel inspection safety and compatibility, and chart/interchange migrations were still pending implementation proofs. Phase 8.7 and Phase 9 native Chat acceptance and separately authorized live model verification remain open. Application-wide motion stays deferred to pre-release polish.
+
+## Phase 9 integrated Chat acceptance (2026-12-15)
+
+The rendered acceptance suite verified persistent context and scoped authorization, resource selection and dataset mentions, the Ask/Analyze/Investigate lifecycle, saved Trace with and without supported reasoning summaries, and the full Plan workflow through explicit synthesis completion. The Rust and rendered suites cover cancellation, interrupted-run recovery, conversation isolation, and read-only historical artifacts. The opt-in fixtures exercised keyboard source selection, mention navigation and Backspace, and Plan at the 250 px sidebar minimum.
+
+From `apps/desktop/src-tauri`, `cargo test --locked --offline -- --test-threads=1` passed 233 tests with six intentionally ignored manual, installed-provider canary, or live tests. From `apps/desktop`, `node tests/chat-components.cjs` passed all 77 default scenarios and shared UI checks. The same runner also passed the `mentions&mentions-menu`, `persistent-context&sources-menu`, and `plan-step&inspect-ready` overrides. No functional defect surfaced and application source was unchanged.
+
+Application-wide motion moves to pre-release polish. Existing Chat entry, scroll, and reduced-motion behavior remains in Phase 9. Native WebView2 inspection and live provider verification are left to the analyst.
+
+The Windows release build passed its configured frontend checks, TypeScript, Vite, and optimized Rust compilation. The build used `npm.cmd run tauri:build -- --config <temporary runner override>` from `apps/desktop`. The override selected Vite's runner loader and was removed afterward. The executable is `apps/desktop/src-tauri/target/release/dataforge.exe` (46,426,112 bytes, SHA-256 `8D74E3BF29B655FDB11AC3E7F83F77023CE19E713E165C7683D9035FD5ADA772`). The executable was left ready for native inspection. No live inference ran.
+
 ## Phase 9 CP.8 continuous Plan workflow (2026-12-14)
 
 The compact Plan tab now handles typed proposal approval, separate Run and Stop, recommendation and revision decisions, synthesis requests, and explicit completion. It shows request or execution status beside the relevant action and reveals the next eligible step after success. Refreshes preserve step selection. Result and synthesis links open exact saved Chat artifacts, including results carried forward through revisions. Making a decision or starting a request from Plan keeps the current workspace selected.

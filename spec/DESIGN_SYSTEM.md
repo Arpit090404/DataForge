@@ -116,6 +116,31 @@ Notebook boundary Code and Text insertion buttons are 28 px squares with glyphs 
 
 Notebook uses the resizable left Sources rail and central canvas. The optional right inspector switches between Data Explorer and Audit. The shared Sources row has an ellipsis action menu containing Register CSV and Refresh source status. The duplicate Add CSV footer is removed. The search Input Group beneath the project name filters source names and Session Results across modes; Escape clears it. One Session Results row sits directly below Sources in the shared sidebar group across modes. Activating it expands an inline list below the row. Three collapsed result rows fit before this list scrolls. This is not a floating popup. It lists project-backed named results, including historical and unavailable records, in one section. Without a project, the row opens a No project open state without querying the host. Each collapsed item has two text lines: result name and recorded input source. Outlined Lucide Database and Braces glyphs use the accent blue for SQL and warning yellow for Python DataFrames. Selecting an item reveals its status, complete row count, schema, copy-reference actions, and provenance; selecting it again closes those details. Notebook source names, result names, and metadata use muted text tokens that brighten on hover. Disable copy actions for unavailable results; release uses the shared destructive confirmation. Keep Code output in the central canvas; a truncated display preview never becomes a reusable result.
 
+### Notebook Code editor
+
+CodeMirror 6 edits Code in the existing Notebook frame. The frame, Cascadia code role and 1.6 line height, soft wrap, selection border and keyboard focus cue also apply to the read-only view. The editor fold gutter occupies the existing leading source inset and leaves the external Run/Stop gutter in place.
+
+Use a single shared token profile for SQL and Python in the active editor, static preview and future historical source views. Keep palette values in the application theme and use role classes for syntax. Dense notebooks keep distant previews as selectable plain source until they approach the viewport.
+
+| Syntax role | Semantic token | Mocha role |
+| --- | --- | --- |
+| Keywords and control flow | `--color-code-keyword` | Mauve `#cba6f7` |
+| Strings and quoted literal content | `--color-code-string` | Green `#a6e3a1` |
+| Numbers and boolean/null literals | `--color-code-literal` | Peach `#fab387` |
+| Known function names | `--color-code-function` | Blue `#89b4fa` |
+| Types and annotations | `--color-code-type` | Yellow `#f9e2af` |
+| Operators and escapes | `--color-code-operator` | Teal `#94e2d5` |
+| Comments | `--color-code-comment` | Existing `--color-text-muted` |
+| Identifiers and punctuation without a language tag | `--color-text` | Existing working-text role |
+| Editor source background | `--color-code-editor-background` | Application Base, `--color-app-bg` |
+| Selection surface and selected text | `--color-code-selection`, `--color-code-selection-text` | `--color-selected`, `--color-text` |
+| Caret and gutter foreground | `--color-code-cursor`, `--color-code-gutter` | `--color-text`, `--color-text-muted` |
+| Matching bracket | `--color-code-bracket` | `--color-focus-ring` |
+
+Palette changes flow through inherited CSS variables. Set the role values at the application theme root. Keep the CodeMirror view, document, history and selection in place when any of those values change. Use a selected foreground that contrasts with the selection surface in both active and read-only code. Keep comments and other code text at 4.5:1 or better. Honor forced-colors mode.
+
+Use error, warning and accent roles for diagnostic indicators. Use the shared elevated surface, border, text, selected and shadow roles for CodeMirror tooltips and future completion menus. The foundation styles these surfaces for later use. Diagnostic providers and completion suggestions are separate slices.
+
 ## Interaction and usage rules
 
 ### AI Providers settings
@@ -140,7 +165,7 @@ Examples: `<Button variant="primary">Create project</Button>`, `<Button variant=
 
 The Notebook editor places its breadcrumb and editable title in the first row, with a thin execution and runtime row below. The breadcrumb is a normal-weight text link at the title's component font size; hover underlines the text without adding a rectangular surface. Glyph-only Run Cell and Run All actions use the connected Toggle Group appearance; an attached dropdown offers Run selected and below or above, inclusive of the selected Code cell and skipping non-Code cells. Conditional Stop stays beside these controls. Save, Add cell, and Notebook options retain their ButtonGroup. The kernel name, status icon and text, and Restart glyph sit at the execution row's right edge. Code cells reserve a fixed gutter slot for a square Run button and a status icon beneath it. The button becomes Stop while that cell runs; queued, running, completed, failed, and cancelled status icons have accessible names and tooltips. The running icon rotates when reduced motion is not requested. Status changes do not alter the gutter width or cell layout. Run All retains its Stop control in the execution row; individual Python interruption is available at the running cell. Automatic Python discovery and the manual environment override live in Notebook options. Plain-text output uses the same code font size and line height as the input editor, with the same output and error treatment in selected and unselected cells.
 
-Code editors keep the existing textarea. Enter carries line indentation and adds one level after a Python colon or SQL opening expression. Tab and Shift+Tab indent or dedent selected lines with two-space levels; the selection and caret remain in the edited text. Notebook execution shortcuts retain priority over indentation.
+CodeMirror handles Enter indentation, bracket matching and pairing, syntax-based folding, undo and two-space Tab/Shift+Tab editing in Code. Ctrl+M toggles normal Tab focus navigation. Escape returns to Notebook command mode. Ctrl+Enter saves the cell, Shift+Enter runs Code or saves Text and advances, and Ctrl+S saves the Notebook. Text editing continues to use the native Textarea.
 
 Code cell guidance sits in a collapsed native `details` disclosure labeled by language; its local-execution and trust warning remains keyboard accessible. The Python panel uses the gutter Run/Stop control, with no second Run/Interrupt buttons or per-cell SQL result selector. Named results are accessed in code through `dataforge.result(name)`. The existing SQL panel retains its result-name field and Run SQL/Cancel buttons. Execution metadata uses readable separators and status text, not encoded character fragments.
 

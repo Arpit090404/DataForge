@@ -1,0 +1,380 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawn } = require('node:child_process');
+
+const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+const origin = 'http://127.0.0.1:1474';
+const fixture = origin + '/tests/notebook-editor-preview.html';
+const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'dataforge-editor-'));
+const chromePath = process.env.PROGRAMFILES + '/Google/Chrome/Application/chrome.exe';
+let vite;
+let chrome;
+let socket;
+
+async function waitFor(check, message) {
+  for (let attempt = 0; attempt < 150; attempt++) {
+    const result = await check();
+    if (result) return result;
+    await pause(100);
+  }
+  throw Error(message);
+}
+
+async function connect() {
+  vite = spawn(process.execPath, [path.join(path.dirname(require.resolve('vite/package.json')), 'bin/vite.js'),
+    '--host', '127.0.0.1', '--port', '1474', '--strictPort', '--configLoader', 'runner'],
+  { cwd: path.resolve(__dirname, '..'), stdio: 'ignore', windowsHide: true });
+  await waitFor(async () => {
+    try { return (await fetch(fixture)).ok; } catch { return false; }
+  }, 'Vite fixture did not become ready');
+
+  chrome = spawn(chromePath, ['--headless=new', '--no-sandbox', '--disable-gpu', '--no-first-run',
+    '--disable-extensions', '--disable-background-timer-throttling', '--disable-renderer-backgrounding',
+    '--remote-debugging-port=0', '--user-data-dir=' + profile, 'about:blank'],
+  { stdio: 'ignore', windowsHide: true });
+  const port = await waitFor(() => {
+    const file = path.join(profile, 'DevToolsActivePort');
+    return fs.existsSync(file) && Number(fs.readFileSync(file, 'utf8').split('\n')[0]);
+  }, 'Headless Chrome did not start');
+  const [tab] = await (await fetch('http://127.0.0.1:' + port + '/json')).json();
+  socket = new WebSocket(tab.webSocketDebuggerUrl);
+  await new Promise((resolve, reject) => {
+    socket.addEventListener('open', resolve, { once: true });
+    socket.addEventListener('error', reject, { once: true });
+  });
+
+  const pending = new Map();
+  let lastId = 0;
+  socket.addEventListener('message', event => {
+    const response = JSON.parse(event.data);
+    const callback = pending.get(response.id);
+    if (callback) {
+      pending.delete(response.id);
+      callback(response);
+    }
+  });
+  return (method, params = {}) => new Promise((resolve, reject) => {
+    const id = ++lastId;
+    const timeout = setTimeout(() => { pending.delete(id); reject(Error('DevTools timed out: ' + method)); }, 10000);
+    pending.set(id, response => {
+      clearTimeout(timeout);
+      if (response.error) reject(Error(method + ': ' + response.error.message));
+      else resolve(response.result);
+    });
+    socket.send(JSON.stringify({ id, method, params }));
+  });
+}
+
+async function inspect() {
+  const call = await connect();
+  const evaluate = async expression => {
+    const result = await call('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
+    if (result.exceptionDetails) throw Error(result.exceptionDetails.exception?.description ?? result.exceptionDetails.text);
+    return result.result.value;
+  };
+  const frames = () => evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+  async function loadDocument(method, params) {
+    const previous = await evaluate('performance.timeOrigin');
+    await call(method, params);
+    await waitFor(async () => {
+      try {
+        return await evaluate('performance.timeOrigin !== ' + previous + ' && document.readyState !== "loading"');
+      } catch {
+        return false;
+      }
+    }, 'A fresh fixture document did not load');
+  }
+  const press = async (key, windowsVirtualKeyCode, modifiers = 0, text = '') => {
+    for (const type of ['keyDown', 'keyUp']) {
+      await call('Input.dispatchKeyEvent', { type, key, windowsVirtualKeyCode, modifiers,
+        ...(type === 'keyDown' && text ? { text } : {}) });
+    }
+  };
+  const insertText = text => call("Input.insertText", { text });
+  const selectCell = index => evaluate('document.querySelectorAll(".notebook-block")[' + index + '].querySelector(".notebook-code-preview").click()');
+  const editor = 'document.querySelector(".notebook-block.editing .cm-content, .notebook-block.editing textarea")';
+  const selectEnd = async () => {
+    await evaluate('(' + editor + ').focus()');
+    await press('End', 35, 2);
+  };
+  const getText = () => evaluate('(() => { const input = ' + editor + '; return input?.value ?? input?.innerText; })()');
+  const openNotebook = async () => {
+    await waitFor(() => evaluate(`(() => {
+      const fixture = window.notebookEditorFixture;
+      if (!fixture) return false;
+      const cells = document.querySelectorAll('.notebook-block');
+      if (cells.length === fixture.initialCount) return true;
+      document.querySelector('.notebook-home-open')?.click();
+      return false;
+    })()`), 'Notebook did not render its fixture cells');
+    await frames();
+  };
+  const focused = process.argv.includes("--interactions-only") || process.argv.includes("--dense-only");
+  const widths = focused ? [] : [1440, 900];
+  const baseline = process.argv.includes('--baseline');
+  let editorExists;
+  for (const width of widths) {
+    await call('Emulation.setDeviceMetricsOverride', { width, height: width === 900 ? 600 : 900, deviceScaleFactor: 1, mobile: false });
+    const measurements = { document: [], editor: [], switch: [], scroll: [] };
+    const trials = process.argv.includes("--quick") ? 1 : 5;
+    for (let trial = 0; trial < trials; trial++) {
+      await loadDocument('Page.navigate', { url: fixture + '?width=' + width + '&trial=' + trial });
+      await waitFor(() => evaluate('!!document.querySelector(".notebook-home-open")'), 'Notebook fixture did not load');
+      await evaluate('performance.mark("fixture-open")');
+      await openNotebook();
+      measurements.document.push(await evaluate('performance.now() - performance.getEntriesByName("fixture-open")[0].startTime'));
+      await evaluate('performance.mark("fixture-edit")');
+      await selectCell(0);
+      await frames();
+      measurements.editor.push(await evaluate('performance.now() - performance.getEntriesByName("fixture-edit")[0].startTime'));
+      editorExists = await evaluate('!!document.querySelector(".cm-editor")');
+      assert.equal(editorExists, !baseline, 'Expected active editor generation');
+      await press('Escape', 27);
+      await evaluate('performance.mark("fixture-switch")');
+      await selectCell(1);
+      await frames();
+      measurements.switch.push(await evaluate('performance.now() - performance.getEntriesByName("fixture-switch")[0].startTime'));
+      await press('Escape', 27);
+      measurements.scroll.push(await evaluate('(async () => { const t = performance.now(); const canvas = document.querySelector(".notebook-editor-content"); for (let index = 0; index < 20; index++) { canvas.scrollTop = index * canvas.scrollHeight / 20; await new Promise(requestAnimationFrame); } return (performance.now() - t) / 20; })()'));
+    }
+    const results = Object.fromEntries(Object.entries(measurements).map(([name, values]) => {
+      const sorted = values.sort((a, b) => a - b);
+      return [name, { medianMs: +sorted[Math.floor(trials / 2)].toFixed(2), rangeMs: [sorted[0], sorted.at(-1)].map(value => +value.toFixed(2)) }];
+    }));
+    console.log(JSON.stringify({ width, engine: editorExists ? 'CodeMirror' : 'textarea', trials, ...results }));
+  }
+  if (baseline) return;
+  if (!process.argv.includes('--interactions-only')) {
+    await call('Emulation.setDeviceMetricsOverride', { width: 900, height: 600, deviceScaleFactor: 1, mobile: false });
+    await loadDocument('Page.navigate', { url: fixture + '?dense' });
+    await waitFor(() => evaluate('!!document.querySelector(".notebook-home-open")'), 'Dense fixture did not load');
+    await evaluate('performance.mark("fixture-dense-open")');
+    await openNotebook();
+    const elapsed = await evaluate('performance.now() - performance.getEntriesByName("fixture-dense-open")[0].startTime');
+    await verifyDenseNotebook(evaluate);
+    console.log('Dense 200-cell Notebook opened in ' + elapsed.toFixed(1) + ' ms at 900×600.');
+  }
+  if (process.argv.includes('--dense-only')) return;
+
+  await loadDocument('Page.navigate', { url: fixture + '?interactions' });
+  await openNotebook();
+  await selectCell(0);
+  await frames();
+  await verifyEditor({ evaluate, press, insertText, selectEnd, getText, frames, editor });
+  await loadDocument('Page.reload', {});
+  await openNotebook();
+  assert.match(await evaluate('document.querySelector(".notebook-code-preview").textContent'), /palette-check/);
+  assert.equal(await evaluate('document.querySelectorAll(".cm-editor").length'), 0);
+  await loadDocument('Page.navigate', { url: fixture + '?standalone' });
+  await waitFor(() => evaluate('!!document.querySelector(".cm-content")'), 'Shared editor did not mount outside Notebook');
+  await evaluate('document.querySelector(".cm-content").focus()');
+  await press('End', 35, 2);
+  await insertText(' # standalone draft');
+  await waitFor(() => evaluate('document.querySelector("#standalone-preview").textContent.includes("standalone draft")'), 'Standalone editor did not publish changes');
+  await press('m', 77, 2);
+  await press('Tab', 9);
+  await waitFor(() => evaluate('document.activeElement.id === "after-editor"'), 'Standalone editor did not release Tab focus');
+  await loadDocument('Page.navigate', { url: fixture + '?standalone&sql' });
+  await waitFor(() => evaluate('!!document.querySelector(".cm-content")'), 'Standalone SQL editor did not mount');
+  await evaluate('document.querySelector(".cm-content").focus()');
+  await press('End', 35, 2);
+  await press('Enter', 13);
+  await frames();
+  assert.equal(await evaluate('document.querySelector("#standalone-preview pre").textContent'), 'SELECT (\n  ');
+  console.log('Notebook editor and standalone browser checks passed.');
+}
+
+async function verifyDenseNotebook(evaluate) {
+  const preview = index => 'document.querySelectorAll(".notebook-code-preview pre")[' + index + ']';
+  const hasTokens = index => '!!' + preview(index) + '.querySelector(".code-syntax-keyword")';
+  await waitFor(() => evaluate(hasTokens(0)), 'First visible dense preview did not highlight');
+  assert.equal(await evaluate('document.querySelectorAll(".notebook-code-preview pre").length'), 200);
+  assert.equal(await evaluate('notebookEditorFixture.blocks.every(block => block.content.length >= 2048)'), true);
+  assert.equal(await evaluate(hasTokens(198)), false);
+  const selected = await evaluate('(() => { const preview = ' + preview(198) + '; const range = document.createRange(); range.selectNodeContents(preview); const selection = getSelection(); selection.removeAllRanges(); selection.addRange(range); const result = { text: preview.textContent, selection: selection.toString(), selectable: getComputedStyle(preview).userSelect }; selection.removeAllRanges(); return result; })()');
+  assert.notEqual(selected.selectable, 'none');
+  assert.equal(selected.selection, selected.text);
+  assert.equal(selected.text, await evaluate('notebookEditorFixture.blocks[198].content'));
+  await evaluate('(() => { const range = document.createRange(); range.selectNodeContents(' + preview(0) + '); getSelection().addRange(range); })()');
+  await evaluate('(' + preview(198) + ').scrollIntoView({ block: "start" })');
+  await waitFor(() => evaluate(hasTokens(198)), 'Dense preview did not highlight after scrolling into view');
+  assert.equal(await evaluate(hasTokens(0)), true, 'A selected preview must keep its token nodes');
+  assert.equal(await evaluate('getSelection().toString()'), await evaluate('notebookEditorFixture.blocks[0].content'));
+  await evaluate('getSelection().removeAllRanges()');
+  await waitFor(() => evaluate('!' + hasTokens(0)), 'Dense preview retained offscreen token spans');
+  assert.equal(await evaluate('(' + preview(0) + ').textContent'), await evaluate('notebookEditorFixture.blocks[0].content'));
+  assert.equal(await evaluate('document.querySelectorAll(".cm-editor").length'), 0);
+  console.log('Dense preview viewport, text selection, and token eviction checks passed.');
+}
+
+async function verifyEditor({ evaluate, press, insertText, selectEnd, getText, frames, editor }) {
+  const pauseFor = (expression, message) => waitFor(() => evaluate(expression), message);
+  const dispatchText = async (key, code) => press(key, code, 0, key);
+  const palette = color => evaluate(String.raw`(() => {
+    const root = document.documentElement;
+    const overrides = ${JSON.stringify(color)};
+    for (const [token, value] of Object.entries(overrides)) root.style.setProperty(token, value);
+  })()`);
+  assert.equal(await evaluate('document.querySelectorAll(".cm-editor").length'), 1);
+  assert.equal(await evaluate('document.querySelectorAll(".notebook-code-preview").length'), 197);
+  assert.match(await getText(), /^def sample/);
+  assert.equal(await evaluate('document.activeElement === (' + editor + ')'), true);
+  assert.equal(await evaluate('getComputedStyle(document.querySelector(".cm-content")).textDecorationLine'), 'none');
+  const activeSyntax = '.notebook-block.editing .code-syntax-keyword';
+  const previewSyntax = '.notebook-block:not(.editing) .notebook-code-preview .code-syntax-keyword';
+  assert.equal(await evaluate('document.querySelector("' + activeSyntax + '").textContent'), 'def');
+  assert.equal(await evaluate('document.querySelector("' + previewSyntax + '").textContent'), 'SELECT');
+  assert.equal(await evaluate('getComputedStyle(document.querySelector("' + activeSyntax + '")).color === getComputedStyle(document.querySelector("' + previewSyntax + '")).color'), true);
+
+  await selectEnd();
+  await dispatchText('(', 57);
+  await frames();
+  assert.match(await getText(), /\(\)$/);
+  assert.equal(await evaluate('document.querySelectorAll(".cm-matchingBracket").length'), 2);
+  await press('z', 90, 2);
+  await press('Enter', 13);
+  await frames();
+  assert.match(await getText(), /\n {2}$/);
+  await press('Tab', 9);
+  await frames();
+  assert.match(await getText(), /\n {4}$/);
+  await press('Tab', 9, 8);
+  await frames();
+  assert.match(await getText(), /\n {2}$/);
+
+  await press('Home', 36, 2);
+  await frames();
+  assert.match(await evaluate('getSelection().anchorNode?.parentElement.closest(".cm-line")?.textContent'), /^def sample/);
+  await evaluate('document.addEventListener("keydown", event => { window.lastFixtureKey = event; }, { once: true })');
+  await press('{', 219, 10);
+  await frames();
+  assert.equal(await evaluate('!!document.querySelector(".cm-foldPlaceholder")'), true,
+    JSON.stringify(await evaluate('({ key: window.lastFixtureKey?.key, code: window.lastFixtureKey?.keyCode, prevented: window.lastFixtureKey?.defaultPrevented, markers: document.querySelectorAll(".code-fold-chevron").length })')));
+  await press('}', 221, 10);
+  await pauseFor('!document.querySelector(".cm-foldPlaceholder")', 'Python keyboard unfold did not restore the block');
+
+  await selectEnd();
+  await pause(650);
+  await press('x', 88, 0, 'x');
+  await frames();
+  await press('ArrowLeft', 37, 8);
+  await evaluate('window.originalNotebookEditor = document.querySelector(".cm-editor"); window.savedEditorSelection = getSelection().toString()');
+  assert.equal(await evaluate('window.savedEditorSelection'), 'x');
+  for (const [token, keyword, surface] of [
+    ['light', 'rgb(28, 55, 143)', 'rgb(246, 244, 230)'],
+    ['custom', 'rgb(245, 195, 109)', 'rgb(24, 45, 48)'],
+  ]) {
+    await palette({
+      '--color-code-keyword': keyword,
+      '--color-code-editor-background': surface,
+      '--color-text': token === 'light' ? '#242334' : '#fbf2e5',
+      '--color-selected': token === 'light' ? '#d1d9ea' : '#525066',
+      '--color-focus-ring': token === 'light' ? '#264bb3' : '#f2bfaa',
+      '--color-code-cursor': token === 'light' ? '#172259' : '#f2bfaa',
+      '--color-code-gutter': token === 'light' ? '#69728b' : '#b7a58c',
+      '--color-surface-elevated': surface,
+      '--color-code-selection': '#52647a',
+      '--color-code-selection-text': '#fefefe',
+      '--color-error': '#bc536a',
+    });
+    await frames();
+    assert.deepEqual(await evaluate(
+      '({ editor: document.querySelector(".cm-editor") === window.originalNotebookEditor, focus: document.activeElement === (' + editor + '), selection: getSelection().toString(), edit: getComputedStyle(document.querySelector("' + activeSyntax + '")).color, preview: getComputedStyle(document.querySelector("' + previewSyntax + '")).color, background: getComputedStyle(document.querySelector(".notebook-block.editing .notebook-code-frame")).backgroundColor, cursor: getComputedStyle(document.querySelector(".cm-content")).caretColor, gutter: getComputedStyle(document.querySelector(".cm-gutters")).color })'),
+    { editor: true, focus: true, selection: 'x', edit: keyword, preview: keyword, background: surface,
+      cursor: token === 'light' ? 'rgb(23, 34, 89)' : 'rgb(242, 191, 170)',
+      gutter: token === 'light' ? 'rgb(105, 114, 139)' : 'rgb(183, 165, 140)' });
+    assert.deepEqual(await evaluate(`(() => {
+      const sample = document.createElement('div');
+      sample.className = 'cm-tooltip cm-tooltip-autocomplete';
+      sample.innerHTML = '<ul><li aria-selected="true"><span class="cm-lintRange-error">Test</span></li></ul>';
+      document.querySelector('.cm-editor').append(sample);
+      const menu = getComputedStyle(sample);
+      const selected = getComputedStyle(sample.querySelector('li'));
+      const diagnostic = getComputedStyle(sample.querySelector('span'));
+      const selection = getComputedStyle(document.querySelector('.cm-content'), '::selection');
+      const colors = [menu.backgroundColor, selected.backgroundColor, selected.color, diagnostic.textDecorationColor, selection.backgroundColor, selection.color];
+      sample.remove();
+      return colors;
+    })()`), [surface, 'rgb(82, 100, 122)', 'rgb(254, 254, 254)', 'rgb(188, 83, 106)', 'rgb(82, 100, 122)', 'rgb(254, 254, 254)']);
+  }
+  await press('z', 90, 2);
+  await frames();
+  assert.doesNotMatch(await getText(), /x$/);
+
+  await selectEnd();
+  await insertText('# palette-check');
+  await frames();
+  assert.match(await getText(), /palette-check/);
+  await evaluate('document.getElementById("switch-mode").click();');
+  await frames();
+  await evaluate('document.getElementById("switch-mode").click();');
+  await frames();
+  assert.equal(await evaluate('document.querySelector(".cm-editor") === window.originalNotebookEditor'), true);
+  assert.match(await getText(), /palette-check/);
+  await press('Enter', 13, 2);
+  await pauseFor('notebookEditorFixture.blocks[0].content.includes("palette-check")', 'Ctrl+Enter did not save the active cell');
+  assert.equal(await evaluate('document.querySelector(".notebook-block.editing").getAttribute("aria-label")'), 'Code cell 1');
+  assert.equal(await evaluate('notebookEditorFixture.calls.some(item => item.command.startsWith("run_notebook"))'), false);
+
+  await press('Escape', 27);
+  await frames();
+  assert.equal(await evaluate('document.activeElement.getAttribute("aria-label")'), 'Code cell 1');
+  await press('ArrowDown', 40);
+  await frames();
+  assert.equal(await evaluate('document.activeElement.getAttribute("aria-label")'), 'Code cell 2');
+  await press('Enter', 13);
+  await frames();
+  assert.match(await getText(), /^SELECT/);
+  const firstPreview = '.notebook-block[aria-label="Code cell 1"] .notebook-code-preview';
+  assert.match(await evaluate('document.querySelector(' + JSON.stringify(firstPreview) + ').textContent'), /palette-check/);
+  assert.equal(await evaluate('document.querySelectorAll(".cm-editor").length'), 1);
+  await press('Home', 36, 2);
+  await press('{', 219, 10);
+  await pauseFor('!!document.querySelector(".cm-foldPlaceholder")', 'SQL keyboard fold did not fold a multiline expression');
+  await press('}', 221, 10);
+  await pauseFor('!document.querySelector(".cm-foldPlaceholder")', 'SQL keyboard unfold did not restore the expression');
+  const before = await getText();
+  await selectEnd();
+  await press('Enter', 13);
+  await insertText('-- saved via toolbar shortcut');
+  await frames();
+  await press('s', 83, 2);
+  await pauseFor('notebookEditorFixture.blocks[1].content.includes("saved via toolbar shortcut")', 'Ctrl+S did not save the SQL draft');
+  assert.notEqual(await getText(), before);
+  await press('Enter', 13, 8);
+  await pauseFor('!!notebookEditorFixture.finishSql', 'Shift+Enter did not run SQL');
+  await pauseFor('document.querySelector(".cm-content")?.getAttribute("aria-readonly") === "true"', 'Running SQL cell did not become read-only');
+  assert.equal(await evaluate('document.querySelector(".cm-content").getAttribute("contenteditable")'), 'false');
+  assert.equal(await evaluate('document.querySelector(".cm-content .code-syntax-keyword").textContent'), 'SELECT');
+  await evaluate('notebookEditorFixture.finishSql()');
+  await pauseFor('document.activeElement.getAttribute("aria-label") === "Text cell 3"', 'Shift+Enter did not navigate to the next cell');
+  await press('Enter', 13);
+  await frames();
+  assert.equal(await evaluate('(' + editor + ').tagName'), 'TEXTAREA');
+  await press('Escape', 27);
+  await frames();
+  assert.equal(await evaluate('document.activeElement.getAttribute("aria-label")'), 'Text cell 3');
+
+  await press('a', 65);
+  await pauseFor('document.querySelectorAll(".notebook-block").length === 200', 'Command A did not insert a text cell');
+  await press('Escape', 27);
+  await frames();
+  await press('d', 68);
+  await frames();
+  assert.match(await evaluate('document.querySelector(".notebook-block.selected").textContent'), /Press D again to delete/);
+  await press('d', 68);
+  await pauseFor('document.querySelectorAll(".notebook-block").length === 199', 'Command D twice did not delete the inserted cell');
+  await press('Escape', 27);
+  await frames();
+}
+
+inspect().catch(error => {
+  console.error(error);
+  process.exitCode = 1;
+}).finally(() => {
+  socket?.close();
+  chrome?.kill();
+  vite?.kill();
+});

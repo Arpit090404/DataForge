@@ -10,6 +10,19 @@ colors:
   hover: "#313244"
   selected: "#45475a"
   code-surface: "#181825"
+  code-editor-background: "#1e1e2e"
+  code-keyword: "#cba6f7"
+  code-string: "#a6e3a1"
+  code-literal: "#fab387"
+  code-function: "#89b4fa"
+  code-type: "#f9e2af"
+  code-operator: "#94e2d5"
+  code-comment: "#9c9baa"
+  code-gutter: "#9c9baa"
+  code-cursor: "#e8e7f0"
+  code-bracket: "#b4befe"
+  code-selection: "#45475a"
+  code-selection-text: "#e8e7f0"
   text: "#e8e7f0"
   text-secondary: "#b6b5c4"
   text-muted: "#9c9baa"
@@ -251,6 +264,8 @@ Source badges use ready, changed, and missing tones with text labels. Menus, pop
 ### Tables and notebook
 
 Shared native table primitives support CSV previews, analytical results, and notebook result replay. Headers stick within bounded scroll regions; wide data scrolls horizontally. Notebook Home uses a compact list, a small New Notebook action aligned to its title, and adjacent 28 px search/sort controls. Editor cells make a continuous, readable document. Selection uses a quiet left edge and exposes a contextual Edit action for preview Code and Text cells. Code/Text insertion controls at cell boundaries appear on hover or keyboard focus; selecting a cell alone does not keep them visible.
+
+The active Code cell uses CodeMirror 6 inside the existing frame. SQL and Python use shared semantic highlighting in the editor and selectable read-only previews. The existing code font, soft wrapping, source alignment and run gutter carry across both states. The fold gutter uses the existing leading inset. Text cells retain the native textarea and Markdown preview. Live editor colors inherit application CSS variables, including the caret, selection and gutter. The current values follow Mocha. Changing the variables leaves the editor session intact.
 
 The Notebook code cell language control uses a compact shared Combobox for Python and SQL without a search field. Empty project, Chat, Dashboard, and Notebook screens compose shadcn Empty. Conversation rows, selected context tiles, sources, notebooks, cells, and session results use the shared Context Menu for their available actions.
 

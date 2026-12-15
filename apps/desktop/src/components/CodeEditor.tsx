@@ -1,0 +1,349 @@
+import { memo, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from 'react';
+import { closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete';
+import { history, historyKeymap, indentLess, indentMore, standardKeymap, toggleTabFocusMode } from '@codemirror/commands';
+import { pythonLanguage } from '@codemirror/lang-python';
+import { PostgreSQL, SQLDialect } from '@codemirror/lang-sql';
+import { bracketMatching, foldGutter, foldInside, foldKeymap, foldNodeProp, indentOnInput, indentService, indentUnit, syntaxHighlighting, syntaxTree } from '@codemirror/language';
+import { Annotation, Compartment, EditorState, Transaction, type StateEffect } from '@codemirror/state';
+import { EditorView, keymap, type Command } from '@codemirror/view';
+import { highlightTree, tagHighlighter, tags } from '@lezer/highlight';
+
+export type CodeLanguage = 'python' | 'sql';
+export type CodeSelection = [anchor: number, head: number];
+
+export interface CodeEditorHandle {
+  focus(selection?: CodeSelection): void;
+  getSelection(): CodeSelection;
+}
+
+interface CodeEditorProps {
+  source: string;
+  language: CodeLanguage;
+  label: string;
+  className?: string;
+  readOnly?: boolean;
+  onChange: (source: string) => void;
+  onSelectionChange?: (selection: CodeSelection) => void;
+  ref?: Ref<CodeEditorHandle>;
+}
+
+const sqlLanguage = SQLDialect.define({
+  ...PostgreSQL.spec,
+  keywords: `${PostgreSQL.spec.keywords} qualify pivot unpivot asof`,
+  types: `${PostgreSQL.spec.types} blob hugeint uhugeint ubigint uinteger usmallint utinyint tinyint struct map union`,
+  builtin: 'abs avg ceil coalesce count date_part date_trunc floor greatest lag lead least length list list_agg lower max median min nullif quantile_cont regexp_matches round row_number sum upper',
+}).configureLanguage({
+  props: [foldNodeProp.add({ Parens: foldInside, Brackets: foldInside, Braces: foldInside })],
+}).language;
+
+// CASE is a flat keyword in the SQL grammar. Preserve indentation after it.
+const sqlCaseIndent = indentService.of((context, position) => {
+  if (context.simulatedBreak !== position) return undefined;
+  const before = context.lineAt(position, -1);
+  const prefix = before.text.trimEnd();
+  if (!/\bcase$/i.test(prefix)) return undefined;
+  const token = syntaxTree(context.state).resolveInner(before.from + prefix.length, -1);
+  return token.name === 'Keyword' ? context.lineIndent(position, -1) + context.unit : undefined;
+});
+
+const languages = { python: pythonLanguage, sql: sqlLanguage };
+const languageExtensions = { python: pythonLanguage, sql: [sqlLanguage, sqlCaseIndent] };
+const highlighter = tagHighlighter([
+  { tag: tags.keyword, class: 'code-syntax-keyword' },
+  { tag: tags.string, class: 'code-syntax-string' },
+  { tag: [tags.number, tags.bool, tags.null], class: 'code-syntax-literal' },
+  { tag: [tags.function(tags.variableName), tags.function(tags.propertyName), tags.standard(tags.name)], class: 'code-syntax-function' },
+  { tag: [tags.typeName, tags.annotation], class: 'code-syntax-type' },
+  { tag: [tags.operator, tags.escape], class: 'code-syntax-operator' },
+  { tag: tags.comment, class: 'code-syntax-comment' },
+]);
+
+const indent = '  ';
+const languageMode = new Compartment();
+const inputMode = new Compartment();
+const externalSource = Annotation.define<boolean>();
+const maxPreviewHighlightLength = 32_768;
+
+const indentAtCursor: Command = ({ state, dispatch }) => {
+  if (state.readOnly) return false;
+  if (state.selection.ranges.some(range => !range.empty)) return indentMore({ state, dispatch });
+  dispatch(state.replaceSelection(indent), { scrollIntoView: true, userEvent: 'input' });
+  return true;
+};
+
+const editingKeys = standardKeymap.map(binding => binding.key === 'Enter' ? { ...binding, shift: undefined } : binding);
+
+const editorTheme = EditorView.theme({
+  '&': {
+    color: 'var(--color-text)',
+    backgroundColor: 'var(--color-code-editor-background)',
+    fontSize: 'var(--font-size-code)',
+  },
+  '&.cm-focused': {
+    outline: 'var(--focus-width) solid var(--color-focus-ring)',
+    outlineOffset: 'calc(-1 * var(--focus-width))',
+  },
+  '.cm-scroller': {
+    fontFamily: 'var(--font-family-code)',
+    lineHeight: '1.6',
+  },
+  '.cm-content': {
+    caretColor: 'var(--color-code-cursor)',
+    minHeight: 'calc(4.8em + 2 * var(--space-panel))',
+    paddingBlock: 'var(--space-panel) calc(var(--space-panel) + 1.6em)',
+    paddingInlineEnd: 'var(--space-control-x)',
+  },
+  '.cm-line': { padding: '0' },
+  '::selection': {
+    color: 'var(--color-code-selection-text)',
+    backgroundColor: 'var(--color-code-selection)',
+  },
+  '.cm-cursor, .cm-dropCursor': { borderLeftColor: 'var(--color-code-cursor)' },
+  '.cm-selectionBackground, &.cm-focused .cm-selectionBackground': { backgroundColor: 'var(--color-code-selection)' },
+  '.cm-matchingBracket': { color: 'var(--color-code-bracket)', outline: '1px solid var(--color-code-bracket)' },
+  '.cm-nonmatchingBracket': { color: 'var(--color-error)', outline: '1px solid var(--color-error)' },
+  '.cm-gutters': {
+    backgroundColor: 'var(--color-code-editor-background)',
+    color: 'var(--color-code-gutter)',
+    border: '0',
+  },
+  '.cm-foldGutter': { width: 'var(--space-control-x)' },
+  '.cm-foldGutter .cm-gutterElement': {
+    display: 'grid',
+    placeItems: 'center',
+    padding: '0',
+  },
+  '.cm-foldPlaceholder': {
+    backgroundColor: 'var(--color-surface-elevated)',
+    color: 'var(--color-code-gutter)',
+    borderColor: 'var(--color-border)',
+    borderRadius: 'var(--radius-small)',
+  },
+  '.cm-tooltip': {
+    backgroundColor: 'var(--color-surface-elevated)',
+    color: 'var(--color-text)',
+    borderColor: 'var(--color-border)',
+    borderRadius: 'var(--radius-default)',
+    boxShadow: '0 6px 18px var(--color-shadow)',
+    fontFamily: 'var(--font-family-ui)',
+    fontSize: 'var(--font-size-body)',
+  },
+  '.cm-tooltip-autocomplete > ul > li[aria-selected]': {
+    backgroundColor: 'var(--color-code-selection)',
+    color: 'var(--color-code-selection-text)',
+  },
+  '.cm-completionDetail': { color: 'inherit' },
+  '.cm-lintRange-error': { backgroundImage: 'none', textDecoration: 'underline wavy var(--color-error)' },
+  '.cm-lintRange-warning': { backgroundImage: 'none', textDecoration: 'underline wavy var(--color-warning)' },
+  '.cm-lintRange-info': { backgroundImage: 'none', textDecoration: 'underline dotted var(--color-accent)' },
+  '.cm-diagnostic-error': { borderLeftColor: 'var(--color-error)' },
+  '.cm-diagnostic-warning': { borderLeftColor: 'var(--color-warning)' },
+  '.cm-diagnostic-info': { borderLeftColor: 'var(--color-accent)' },
+  '.cm-diagnostic-hint': { borderLeftColor: 'var(--color-code-gutter)' },
+  '.cm-lintRange-hint': { backgroundImage: 'none', textDecoration: 'underline dotted var(--color-code-gutter)' },
+});
+
+function foldMarker(open: boolean) {
+  const marker = document.createElement('span');
+  marker.className = 'code-fold-chevron';
+  marker.dataset.foldOpen = String(open);
+  marker.title = open ? 'Fold line' : 'Unfold line';
+  marker.setAttribute('aria-hidden', 'true');
+  return marker;
+}
+
+function inputExtensions(label: string, readOnly: boolean) {
+  return [
+    EditorState.readOnly.of(readOnly),
+    EditorView.editable.of(!readOnly),
+    EditorView.contentAttributes.of({
+      'aria-label': label,
+      'aria-readonly': String(readOnly),
+      tabindex: '0',
+      spellcheck: 'false',
+    }),
+  ];
+}
+
+function readSelection(editor: EditorView): CodeSelection {
+  const { anchor, head } = editor.state.selection.main;
+  return [anchor, head];
+}
+
+export function CodeEditor(props: CodeEditorProps) {
+  const { source, language, className, label, readOnly = false, ref } = props;
+  const host = useRef<HTMLDivElement>(null);
+  const view = useRef<EditorView | null>(null);
+  const latestProps = useRef(props);
+
+  useLayoutEffect(() => {
+    latestProps.current = props;
+  });
+
+  useLayoutEffect(() => {
+    if (!host.current) return;
+    const initial = latestProps.current;
+    const editor = new EditorView({
+      parent: host.current,
+      doc: initial.source,
+      extensions: [
+        languageMode.of(languageExtensions[initial.language]),
+        inputMode.of(inputExtensions(initial.label, initial.readOnly ?? false)),
+        editorTheme,
+        EditorView.lineWrapping,
+        EditorState.tabSize.of(indent.length),
+        indentUnit.of(indent),
+        indentOnInput(),
+        bracketMatching(),
+        closeBrackets(),
+        foldGutter({ markerDOM: foldMarker }),
+        history(),
+        syntaxHighlighting(highlighter),
+        keymap.of([
+          ...closeBracketsKeymap,
+          ...historyKeymap,
+          ...foldKeymap,
+          { key: 'Tab', run: indentAtCursor, shift: indentLess },
+          { key: 'Ctrl-m', mac: 'Shift-Alt-m', run: toggleTabFocusMode },
+          ...editingKeys,
+        ]),
+        EditorView.updateListener.of(update => {
+          if (update.docChanged && !update.transactions.some(transaction => transaction.annotation(externalSource))) {
+            latestProps.current.onChange(update.state.doc.toString());
+          }
+          if (update.selectionSet || update.docChanged) {
+            latestProps.current.onSelectionChange?.(readSelection(update.view));
+          }
+        }),
+      ],
+    });
+    view.current = editor;
+    return () => {
+      view.current = null;
+      editor.destroy();
+    };
+  }, []);
+
+  useLayoutEffect(() => {
+    const editor = view.current;
+    if (!editor) return;
+    const effects: StateEffect<unknown>[] = [];
+    if (languageMode.get(editor.state) !== languageExtensions[language]) {
+      effects.push(languageMode.reconfigure(languageExtensions[language]));
+    }
+    if (editor.contentDOM.getAttribute('aria-label') !== label || editor.state.readOnly !== readOnly) {
+      effects.push(inputMode.reconfigure(inputExtensions(label, readOnly)));
+    }
+
+    const next = editor.state.toText(source);
+    const changed = !editor.state.doc.eq(next);
+    if (changed || effects.length) {
+      editor.dispatch({
+        changes: changed ? { from: 0, to: editor.state.doc.length, insert: next } : undefined,
+        effects,
+        annotations: [externalSource.of(true), Transaction.addToHistory.of(false)],
+      });
+    }
+  }, [source, language, label, readOnly]);
+
+  useImperativeHandle(ref, () => ({
+    focus(selection) {
+      const editor = view.current;
+      if (!editor) return;
+      if (selection) {
+        const [anchor, head] = selection;
+        const end = editor.state.doc.length;
+        editor.dispatch({
+          selection: { anchor: Math.max(0, Math.min(anchor, end)), head: Math.max(0, Math.min(head, end)) },
+          scrollIntoView: true,
+        });
+      }
+      editor.focus();
+    },
+    getSelection: () => view.current ? readSelection(view.current) : [0, 0],
+  }), []);
+
+  return <div className={className} data-code-editor="" ref={host}/>;
+}
+
+function highlightedSource(source: string, language: CodeLanguage): ReactNode {
+  if (!source || source.length > maxPreviewHighlightLength) return source;
+  const spans: ReactNode[] = [];
+  let offset = 0;
+  highlightTree(languages[language].parser.parse(source), highlighter, (from, to, className) => {
+    if (offset < from) spans.push(source.slice(offset, from));
+    spans.push(<span key={from} className={className}>{source.slice(from, to)}</span>);
+    offset = to;
+  });
+  if (offset < source.length) spans.push(source.slice(offset));
+  return spans;
+}
+
+const previewObservers = new WeakMap<Document, {
+  observer: IntersectionObserver;
+  listeners: WeakMap<Element, (visible: boolean) => void>;
+}>();
+
+function observePreview(node: HTMLElement, onVisibility: (visible: boolean) => void) {
+  const owner = node.ownerDocument;
+  const Observer = owner.defaultView?.IntersectionObserver;
+  if (!Observer) return;
+
+  let visibility = previewObservers.get(owner);
+  if (!visibility) {
+    const listeners = new WeakMap<Element, (visible: boolean) => void>();
+    const margins = { rootMargin: '160px 0px', scrollMargin: '160px 0px' };
+    const observer = new Observer(entries => {
+      for (const { target, isIntersecting } of entries) listeners.get(target)?.(isIntersecting);
+    }, margins);
+    visibility = { observer, listeners };
+    previewObservers.set(owner, visibility);
+  }
+
+  const { observer, listeners } = visibility;
+  let pending: boolean;
+
+  function applyVisibility() {
+    const selection = owner.getSelection();
+    if (selection && !selection.isCollapsed && selection.containsNode(node, true)) {
+      owner.addEventListener('selectionchange', applyVisibility);
+    } else {
+      owner.removeEventListener('selectionchange', applyVisibility);
+      onVisibility(pending);
+    }
+  }
+
+  listeners.set(node, visible => {
+    pending = visible;
+    applyVisibility();
+  });
+  observer.observe(node);
+  return () => {
+    observer.unobserve(node);
+    listeners.delete(node);
+    owner.removeEventListener('selectionchange', applyVisibility);
+  };
+}
+
+export const CodePreview = memo(function CodePreview({ source, language, className, placeholder, deferHighlight = false }: {
+  source: string;
+  language: CodeLanguage;
+  className?: string;
+  placeholder?: string;
+  deferHighlight?: boolean;
+}) {
+  const element = useRef<HTMLPreElement>(null);
+  const [nearViewport, setNearViewport] = useState(false);
+
+  useEffect(() => {
+    if (!deferHighlight || !element.current) return;
+    return observePreview(element.current, setNearViewport);
+  }, [deferHighlight]);
+
+  const showHighlight = !deferHighlight || nearViewport;
+  const highlighted = useMemo(
+    () => showHighlight ? highlightedSource(source, language) : source,
+    [showHighlight, source, language],
+  );
+  return <pre ref={element} className={className ? `code-preview ${className}` : 'code-preview'}>{source ? highlighted : placeholder}</pre>;
+});
