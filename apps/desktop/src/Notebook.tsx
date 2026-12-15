@@ -18,13 +18,15 @@ import { Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbP
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from './components/ui/popover';
 import { ChoiceSelect, Select } from './components/ui/select';
 import { Textarea } from './components/ui/textarea';
+import { CodeEditor, CodePreview } from './components/CodeEditor';
+import type { CodeEditorHandle } from './components/CodeEditor';
 import { Tooltip, TooltipContent, TooltipTrigger } from './components/ui/tooltip';
 import { Markdown } from './Markdown';
 import { NotebookAuditResults } from './NotebookAuditResults';
 import { NotebookAuditDialog } from './NotebookAuditDialog';
 import { orderedAuditTargets, toggleAuditMark } from './notebookAudit';
 import type { AuditContext, AuditRun } from './notebookAudit';
-import { decideDeletePress, decideNotebookKey, editCodeIndent } from './notebookKeys';
+import { decideDeletePress, decideNotebookKey } from './notebookKeys';
 import { runCodeSequence, selectedCodeRange } from './notebookRun';
 import type { CodeRunStatus } from './notebookRun';
 import { filterNotebooks, sortNotebooks } from './notebookHome';
@@ -41,6 +43,7 @@ type Result = { execution: Execution; columns: { name: string; data_type: string
 type Block = { id: string; notebook_id: string; position: number; kind: 'markdown' | 'code' | 'result'; content: string; language: 'python' | 'sql' | null; execution_id: string | null; created_at: string; updated_at: string };
 type Notebook = { id: string; title: string; created_at: string; updated_at: string; blocks: Block[] };
 type Summary = { id: string; title: string; updated_at: string; block_count: number };
+const eagerCodePreviewLimit = 64 * 1024;
 type Source = { id: string; name: string; status: string };
 type PythonEnvironment = { path: string; version: string };
 type PythonRuntime = { status: 'stopped' | 'idle' | 'running' | 'unavailable'; python: string | null; environment: string | null };
@@ -247,7 +250,8 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
   const listRequest = useRef(0);
   const listPending = useRef(false);
   const cellRefs = useRef<Record<string, HTMLElement | null>>({});
-  const editorRef = useRef<HTMLTextAreaElement | null>(null);
+  const textEditorRef = useRef<HTMLTextAreaElement | null>(null);
+  const codeEditorRef = useRef<CodeEditorHandle | null>(null);
   const renameInputRef = useRef<HTMLInputElement | null>(null);
   const cursor = useRef<Record<string, [number, number]>>({});
   const failedAutoSave = useRef(false);
@@ -268,7 +272,15 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
     try { setOutputUsage(await invoke<OutputUsage>('notebook_output_usage')); }
     catch (failure) { setOutputUsage(null); setError(message(failure)); }
   }
-  useEffect(() => { if (active && editingId) { editorRef.current?.focus(); const [start, end] = cursor.current[editingId] ?? [0, 0]; editorRef.current?.setSelectionRange(start, end); } }, [active, editingId]);
+  useEffect(() => {
+    if (!active || !editingId) return;
+    const selection = cursor.current[editingId] ?? [0, 0];
+    if (codeEditorRef.current) codeEditorRef.current.focus(selection);
+    else {
+      textEditorRef.current?.focus();
+      textEditorRef.current?.setSelectionRange(...selection);
+    }
+  }, [active, editingId]);
   useEffect(() => { if (renamingId) requestAnimationFrame(() => renameInputRef.current?.focus()); }, [renamingId]);
   useEffect(() => () => { if (deleteTimer.current) clearTimeout(deleteTimer.current); }, []);
   async function refresh() {
@@ -585,10 +597,29 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
   function focusCell(id: string) {
     requestAnimationFrame(() => {
       const cell = cellRefs.current[id];
-      if (cell && !cell.contains(editorRef.current)) cell.focus();
+      if (cell && !cell.contains(textEditorRef.current) && !cell.querySelector('[data-code-editor]')) cell.focus();
     });
   }
-  function commandMode() { if (editingId && editorRef.current) cursor.current[editingId] = [editorRef.current.selectionStart, editorRef.current.selectionEnd]; setEditingId(null); if (selectedId) focusCell(selectedId); }
+  function rememberEditorSelection() {
+    if (!editingId) return;
+    if (codeEditorRef.current) cursor.current[editingId] = codeEditorRef.current.getSelection();
+    else if (textEditorRef.current) {
+      cursor.current[editingId] = [textEditorRef.current.selectionStart, textEditorRef.current.selectionEnd];
+    }
+  }
+  function commandMode() {
+    rememberEditorSelection();
+    setEditingId(null);
+    if (selectedId) focusCell(selectedId);
+  }
+  function updateCellDraft(block: Block, value: string) {
+    setDrafts(current => {
+      const next = { ...current };
+      if (value === block.content) delete next[block.id];
+      else next[block.id] = value;
+      return next;
+    });
+  }
   function clearDelete() { if (deleteTimer.current) clearTimeout(deleteTimer.current); deleteTimer.current = null; setDeleteArmed(null); }
   async function saveCell(id: string) {
     const block = notebook?.blocks.find(item => item.id === id);
@@ -707,11 +738,12 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
-    if (!active || !notebook || busy || executionLock.current) return;
+    if (!active || !notebook || busy || executionLock.current || event.defaultPrevented || event.nativeEvent.isComposing || event.key === 'Process') return;
     const target = event.target as HTMLElement;
     if (target.id === 'notebook-title' && event.ctrlKey && event.key.toLowerCase() === 's') { event.preventDefault(); void action(saveNotebook); return; }
-    const interactive = !!target.closest('button,input,select,textarea,summary,a,[contenteditable="true"]');
-    const command = decideNotebookKey(event, target === editorRef.current, interactive);
+    const editing = target === textEditorRef.current || !!target.closest('[data-code-editor] .cm-content');
+    const interactive = editing || !!target.closest('button,input,select,textarea,summary,a,[data-code-editor],[contenteditable="true"]');
+    const command = decideNotebookKey(event, editing, interactive);
     if (!command) return;
     event.preventDefault();
     if (command !== 'delete') clearDelete();
@@ -721,11 +753,16 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
     if (command === 'save-notebook') { void action(saveNotebook); return; }
     if (command === 'save') { if (selectedId) void action(() => saveCell(selectedId)); return; }
     if (command === 'save-next') {
-      if (selected?.kind === 'code') {
-        void executeCells([selected]).then(() => { setEditingId(null); const next = notebook.blocks[index + 1]?.id; if (next) { setSelectedId(next); focusCell(next); } else focusCell(selected.id); });
-        return;
+      rememberEditorSelection();
+      function advance() {
+        setEditingId(null);
+        const next = notebook?.blocks[index + 1]?.id;
+        if (next) { setSelectedId(next); focusCell(next); }
+        else if (selectedId) focusCell(selectedId);
       }
-      void action(async () => { if (editingId) cursor.current[editingId] = [editorRef.current?.selectionStart ?? 0, editorRef.current?.selectionEnd ?? 0]; if (selectedId) await saveCell(selectedId); setEditingId(null); const next = notebook.blocks[index + 1]?.id; if (next) { setSelectedId(next); focusCell(next); } else if (selectedId) focusCell(selectedId); }); return;
+      if (selected?.kind === 'code') void executeCells([selected]).then(advance);
+      else void action(async () => { if (selectedId) await saveCell(selectedId); advance(); });
+      return;
     }
     if (!selected) return;
     if (command === 'edit') { if (selected.kind !== 'result') setEditingId(selected.id); return; }
@@ -736,8 +773,11 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
   function onCellClick(event: MouseEvent<HTMLElement>, id: string) {
     select(id);
     const target = event.target as HTMLElement;
-    if (target.closest('button,input,select,textarea,summary,a')) return;
-    if (target.closest('.notebook-code-preview')) {
+    if (target.closest('button,input,select,textarea,summary,a,[data-code-editor]')) return;
+    const preview = target.closest('.notebook-code-preview');
+    if (preview) {
+      const selection = window.getSelection();
+      if (selection && !selection.isCollapsed && preview.contains(selection.anchorNode) && preview.contains(selection.focusNode)) return;
       setEditingId(id);
       return;
     }
@@ -747,6 +787,9 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
   const succeeded = executions.find(item => item.id === executionId);
   const visibleNotebooks = sortNotebooks(filterNotebooks(notebooks, search), sort);
   const saveStatus = savingNotebook ? 'Saving…' : dirty ? 'Unsaved changes' : 'Saved';
+  const codeLength = notebook?.blocks.reduce((total, block) =>
+    block.kind === 'code' ? total + (drafts[block.id] ?? block.content).length : total, 0) ?? 0;
+  const deferCodeHighlight = codeLength > eagerCodePreviewLimit;
   return <><div ref={notebook ? undefined : notebookViewport} hidden={auditReportOpen} className={`notebook-workspace ${notebook ? 'notebook-editor' : 'notebook-home'}`} onKeyDown={onKeyDown}>
     {!notebook ? <>
       <div className="notebook-heading"><span className="eyebrow">{projectName ?? 'Current project'}</span><div className="notebook-heading-title"><h1>Notebooks</h1><Button variant="secondary" size="small" disabled={busy || listStatus !== 'ready'} onClick={() => void action(async () => { await saveHomeRename(); const next = await invoke<Notebook>('create_notebook', { title: 'Untitled Notebook' }); setNotebook(next); setTitle(next.title); setSelectedId(null); setEditingId(null); setAuditDraft(null); setAuditMarkedIds([]); setAuditContext([]); setAuditObjective(''); setTargetResultId(null); setAnalysisSourceId(''); setAnalysisResult(null); setConfiguration(defaultConfiguration()); await refresh(); })}><Plus size={16}/> New Notebook</Button></div><p>Keep notes, code, and saved analytical results together.</p></div>
@@ -841,7 +884,7 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
                 <PopoverTitle className="sr-only">Notebook shortcuts and information</PopoverTitle>
                 <div className="notebook-shortcuts">
                   <section><h3>Command mode</h3><dl><div><dt>↑ / ↓</dt><dd>Select cell</dd></div><div><dt>Enter</dt><dd>Edit Code or Text</dd></div><div><dt>A / B</dt><dd>Insert Text above / below</dd></div><div><dt>D, D</dt><dd>Delete selected cell</dd></div></dl></section>
-                  <section><h3>Editing</h3><dl><div><dt>Esc</dt><dd>Return to command mode</dd></div><div><dt>Tab</dt><dd>Indent Code</dd></div></dl></section>
+                  <section><h3>Editing</h3><dl><div><dt>Esc</dt><dd>Return to command mode</dd></div><div><dt>Tab / Shift+Tab</dt><dd>Indent or dedent Code</dd></div><div><dt>Ctrl+M</dt><dd>Toggle Tab focus navigation</dd></div><div><dt>Ctrl+Shift+[ / ]</dt><dd>Fold or unfold Code</dd></div></dl></section>
                   <section><h3>Saving</h3><dl><div><dt>Ctrl+Enter</dt><dd>Save cell</dd></div><div><dt>Shift+Enter</dt><dd>Run Code or save Text, select next</dd></div><div><dt>Ctrl+S</dt><dd>Save notebook</dd></div></dl></section>
                   <p>SQL and trusted Python Code cells run locally. Python needs an existing ipykernel environment.</p>
                   <section><h3>Saved output storage</h3><p>{outputUsage ? `${(outputUsage.total_bytes / 1024).toFixed(1)} KiB saved · ${(outputUsage.reclaimable_bytes / 1024).toFixed(1)} KiB reclaimable` : 'Loading usage…'}</p><p>Clearing output keeps execution history. Cleanup permanently removes unused snapshots and images.</p><div><Button variant="ghost" size="small" disabled={busy || !!analysisRunId || !notebook.blocks.some(cell => cell.kind === 'code')} onClick={() => setPendingOutputAction('clear-all')}>Clear All Outputs</Button><Button variant="ghost" size="small" disabled={busy || !!analysisRunId || !outputUsage?.reclaimable_blobs} onClick={() => setPendingOutputAction('cleanup')}>Clean up storage</Button></div></section>
@@ -910,9 +953,26 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
             </DropdownMenuContent></DropdownMenu></div>
           {block.kind === 'code' ? <CodeGutter number={index + 1} state={runState} marked={auditMarkedIds.includes(block.id)} disabled={busy || !!analysisRunId} onRun={() => void executeCells([block])} onStop={() => void (language === 'sql' ? cancelSql() : interruptPython())}/> : auditMarkedIds.includes(block.id) && <span className="notebook-audit-gutter-mark notebook-audit-gutter-mark--standalone" role="img" aria-label="Marked for audit"><BookmarkCheck aria-hidden="true"/></span>}
           {block.kind === 'result' ? block.execution_id ? <ResultBlock key={block.execution_id} executionId={block.execution_id} execution={executions.find(item => item.id === block.execution_id)} sources={sources} initialResult={analysisResult?.execution.id === block.execution_id ? analysisResult : undefined}/> : <p>Execution reference unavailable.</p>
-: editing ? <div className={block.kind === 'code' ? 'notebook-code-frame' : 'notebook-text-frame'}><Textarea ref={editorRef} rows={Math.max(3, draft.split('\n').length + 1)} className={block.kind === 'code' ? 'notebook-code-editor' : ''} aria-label={`${label} cell ${index + 1} editor`} value={draft} readOnly={busy} spellCheck={block.kind === 'markdown'} onKeyDown={event => { if (block.kind !== 'code' || !['Tab', 'Enter'].includes(event.key) || event.ctrlKey || event.altKey || event.metaKey || (event.key === 'Enter' && event.shiftKey)) return; event.preventDefault(); const [value, start, end] = editCodeIndent(draft, event.currentTarget.selectionStart, event.currentTarget.selectionEnd, event.key as 'Tab' | 'Enter', event.shiftKey, language === 'sql' ? 'sql' : 'python'); setDrafts(current => ({ ...current, [block.id]: value })); cursor.current[block.id] = [start, end]; requestAnimationFrame(() => editorRef.current?.setSelectionRange(start, end)); }} onSelect={event => { cursor.current[block.id] = [event.currentTarget.selectionStart, event.currentTarget.selectionEnd]; }} onChange={event => { const value = event.target.value; setDrafts(current => { const next = { ...current }; if (value === block.content) delete next[block.id]; else next[block.id] = value; return next; }); }}/>{block.kind === 'code' && <div className="notebook-code-output">{language === 'sql' ? sqlPanel : pythonPanel}</div>}</div>
+              : editing ? block.kind === 'code' ? <div className="notebook-code-frame">
+                <CodeEditor ref={codeEditorRef} source={draft} language={language === 'sql' ? 'sql' : 'python'}
+                  label={`${label} cell ${index + 1} editor`} readOnly={busy}
+                  onChange={value => updateCellDraft(block, value)}
+                  onSelectionChange={selection => { cursor.current[block.id] = selection; }}/>
+                <div className="notebook-code-output">{language === 'sql' ? sqlPanel : pythonPanel}</div>
+              </div> : <div className="notebook-text-frame">
+                <Textarea ref={textEditorRef} rows={Math.max(3, draft.split('\n').length + 1)}
+                  aria-label={`${label} cell ${index + 1} editor`} value={draft} readOnly={busy} spellCheck
+                  onSelect={event => { cursor.current[block.id] = [event.currentTarget.selectionStart, event.currentTarget.selectionEnd]; }}
+                  onChange={event => updateCellDraft(block, event.target.value)}/>
+              </div>
               : block.kind === 'markdown' ? <div className="notebook-preview" onDoubleClick={() => setEditingId(block.id)}><Markdown text={draft}/></div>
-                : <div className="notebook-code-preview"><div className="notebook-code-source"><pre>{draft || 'Press Enter to write code.'}</pre></div><div className="notebook-code-output">{language === 'sql' ? sqlPanel : pythonPanel}</div></div>}
+                : <div className="notebook-code-preview">
+                  <div className="notebook-code-source">
+                    <CodePreview source={draft} language={language === 'sql' ? 'sql' : 'python'}
+                      placeholder="Press Enter to write code." deferHighlight={deferCodeHighlight}/>
+                  </div>
+                  <div className="notebook-code-output">{language === 'sql' ? sqlPanel : pythonPanel}</div>
+                </div>}
         </ContextMenuTrigger><ContextMenuContent>{cellActions(ContextMenuItem, ContextMenuSeparator)}</ContextMenuContent></ContextMenu></Fragment>;
       })}<InsertionSlot disabled={busy} location={notebook.blocks.length ? `after cell ${notebook.blocks.length}` : 'in the empty notebook'} insert={kind => void action(() => insert(kind, notebook.blocks.at(-1)?.id, notebook.blocks.length ? 'after' : undefined))}/>{!notebook.blocks.length && <Empty className="notebook-empty-hint"><EmptyHeader><EmptyDescription>Add a cell to begin this notebook.</EmptyDescription></EmptyHeader><EmptyContent><Button disabled={busy} onClick={() => void action(() => insert('code'))}>+ Code</Button><Button disabled={busy} onClick={() => void action(() => insert('markdown'))}>+ Text</Button></EmptyContent></Empty>}</div>
       <NotebookAnalysisForm sources={sources} sourceId={analysisSourceId} onSourceChange={id => { setAnalysisSourceId(id); setConfiguration(defaultConfiguration()); setTargetResultId(null); setAnalysisError(''); }} columns={columns} schemaLoading={schemaLoading} schemaError={schemaError} config={configuration} onConfigChange={setConfiguration} targetResultId={targetResultId} onNewResult={() => { setTargetResultId(null); setAnalysisNotice("The next run will add a new result cell."); }} running={!!analysisRunId} canCancel={analysisCanCancel} notice={analysisNotice} error={analysisError} onRun={() => void runAnalysis()} onCancel={() => void cancelAnalysis()}/>
@@ -929,7 +989,7 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
     onExpand={openAuditReport} onBack={closeAuditReport} confirmed={confirmedAudit}
     onCell={(id, targetNotebook) => {
       onShowNotebook?.();
-      if (editingId && editorRef.current) cursor.current[editingId] = [editorRef.current.selectionStart, editorRef.current.selectionEnd];
+      rememberEditorSelection();
       if (targetNotebook && targetNotebook !== notebook.id) {
         if (busy || executionLock.current) return Promise.reject(new Error('Wait for the current Notebook operation to finish, then open the cited cell.'));
         setBusy(true);
