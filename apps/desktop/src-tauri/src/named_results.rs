@@ -173,6 +173,32 @@ pub(super) fn explore(project: &Path) -> Result<Vec<ExplorerResult>> {
     }).collect()
 }
 
+pub(super) struct CompletionMetadata {
+    pub(super) id: String,
+    pub(super) name: Option<String>,
+    pub(super) columns: Option<Vec<ResultColumn>>,
+}
+
+pub(super) fn completion_metadata(conn: &Connection, id: Option<&str>, limit: usize, schema_limit: usize) -> Result<Vec<CompletionMetadata>> {
+    let mut statement = conn.prepare(
+        "SELECT n.id,n.name,CASE WHEN length(CAST(n.columns_json AS BLOB))<=?3 THEN n.columns_json END
+         FROM named_results n JOIN code_output_blobs b ON b.hash=n.payload_hash
+         JOIN executions e ON e.id=n.execution_id AND e.project_id=n.project_id
+         WHERE n.project_id=(SELECT id FROM project LIMIT 1) AND n.deleted_at IS NULL
+           AND n.row_count IS NOT NULL AND (?1 IS NULL OR n.id=?1)
+         ORDER BY n.created_at DESC,n.id DESC LIMIT ?2"
+    ).map_err(|_| storage_error())?;
+    let rows = statement.query_map(params![id, limit, schema_limit], |row| {
+        let schema: Option<String> = row.get(2)?;
+        Ok(CompletionMetadata {
+            id: row.get(0)?,
+            name: row.get(1)?,
+            columns: schema.and_then(|schema| serde_json::from_str(&schema).ok()),
+        })
+    }).map_err(|_| storage_error())?;
+    rows.collect::<std::result::Result<Vec<_>,_>>().map_err(|_| storage_error())
+}
+
 pub(super) fn resolve(conn: &Connection, name: &str) -> Result<(NamedResult, Table)> {
     let id=name.strip_prefix("result_").and_then(|simple|uuid::Uuid::parse_str(simple).ok()).map(|id|id.to_string());
     let row=conn.query_row("SELECT n.id,n.name,n.execution_id,n.created_at,n.payload_hash,b.payload FROM named_results n

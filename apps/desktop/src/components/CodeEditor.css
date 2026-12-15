@@ -29,6 +29,22 @@
 .code-syntax-operator { color: var(--color-code-operator); }
 .code-syntax-comment { color: var(--color-code-comment); }
 
+.code-completion-icon {
+  flex: none;
+  width: var(--icon-size-small);
+  height: var(--icon-size-small);
+  color: var(--color-accent);
+  fill: none;
+  stroke: currentColor;
+  stroke-width: var(--icon-stroke);
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.cm-tooltip-autocomplete li[aria-selected] .code-completion-icon {
+  color: inherit;
+}
+
 .code-fold-chevron {
   width: var(--space-1);
   height: var(--space-1);

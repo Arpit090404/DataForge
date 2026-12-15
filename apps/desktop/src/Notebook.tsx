@@ -1,5 +1,5 @@
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell, TableEmpty } from './components/ui/table';
-import { Fragment, useEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { KeyboardEvent, MouseEvent } from 'react';
 import { invoke } from '@tauri-apps/api/core';
@@ -27,6 +27,7 @@ import { NotebookAuditDialog } from './NotebookAuditDialog';
 import { orderedAuditTargets, toggleAuditMark } from './notebookAudit';
 import type { AuditContext, AuditRun } from './notebookAudit';
 import { decideDeletePress, decideNotebookKey } from './notebookKeys';
+import { createNotebookSqlCompletion } from './notebookSqlCompletion';
 import { runCodeSequence, selectedCodeRange } from './notebookRun';
 import type { CodeRunStatus } from './notebookRun';
 import { filterNotebooks, sortNotebooks } from './notebookHome';
@@ -177,7 +178,7 @@ function ResultBlock({ executionId, execution: historyExecution, sources, initia
   </div>;
 }
 
-export default function NotebookWorkspace({ active, onDirtyChange, onResultsChange, projectId, projectName, sources, citationTarget, auditInspectorTarget, auditReportOpen, setAuditReportOpen, onShowAudit, onShowNotebook }: { active: boolean; onDirtyChange: (dirty: boolean) => void; onResultsChange: () => void; projectId: string; projectName?: string; sources: Source[]; citationTarget?: { serial: number; notebookId: string; cellId: string } | null; auditInspectorTarget?: HTMLElement | null; auditReportOpen: boolean; setAuditReportOpen: (open: boolean) => void; onShowAudit?: () => boolean; onShowNotebook?: () => void }) {
+export default function NotebookWorkspace({ active, onDirtyChange, onResultsChange, projectId, projectName, sources, catalogRevision = 0, citationTarget, auditInspectorTarget, auditReportOpen, setAuditReportOpen, onShowAudit, onShowNotebook }: { active: boolean; onDirtyChange: (dirty: boolean) => void; onResultsChange: () => void; projectId: string; projectName?: string; sources: Source[]; catalogRevision?: number; citationTarget?: { serial: number; notebookId: string; cellId: string } | null; auditInspectorTarget?: HTMLElement | null; auditReportOpen: boolean; setAuditReportOpen: (open: boolean) => void; onShowAudit?: () => boolean; onShowNotebook?: () => void }) {
   const pythonPreferenceKey = `dataforge.notebook.python:${projectId}`;
   const [notebooks, setNotebooks] = useState<Summary[]>([]);
   const [listStatus, setListStatus] = useState<'loading' | 'retrying' | 'ready' | 'error'>('loading');
@@ -252,6 +253,16 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
   const cellRefs = useRef<Record<string, HTMLElement | null>>({});
   const textEditorRef = useRef<HTMLTextAreaElement | null>(null);
   const codeEditorRef = useRef<CodeEditorHandle | null>(null);
+  const sqlCompletion = useMemo(
+    () => createNotebookSqlCompletion(projectId),
+    [projectId, sources, catalogRevision],
+  );
+  const editingBlock = notebook?.blocks.find(block => block.id === editingId);
+  const editingSql = active && !auditReportOpen && editingBlock?.kind === 'code'
+    && (languages[editingBlock.id] ?? editingBlock.language) === 'sql';
+  useEffect(() => {
+    if (editingSql) void sqlCompletion.prefetch();
+  }, [editingSql, sqlCompletion]);
   const renameInputRef = useRef<HTMLInputElement | null>(null);
   const cursor = useRef<Record<string, [number, number]>>({});
   const failedAutoSave = useRef(false);
@@ -884,7 +895,7 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
                 <PopoverTitle className="sr-only">Notebook shortcuts and information</PopoverTitle>
                 <div className="notebook-shortcuts">
                   <section><h3>Command mode</h3><dl><div><dt>↑ / ↓</dt><dd>Select cell</dd></div><div><dt>Enter</dt><dd>Edit Code or Text</dd></div><div><dt>A / B</dt><dd>Insert Text above / below</dd></div><div><dt>D, D</dt><dd>Delete selected cell</dd></div></dl></section>
-                  <section><h3>Editing</h3><dl><div><dt>Esc</dt><dd>Return to command mode</dd></div><div><dt>Tab / Shift+Tab</dt><dd>Indent or dedent Code</dd></div><div><dt>Ctrl+M</dt><dd>Toggle Tab focus navigation</dd></div><div><dt>Ctrl+Shift+[ / ]</dt><dd>Fold or unfold Code</dd></div></dl></section>
+                  <section><h3>Editing</h3><dl><div><dt>Esc</dt><dd>Return to command mode</dd></div><div><dt>Tab / Shift+Tab</dt><dd>Indent or dedent Code</dd></div><div><dt>Ctrl+M</dt><dd>Toggle Tab focus navigation</dd></div><div><dt>Ctrl+Space</dt><dd>Show SQL completions</dd></div><div><dt>Ctrl+Shift+[ / ]</dt><dd>Fold or unfold Code</dd></div></dl></section>
                   <section><h3>Saving</h3><dl><div><dt>Ctrl+Enter</dt><dd>Save cell</dd></div><div><dt>Shift+Enter</dt><dd>Run Code or save Text, select next</dd></div><div><dt>Ctrl+S</dt><dd>Save notebook</dd></div></dl></section>
                   <p>SQL and trusted Python Code cells run locally. Python needs an existing ipykernel environment.</p>
                   <section><h3>Saved output storage</h3><p>{outputUsage ? `${(outputUsage.total_bytes / 1024).toFixed(1)} KiB saved · ${(outputUsage.reclaimable_bytes / 1024).toFixed(1)} KiB reclaimable` : 'Loading usage…'}</p><p>Clearing output keeps execution history. Cleanup permanently removes unused snapshots and images.</p><div><Button variant="ghost" size="small" disabled={busy || !!analysisRunId || !notebook.blocks.some(cell => cell.kind === 'code')} onClick={() => setPendingOutputAction('clear-all')}>Clear All Outputs</Button><Button variant="ghost" size="small" disabled={busy || !!analysisRunId || !outputUsage?.reclaimable_blobs} onClick={() => setPendingOutputAction('cleanup')}>Clean up storage</Button></div></section>
@@ -956,6 +967,7 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
               : editing ? block.kind === 'code' ? <div className="notebook-code-frame">
                 <CodeEditor ref={codeEditorRef} source={draft} language={language === 'sql' ? 'sql' : 'python'}
                   label={`${label} cell ${index + 1} editor`} readOnly={busy}
+                  completionSource={editingSql ? sqlCompletion.source : undefined}
                   onChange={value => updateCellDraft(block, value)}
                   onSelectionChange={selection => { cursor.current[block.id] = selection; }}/>
                 <div className="notebook-code-output">{language === 'sql' ? sqlPanel : pythonPanel}</div>
