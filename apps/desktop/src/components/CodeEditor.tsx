@@ -176,6 +176,11 @@ const completionGlyphs = new Map([
   ['type', 'M5 18 12 5l7 13M8 13h8'],
   ['keyword', 'm9 6-6 6 6 6m6-12 6 6-6 6'],
   ['function', 'M15 5c-3-2-5 0-6 4l-2 8c-.5 2-2 3-4 2M6 11h8m2 2 5 5m0-5-5 5'],
+  ['method', 'M4 5h16v14H4zM8 9l3 3-3 3m6 0h3'],
+  ['property', 'm12 4 8 8-8 8-8-8Zm0 8h.01'],
+  ['variable', 'm8 8 8 8m0-8-8 8M4 5H2v14h2m16-14h2v14h-2'],
+  ['module', 'm12 3 8 4.5v9L12 21l-8-4.5v-9ZM4 7.5l8 4.5 8-4.5M12 12v9'],
+  ['builtin', 'M4 5h16v14H4zM8 12h8m-4-4v8'],
 ]);
 
 function completionIcon(option: Completion, _state: EditorState, editor: EditorView) {

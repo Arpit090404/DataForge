@@ -8,7 +8,8 @@ const timestamp = '2026-12-15T12:00:00Z';
 const parameters = new URLSearchParams(location.search);
 const interactions = parameters.has('interactions');
 const dense = parameters.has('dense');
-const count = interactions ? 199 : 200;
+const pythonCompletions = parameters.has('python-completion');
+const count = pythonCompletions ? 5 : interactions ? 199 : 200;
 const python = "def sample(amount: int):\n  # Estimate revenue\n  if amount > 2:\n    return 'revenue'\n  return 'refund'";
 const sql = "SELECT product, sum(amount) AS revenue\nFROM sales\nWHERE amount > 10 AND region = 'West' -- review\nGROUP BY product";
 const historyKey = 'dataforge-notebook-editor-fixture';
@@ -27,6 +28,10 @@ const blocks = Array.from({ length: count }, (_, index) => {
 let activeRun: unknown = null;
 let catalogGeneration = 0;
 let delayedSchema: (() => void) | undefined;
+let delayedPython: (() => void) | undefined;
+let kernelStatus = pythonCompletions ? 'stopped' : 'idle';
+let kernelGeneration: string | null = null;
+let observedKernelGeneration: string | null = null;
 const catalogProject = 'editor-fixture';
 const salesColumns = () => catalogGeneration === 0
   ? [{ name: 'customer_id', data_type: 'BIGINT' }, { name: 'net_revenue', data_type: 'DECIMAL(12,2)' }, { name: 'order "total"', data_type: 'DOUBLE' }]
@@ -36,6 +41,10 @@ const summary = { id: 'study', title, updated_at: timestamp, block_count: blocks
 const fixture = {
   calls, blocks, initialCount: count, finishSql: undefined as (() => void) | undefined,
   schemaPending: () => Boolean(delayedSchema),
+  pythonPending: () => Boolean(delayedPython),
+  observedKernelGeneration: () => observedKernelGeneration,
+  releasePython: () => { delayedPython?.(); delayedPython = undefined; },
+  setKernel: (status: string, generation: string | null) => { kernelStatus = status; kernelGeneration = generation; },
   releaseSchema: () => { delayedSchema?.(); delayedSchema = undefined; },
 };
 Object.assign(window, { notebookEditorFixture: fixture });
@@ -49,7 +58,25 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
       case 'notebook_output_usage': return { total_bytes: 0, reclaimable_bytes: 0, reclaimable_blobs: 0 };
       case 'list_executions': case 'list_audits_for_notebook_v1': case 'get_notebook_code_outputs': return [];
       case 'python_environments': return [{ path: 'fixture-python', version: '3.13' }];
-      case 'notebook_python_status': return { status: 'idle', python: '3.13', environment: 'fixture-python' };
+      case 'notebook_python_status':
+        observedKernelGeneration = kernelGeneration;
+        return { status: kernelStatus, python: '3.13', environment: 'fixture-python', generation: kernelGeneration };
+      case 'restart_notebook_python': kernelGeneration = 'second'; return;
+      case 'notebook_python_completion_v1': {
+        if (!pythonCompletions || args?.projectId !== catalogProject || args.notebookId !== 'study' || args.python !== 'fixture-python') {
+          throw new Error('Unexpected Python completion scope');
+        }
+        const generation = kernelGeneration;
+        if (kernelStatus !== 'idle' || args.generation !== generation) return { generation: null, items: [] };
+        const prefix = typeof args.prefix === 'string' ? args.prefix : '';
+        if (prefix === 'stale_') await new Promise<void>(resolve => { delayedPython = resolve; });
+        const values = args.mode === 'members' && args.target === 'model'
+          ? [['fit', 'method'], ['score', 'property']]
+          : args.mode === 'columns' && args.target === 'sales' ? [['Gross sales', 'column']]
+          : args.mode === 'names' ? [['run_forecast', 'variable'], ['math_module', 'module'],
+            [generation === 'first' ? 'stale_generation' : 'fresh_generation', 'variable']] : [];
+        return { generation, items: values.filter(([name]) => name.startsWith(prefix)).map(([name, kind]) => ({ name, kind })) };
+      }
       case 'active_execution': return activeRun;
       case 'sql_completion_catalog_v1':
         if (args?.projectId !== catalogProject) throw new Error('Unexpected catalog scope');

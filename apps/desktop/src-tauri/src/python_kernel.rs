@@ -1,17 +1,29 @@
-use std::{collections::HashSet, fs, io::{BufRead, BufReader, Read, Write}, path::{Path, PathBuf}, process::{Child, ChildStdin, ChildStdout, Command, Stdio}, sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex}, time::{Duration, Instant}};
+use std::{collections::HashSet, fs, io::{BufRead, BufReader, Read, Write}, path::{Path, PathBuf}, process::{Child, ChildStdin, ChildStdout, Command, Stdio}, sync::{atomic::{AtomicBool, Ordering}, mpsc::{self, Receiver, RecvTimeoutError}, Arc, Mutex}, time::{Duration, Instant}};
 
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::conversation::grants::ProjectSession;
 
 use crate::{db, error, list_datasets_inner, now, storage_error, AppError, Result};
 
 const BRIDGE: &str = include_str!("python_kernel.py");
 const MAX_PYTHON_TRANSFER_BYTES: usize = 16 * 1024 * 1024;
+const COMPLETION_REPLY_TIMEOUT: Duration = Duration::from_millis(350);
+const COMPLETION_ID_PREFIX: &str = "completion:";
+const MAX_COMPLETION_NAME_BYTES: usize = 255;
+const MAX_COMPLETION_ITEMS: usize = 100;
+type BridgeOutput = Receiver<Result<BridgeReply>>;
 
 #[derive(Clone, Serialize)]
 pub(super) struct PythonEnvironment { path: String, version: String }
 #[derive(Deserialize)]
-struct BridgeReply { version: u32, id: String, status: String, count: Option<u64>, outputs: Option<Vec<PythonOutput>>, kind: Option<String>, name: Option<String>, publications: Option<Vec<PythonPublication>> }
+struct BridgeReply {
+    version: u32, id: String, status: String, count: Option<u64>, outputs: Option<Vec<PythonOutput>>,
+    kind: Option<String>, name: Option<String>, publications: Option<Vec<PythonPublication>>,
+    items: Option<serde_json::Value>,
+}
 #[derive(Serialize, Deserialize)]
 struct PythonPublication { name: String, columns: Vec<crate::analytics::ResultColumn>, rows: Vec<Vec<Option<String>>> }
 #[derive(Serialize)]
@@ -28,12 +40,29 @@ pub(super) struct PythonOutput {
 #[derive(Serialize)]
 pub(super) struct PythonResult { execution_id: String, status: String, count: Option<u64>, outputs: Vec<PythonOutput>, duration_ms: u128, python: String }
 #[derive(Serialize)]
-pub(super) struct PythonRuntime { status: &'static str, python: Option<String>, environment: Option<String> }
+pub(super) struct PythonRuntime {
+    status: &'static str, python: Option<String>, environment: Option<String>, generation: Option<String>,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum CompletionMode { Names, Members, Columns }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum CompletionKind { Variable, Module, Method, Property, Column }
+
+#[derive(Debug, Deserialize, Serialize)]
+struct CompletionItem { name: String, kind: CompletionKind }
+
+#[derive(Default, Serialize)]
+pub(super) struct PythonCompletion { generation: Option<String>, items: Vec<CompletionItem> }
 
 struct Session {
     notebook: String, project: PathBuf, environment: PythonEnvironment,
-    child: Mutex<Child>, input: Mutex<ChildStdin>, output: Mutex<BufReader<ChildStdout>>,
-    running: AtomicBool, interrupted: AtomicBool,
+    child: Mutex<Child>, input: Mutex<ChildStdin>, output: Mutex<BridgeOutput>,
+    running: AtomicBool, interrupted: AtomicBool, generation: Mutex<Uuid>,
+    completion_pending: Arc<AtomicBool>,
 }
 #[derive(Clone, Default)]
 pub(super) struct PythonKernels(Arc<Mutex<Option<Arc<Session>>>>);
@@ -91,6 +120,48 @@ fn reply(reader: &mut BufReader<ChildStdout>) -> Result<BridgeReply> {
     if reply.version != 3 { return Err(kernel_error("Unsupported Python kernel protocol.")); }
     Ok(reply)
 }
+fn completion_id(id: &str) -> bool { id.starts_with(COMPLETION_ID_PREFIX) }
+
+fn bridge_output(mut reader: BufReader<ChildStdout>, pending: Arc<AtomicBool>) -> BridgeOutput {
+    let (sender, receiver) = mpsc::sync_channel(1);
+    std::thread::spawn(move || loop {
+        let result = reply(&mut reader);
+        let failed = result.is_err();
+        if result.as_ref().is_ok_and(|message| completion_id(&message.id)) {
+            pending.store(false, Ordering::Release);
+        }
+        if sender.send(result).is_err() || failed { break; }
+    });
+    receiver
+}
+
+fn response(output: &BridgeOutput, id: &str, deadline: Option<Instant>) -> Result<Option<BridgeReply>> {
+    loop {
+        let message = match deadline {
+            Some(until) => match output.recv_timeout(until.saturating_duration_since(Instant::now())) {
+                Ok(message) => message?,
+                Err(RecvTimeoutError::Timeout) => return Ok(None),
+                Err(RecvTimeoutError::Disconnected) => return Err(kernel_error("Python kernel stopped.")),
+            },
+            None => output.recv().map_err(|_| kernel_error("Python kernel stopped."))??,
+        };
+        if message.id == id { return Ok(Some(message)); }
+        if !completion_id(&message.id) { return Err(kernel_error("Python kernel response did not match the request.")); }
+        if deadline.is_some_and(|until| Instant::now() >= until) { return Ok(None); }
+    }
+}
+
+fn valid_identifier(name: &str) -> bool {
+    let mut chars = name.chars();
+    name.len() <= MAX_COMPLETION_NAME_BYTES
+        && chars.next().is_some_and(|ch| ch == '_' || unicode_ident::is_xid_start(ch))
+        && chars.all(unicode_ident::is_xid_continue)
+}
+
+fn valid_column(name: &str) -> bool {
+    name.len() <= MAX_COMPLETION_NAME_BYTES && !name.chars().any(char::is_control)
+}
+
 fn send(session: &Session, value: serde_json::Value) -> Result<()> {
     let mut input = session.input.lock().map_err(|_| kernel_error("Python kernel is unavailable."))?;
     writeln!(input, "{value}").map_err(|_| kernel_error("Python kernel stopped."))?;
@@ -145,11 +216,12 @@ pub(super) fn inspect(path: &str) -> Result<PythonEnvironment> { check_environme
 
 impl PythonKernels {
     pub(super) fn status(&self, notebook: &str) -> PythonRuntime {
-        let Ok(slot)=self.0.lock() else { return PythonRuntime { status:"unavailable",python:None,environment:None } };
-        let Some(session)=slot.as_ref().filter(|session|session.notebook==notebook) else { return PythonRuntime { status:"stopped",python:None,environment:None } };
-        let alive=session.child.lock().ok().and_then(|mut child|child.try_wait().ok()).is_some_and(|status|status.is_none());
+        let Ok(slot)=self.0.try_lock() else { return PythonRuntime { status:"unavailable",python:None,environment:None,generation:None } };
+        let Some(session)=slot.as_ref().filter(|session|session.notebook==notebook) else { return PythonRuntime { status:"stopped",python:None,environment:None,generation:None } };
+        let alive = session.is_alive();
         PythonRuntime { status:if !alive {"stopped"} else if session.running.load(Ordering::Acquire) {"running"} else {"idle"},
-            python:Some(session.environment.version.clone()), environment:Some(session.environment.path.clone()) }
+            python:Some(session.environment.version.clone()), environment:Some(session.environment.path.clone()),
+            generation: alive.then(|| session.generation()).flatten().map(|value| value.to_string()) }
     }
     pub(super) fn is_running(&self) -> bool {
         self.0.lock().ok().and_then(|slot| slot.as_ref().map(|s|s.running.load(Ordering::Acquire))).unwrap_or(false)
@@ -168,9 +240,12 @@ impl PythonKernels {
         let mut reader = BufReader::new(output);
         let ready = reply(&mut reader)?;
         if ready.status != "ready" { return Err(kernel_error("Python kernel did not become ready.")); }
+        let completion_pending = Arc::new(AtomicBool::new(false));
+        let output = bridge_output(reader, completion_pending.clone());
         let session = Arc::new(Session { notebook: notebook.into(), project: project.into(), environment,
-            child: Mutex::new(child), input: Mutex::new(input), output: Mutex::new(reader),
-            running: AtomicBool::new(false), interrupted: AtomicBool::new(false) });
+            child: Mutex::new(child), input: Mutex::new(input), output: Mutex::new(output),
+            running: AtomicBool::new(false), interrupted: AtomicBool::new(false),
+            generation: Mutex::new(Uuid::new_v4()), completion_pending });
         *slot = Some(session.clone());
         Ok(session)
     }
@@ -184,17 +259,89 @@ impl PythonKernels {
         let slot = self.0.lock().map_err(|_| kernel_error("Python kernel state is unavailable."))?;
         let session = slot.as_ref().filter(|s| s.notebook == notebook).ok_or_else(|| kernel_error("No Python kernel is active for this notebook."))?;
         if session.running.load(Ordering::Acquire) { return Err(kernel_error("Interrupt the running cell before restarting.")); }
+        session.advance_generation()?;
+        let output = session.output.lock().map_err(|_| kernel_error("Python kernel is unavailable."))?;
         send(session, serde_json::json!({"version":3,"id":"restart","action":"restart"}))?;
-        let mut output = session.output.lock().map_err(|_| kernel_error("Python kernel is unavailable."))?;
-        let response = reply(&mut output)?;
-        if response.status != "restarted" { return Err(kernel_error("Python kernel restart failed.")); }
+        if !response(&output, "restart", None)?.is_some_and(|reply| reply.status == "restarted") {
+            return Err(kernel_error("Python kernel restart failed."));
+        }
         Ok(())
     }
+    pub(super) fn complete(
+        &self, project: &ProjectSession, notebook: &str, python: &str, generation: Uuid,
+        mode: CompletionMode, target: Option<&str>, prefix: &str,
+    ) -> PythonCompletion {
+        self.complete_current(project, notebook, python, generation, mode, target, prefix).unwrap_or_default()
+    }
+
+    fn complete_current(
+        &self, project: &ProjectSession, notebook: &str, python: &str, generation: Uuid,
+        mode: CompletionMode, target: Option<&str>, prefix: &str,
+    ) -> Option<PythonCompletion> {
+        let target_valid = match mode {
+            CompletionMode::Names => target.is_none(),
+            CompletionMode::Members | CompletionMode::Columns => target.is_some_and(valid_identifier),
+        };
+        let prefix_valid = match mode {
+            CompletionMode::Columns => valid_column(prefix),
+            _ => prefix.is_empty() || valid_identifier(prefix),
+        };
+        if !target_valid || !prefix_valid || notebook.len() > 128 || python.len() > 32_768 { return None; }
+        drop(project.guard().ok()?);
+        let slot = self.0.try_lock().ok()?;
+        let session = slot.as_ref().filter(|session|
+            session.project == project.path() && session.notebook == notebook && session.environment.path == python
+        )?.clone();
+        drop(slot);
+
+        let output = session.output.try_lock().ok()?;
+        if session.running.load(Ordering::Acquire) || session.generation()? != generation || !session.is_alive() {
+            return None;
+        }
+        // The reader clears this when the outstanding terminal frame arrives.
+        // A timed-out request cannot queue additional kernel inspections.
+        if session.completion_pending.swap(true, Ordering::AcqRel) { return None; }
+        let id = format!("{COMPLETION_ID_PREFIX}{}", Uuid::new_v4());
+        let deadline = Instant::now() + COMPLETION_REPLY_TIMEOUT;
+        if send(&session, serde_json::json!({
+            "version":3, "action":"complete_v1", "id":id, "mode":mode, "target":target, "prefix":prefix
+        })).is_err() {
+            session.completion_pending.store(false, Ordering::Release);
+            return None;
+        }
+        let reply = response(&output, &id, Some(deadline)).ok()??;
+        drop(output);
+        if reply.status != "completed" { return None; }
+        let mut items: Vec<CompletionItem> = serde_json::from_value(reply.items?).ok()?;
+        if items.len() > MAX_COMPLETION_ITEMS { return None; }
+        items.retain(|item| match item.kind {
+            CompletionKind::Column => !item.name.is_empty() && valid_column(&item.name),
+            _ => valid_identifier(&item.name),
+        });
+
+        // Release the wire before checking ownership so restart and close can take precedence.
+        drop(project.guard().ok()?);
+        let slot = self.0.try_lock().ok()?;
+        if !slot.as_ref().is_some_and(|current| Arc::ptr_eq(current, &session)) || !session.is_alive()
+            || session.running.load(Ordering::Acquire) || session.generation()? != generation {
+            return None;
+        }
+        Some(PythonCompletion { generation: Some(generation.to_string()), items })
+    }
+
     pub(super) fn close(&self) {
         if let Ok(mut slot) = self.0.lock() { if let Some(session) = slot.take() { session.close(); } }
     }
 }
 impl Session {
+    fn is_alive(&self) -> bool {
+        self.child.try_lock().ok().and_then(|mut child| child.try_wait().ok()).is_some_and(|status| status.is_none())
+    }
+    fn generation(&self) -> Option<Uuid> { self.generation.lock().ok().map(|generation| *generation) }
+    fn advance_generation(&self) -> Result<()> {
+        *self.generation.lock().map_err(|_| kernel_error("Python kernel is unavailable."))? = Uuid::new_v4();
+        Ok(())
+    }
     fn close(&self) {
         let _ = send(self, serde_json::json!({"version":3,"id":"shutdown","action":"shutdown"}));
         if let Ok(mut child) = self.child.lock() {
@@ -230,6 +377,7 @@ pub(super) fn execute(kernels: &PythonKernels, project: &Path, notebook: &str, b
     struct RunningFlag<'a>(&'a AtomicBool);
     impl Drop for RunningFlag<'_> { fn drop(&mut self) { self.0.store(false,Ordering::Release); } }
     let _running = RunningFlag(&session.running);
+    session.advance_generation()?;
     session.interrupted.store(false,Ordering::Release);
     let started = now(); let clock = Instant::now();
     let project_id: String = metadata.query_row("SELECT id FROM project LIMIT 1",[],|r|r.get(0)).map_err(|_| kernel_error("Project metadata is unavailable."))?;
@@ -241,12 +389,11 @@ pub(super) fn execute(kernels: &PythonKernels, project: &Path, notebook: &str, b
     metadata.execute("INSERT INTO executions (id,project_id,dataset_id,source_fingerprint,operation_type,parameters,started_at,status,schema_version) VALUES (?1,?2,'','','python',?3,?4,'running',3)",params![id,project_id,parameters,started])
         .map_err(|_| kernel_error("Python execution could not be recorded."))?;
     let work = (|| {
+        let output = session.output.lock().map_err(|_| kernel_error("Python kernel is unavailable."))?;
         send(&session,serde_json::json!({"version":3,"id":id,"action":"execute","code":code,"inputs":&inputs,"workdir":workdir.to_string_lossy()}))?;
-        let mut output = session.output.lock().map_err(|_| kernel_error("Python kernel is unavailable."))?;
         let mut requests=0usize;
         let response = loop {
-            let response = reply(&mut output)?;
-            if response.id != id { return Err(kernel_error("Python kernel response did not match the cell.")); }
+            let response = response(&output, id, None)?.ok_or_else(|| kernel_error("Python kernel stopped."))?;
             if response.status != "input_request" { break response; }
             requests+=1;
             let kind=response.kind.as_deref().unwrap_or_default();
@@ -282,7 +429,6 @@ pub(super) fn execute(kernels: &PythonKernels, project: &Path, notebook: &str, b
             };
             send(&session,answer)?;
         };
-        if response.id != id { return Err(kernel_error("Python kernel response did not match the cell.")); }
         let mut provenance: Vec<_> = inputs.iter().map(|item|serde_json::json!({"kind":item.kind,"id":item.id,"name":item.name,
             "source_fingerprint":item.source_fingerprint,"representation_id":item.representation_id,
             "duckdb_version":item.duckdb_version,"has_more":item.has_more})).collect();
@@ -601,6 +747,111 @@ mod tests {
         assert_eq!(final_result.rows[0][1].as_deref(),Some("3750"));
         kernels.close(); std::fs::remove_dir_all(root).unwrap();
     }
+    #[test]
+    fn completion_reply_timeout_does_not_steal_the_next_run_reply() {
+        let (send, receive) = mpsc::channel();
+        let expired = Instant::now() - Duration::from_millis(1);
+        assert!(response(&receive, "completion:old", Some(expired)).unwrap().is_none());
+        for (id, status) in [("completion:old", "completed"), ("run", "succeeded")] {
+            let frame = serde_json::from_value(serde_json::json!({"version":3,"id":id,"status":status})).unwrap();
+            send.send(Ok(frame)).unwrap();
+        }
+        assert_eq!(response(&receive, "run", None).unwrap().unwrap().status, "succeeded");
+        assert!(valid_identifier("变量"));
+        assert!(valid_identifier("e\u{301}"));
+        assert!(!valid_identifier("variable.method"));
+    }
+
+    #[test]
+    fn python_completion_reads_only_the_current_idle_kernel() {
+        let Ok(python) = std::env::var("DATAFORGE_TEST_PYTHON") else { return };
+        let root = std::env::temp_dir().join(format!("dataforge-python-completion-{}", Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let created = crate::create_project_inner("Completion", root.to_str().unwrap()).unwrap();
+        let path = Path::new(&created.project.path);
+        let project = ProjectSession::new(path.into(), created.project.id);
+        let notebook = serde_json::to_value(crate::notebook::create_notebook_inner(path, "Completion").unwrap()).unwrap();
+        let notebook_id = notebook["id"].as_str().unwrap();
+        let code = r#"
+import math
+import pandas as pd
+hooks = []
+class Probe:
+    def __getattr__(self, name):
+        hooks.append(name)
+        raise AttributeError
+    def __dir__(self):
+        hooks.append("dir")
+        return []
+    def count(self):
+        hooks.append("count")
+    @property
+    def cost(self):
+        hooks.append("cost")
+probe = Probe()
+completion_value = 4
+frame = pd.DataFrame({"Order total": [1], "quantity": [2]})
+"#;
+        let block = serde_json::to_value(crate::notebook::add_block_inner(path, notebook_id, "code", code, None, None, None, Some("python")).unwrap()).unwrap();
+        let block_id = block["id"].as_str().unwrap();
+        let kernels = PythonKernels::default();
+        let control = crate::analytics::AnalyticsControl::default();
+        let run = |source| {
+            execute(&kernels, path, notebook_id, block_id, source, &python, &Uuid::new_v4().to_string(), None, None, &control).unwrap()
+        };
+        let query = |generation, mode, target, prefix| kernels.complete(&project, notebook_id, &python, generation, mode, target, prefix);
+        assert!(query(Uuid::new_v4(), CompletionMode::Names, None, "").generation.is_none());
+        assert_eq!(kernels.status(notebook_id).status, "stopped");
+        assert_eq!(run(code).status, "succeeded");
+
+        let old_generation = Uuid::parse_str(&kernels.status(notebook_id).generation.unwrap()).unwrap();
+        let contains = |reply: PythonCompletion, name: &str, kind| {
+            assert_eq!(reply.generation.as_deref(), Some(old_generation.to_string().as_str()));
+            assert!(reply.items.iter().any(|item| item.name == name && item.kind == kind), "{:?}", reply.items);
+        };
+        contains(query(old_generation, CompletionMode::Names, None, "completion_"), "completion_value", CompletionKind::Variable);
+        contains(query(old_generation, CompletionMode::Names, None, "mat"), "math", CompletionKind::Module);
+        contains(query(old_generation, CompletionMode::Members, Some("math"), "sq"), "sqrt", CompletionKind::Method);
+        contains(query(old_generation, CompletionMode::Members, Some("probe"), "co"), "count", CompletionKind::Method);
+        contains(query(old_generation, CompletionMode::Members, Some("probe"), "co"), "cost", CompletionKind::Property);
+        contains(query(old_generation, CompletionMode::Columns, Some("frame"), "Order "), "Order total", CompletionKind::Column);
+
+        assert!(query(old_generation, CompletionMode::Members, Some("probe.count()"), "").items.is_empty());
+        assert!(kernels.complete(&project, "other-notebook", &python, old_generation, CompletionMode::Names, None, "").generation.is_none());
+        assert!(kernels.complete(&project, notebook_id, "other-python", old_generation, CompletionMode::Names, None, "").generation.is_none());
+        let foreign = ProjectSession::new(root.join("other"), "other-project".into());
+        assert!(kernels.complete(&foreign, notebook_id, &python, old_generation, CompletionMode::Names, None, "").generation.is_none());
+
+        let check = "assert hooks == []\nimport time\ntime.sleep(2)";
+        crate::notebook::update_block_inner(path, block_id, check, Some("python")).unwrap();
+        std::thread::scope(|scope| {
+            let execution = scope.spawn(|| run(check));
+            let until = Instant::now() + Duration::from_secs(5);
+            let current = loop {
+                let runtime = kernels.status(notebook_id);
+                if runtime.status == "running" {
+                    if let Some(current) = runtime.generation.and_then(|value| Uuid::parse_str(&value).ok()).filter(|value| *value != old_generation) {
+                        break current;
+                    }
+                }
+                assert!(Instant::now() < until, "The explicit run did not claim the kernel.");
+                std::thread::sleep(Duration::from_millis(10));
+            };
+            assert!(query(current, CompletionMode::Names, None, "completion_").generation.is_none());
+            assert_eq!(execution.join().unwrap().status, "succeeded");
+        });
+        assert!(query(old_generation, CompletionMode::Names, None, "").generation.is_none());
+        kernels.restart(notebook_id).unwrap();
+        let restarted = Uuid::parse_str(&kernels.status(notebook_id).generation.unwrap()).unwrap();
+        assert_ne!(restarted, old_generation);
+        assert!(query(restarted, CompletionMode::Names, None, "completion_").items.is_empty());
+        assert_eq!(db(path).unwrap().query_row("SELECT COUNT(*) FROM executions", [], |row| row.get::<_, i64>(0)).unwrap(), 2);
+        project.close().unwrap();
+        assert!(query(restarted, CompletionMode::Names, None, "").generation.is_none());
+        kernels.close();
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn trusted_python_kernel_persists_state_and_execution_history() {
         let Ok(python) = std::env::var("DATAFORGE_TEST_PYTHON") else { return };
