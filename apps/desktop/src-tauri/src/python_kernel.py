@@ -7,6 +7,7 @@ import re
 import sys
 import threading
 import time
+import uuid
 from html.parser import HTMLParser
 
 from jupyter_client import KernelManager
@@ -23,6 +24,191 @@ input_response = {}
 pending_input_id = None
 MAX_OUTPUT_BYTES = 1024 * 1024
 MAX_IMAGE_BYTES = 768 * 1024
+
+
+# Installed once in the new kernel before the bridge becomes ready. Typing sends
+# only a Jupyter comm message containing literal names and a prefix.
+COMPLETION_TARGET = "dataforge_completion_v1"
+COMPLETION_TIMEOUT = 0.22
+COMPLETION_LIMIT = 64
+COMPLETION_NAME_BYTES = 255
+COMPLETION_SETUP = r'''
+def _dataforge_register_completion(shell):
+    import itertools
+    import keyword
+    import sys
+    import types
+
+    # Bind these before user cells can shadow names. Only raw dictionaries and
+    # exact native descriptors are used during lookup.
+    object_type, string_type, dictionary_type, list_type = type, str, dict, list
+    make_set, failure_type = set, Exception
+    type_fields = type.__dict__["__dict__"].__get__
+    class_mro = type.__dict__["__mro__"].__get__
+    module_type = types.ModuleType
+    module_fields = module_type.__dict__["__dict__"].__get__
+    getset_type = types.GetSetDescriptorType
+    member_type = types.MemberDescriptorType
+    wrapper_type = types.WrapperDescriptorType
+    method_types = (
+        types.FunctionType, types.BuiltinFunctionType, types.MethodType,
+        types.MethodDescriptorType, types.ClassMethodDescriptorType,
+        wrapper_type, staticmethod, classmethod,
+    )
+    take, iterate_range, minimum, size, any_items = itertools.islice, range, min, len, any
+    is_keyword = keyword.iskeyword
+    loaded_modules = sys.modules
+    user_names = shell.user_ns
+    missing = object()
+
+    def name_ok(name, field):
+        return (object_type(name) is string_type and 0 < size(name) <= 255 and
+                name.isprintable() and size(name.encode("utf-8")) <= 255 and
+                (field or name.isidentifier() and not is_keyword(name)))
+
+    def field_of(fields, name):
+        # String lookup in an arbitrary user dictionary can call a colliding key's __eq__.
+        for key, value in take(fields.items(), 4096):
+            if object_type(key) is string_type and key == name:
+                return value
+        return missing
+
+    def loaded_type(module_name, name):
+        module = field_of(loaded_modules, module_name)
+        if object_type(module) is module_type:
+            return field_of(module_fields(module), name)
+        return missing
+
+    def raw_member(owner_type, name):
+        for owner in class_mro(owner_type)[:32]:
+            descriptor = field_of(type_fields(owner), name)
+            if descriptor is not missing:
+                return descriptor
+        return missing
+
+    def native_storage(value, name):
+        descriptor = raw_member(object_type(value), name)
+        descriptor_type = object_type(descriptor)
+        if descriptor_type is getset_type or descriptor_type is member_type:
+            return descriptor_type.__get__(descriptor, value, object_type(value))
+        return missing
+
+    def stored_field(value, name):
+        fields = native_storage(value, "__dict__")
+        if object_type(fields) is dictionary_type:
+            member = field_of(fields, name)
+            if member is not missing:
+                return member
+        return native_storage(value, name)
+
+    def frame_columns(value):
+        frame_type = loaded_type("pandas.core.frame", "DataFrame")
+        if object_type(value) is not frame_type:
+            return
+        manager = stored_field(value, "_mgr")
+        manager_type = object_type(manager)
+        if (manager_type is not loaded_type("pandas.core.internals.managers", "BlockManager") and
+                manager_type is not loaded_type("pandas.core.internals.array_manager", "ArrayManager")):
+            return
+        axes = stored_field(manager, "axes")
+        if object_type(axes) is not list_type or not axes:
+            return
+        columns = axes[0]
+        if object_type(columns) is not loaded_type("pandas.core.indexes.base", "Index"):
+            return
+        values = stored_field(columns, "_data")
+        if object_type(values) is loaded_type("pandas.core.arrays.string_", "StringArray"):
+            values = stored_field(values, "_ndarray")
+        array_type = loaded_type("numpy", "ndarray")
+        if object_type(values) is not array_type:
+            return
+        item = raw_member(array_type, "__getitem__")
+        length = raw_member(array_type, "__len__")
+        if object_type(item) is not wrapper_type or object_type(length) is not wrapper_type:
+            return
+        numpy_string = loaded_type("numpy", "str_")
+        for position in iterate_range(minimum(length(values), 4096)):
+            name = item(values, position)
+            if object_type(name) is numpy_string:
+                name = string_type.__str__(name)
+            if name_ok(name, True):
+                yield name
+
+    def kind_of(value, default):
+        value_type = object_type(value)
+        if value_type is module_type:
+            return "module"
+        if any_items(value_type is method_type for method_type in method_types):
+            return "method"
+        return default
+
+    def choices(mode, target, prefix):
+        items = {}
+        seen = make_set()
+
+        def add(name, kind):
+            if name_ok(name, kind == "column" and mode == "columns") and name.startswith(prefix) and name not in items:
+                items[name] = kind
+
+        if object_type(user_names) is not dictionary_type:
+            return items
+        if mode == "names":
+            for name, value in take(user_names.items(), 4096):
+                if name_ok(name, False) and not name.startswith("_") and name not in ("In", "Out"):
+                    add(name, kind_of(value, "variable"))
+                    if size(items) == 64:
+                        break
+            return items
+
+        value = field_of(user_names, target)
+        if value is missing:
+            return items
+        if mode == "members":
+            if object_type(value) is module_type:
+                namespaces = (module_fields(value),)
+            else:
+                # The built-in type descriptors bypass custom metaclasses.
+                value_type = object_type(value)
+                owner_type = value if any_items(base is object_type for base in class_mro(value_type)) else value_type
+                namespaces = (type_fields(owner) for owner in class_mro(owner_type)[:32])
+            for namespace in namespaces:
+                for name, member in take(namespace.items(), 4096):
+                    if name_ok(name, False) and not name.startswith("_") and name not in seen:
+                        seen.add(name)
+                        add(name, kind_of(member, "property"))
+                        if size(items) == 64:
+                            return items
+        for name in frame_columns(value):
+            if mode == "columns" or name not in seen:
+                add(name, "column")
+                if size(items) == 64:
+                    break
+        return items
+
+    def complete(comm, message):
+        try:
+            data = message["content"]["data"]
+            mode, target, prefix = data["mode"], data["target"], data["prefix"]
+            if (mode not in ("names", "members", "columns") or
+                    not (target is None if mode == "names" else name_ok(target, False)) or
+                    object_type(prefix) is not string_type or size(prefix) > 255 or
+                    size(prefix.encode("utf-8")) > 255):
+                comm.send({"status": "unavailable", "items": []})
+                return
+            items = choices(mode, target, prefix)
+            comm.send({"status": "completed", "items": [
+                {"name": name, "kind": kind} for name, kind in items.items()
+            ]})
+        except failure_type:
+            comm.send({"status": "unavailable", "items": []})
+        finally:
+            comm.close()
+
+    shell.kernel.comm_manager.register_target("dataforge_completion_v1", complete)
+
+_dataforge_register_completion(get_ipython())
+del _dataforge_register_completion
+'''
 
 
 class DataFrameTable(HTMLParser):
@@ -341,7 +527,81 @@ def execute(command):
         send({"id": command["id"], "status": status, "count": count, "outputs": outputs, "publications": publications})
 
 
+
+def install_completion():
+    """Install the fixed comm target. Unsupported kernels still execute cells."""
+    try:
+        message_id = client.execute(COMPLETION_SETUP, silent=True, store_history=False, allow_stdin=False)
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            reply = client.get_shell_msg(timeout=max(0.01, deadline - time.monotonic()))
+            if reply.get("parent_header", {}).get("msg_id") == message_id:
+                return reply["content"].get("status") == "ok"
+    except Exception:
+        pass
+    return False
+
+
+def complete_kernel(command):
+    response = {"id": command["id"], "status": "unavailable", "items": []}
+    if running.is_set():
+        response["status"] = "busy"
+        return response
+    if not completion_ready:
+        return response
+
+    target = command.get("target")
+    mode = command.get("mode")
+    prefix = command.get("prefix")
+    if (mode not in ("names", "members", "columns") or
+            not (target is None if mode == "names" else type(target) is str and
+                 len(target) <= COMPLETION_NAME_BYTES and target.isidentifier() and
+                 len(target.encode("utf-8")) <= COMPLETION_NAME_BYTES) or
+            type(prefix) is not str or len(prefix) > COMPLETION_NAME_BYTES or
+            len(prefix.encode("utf-8")) > COMPLETION_NAME_BYTES):
+        return response
+
+    # Each comm is single-use. A late event from a timed out request is ignored.
+    comm_id = uuid.uuid4().hex
+    try:
+        message = client.session.msg("comm_open", content={
+            "comm_id": comm_id,
+            "target_name": COMPLETION_TARGET,
+            "data": {"target": target, "mode": mode, "prefix": prefix},
+        })
+        message_id = message["header"]["msg_id"]
+        client.shell_channel.send(message)
+        deadline = time.monotonic() + COMPLETION_TIMEOUT
+        while time.monotonic() < deadline:
+            event = client.get_iopub_msg(timeout=max(0.001, deadline - time.monotonic()))
+            content = event.get("content", {})
+            if (event.get("parent_header", {}).get("msg_id") != message_id or
+                    content.get("comm_id") != comm_id):
+                continue
+            event_type = event.get("msg_type")
+            if event_type == "comm_close":
+                break
+            if event_type == "comm_msg":
+                data = content.get("data", {})
+                items = data.get("items")
+                if data.get("status") == "completed" and type(items) is list and len(items) <= COMPLETION_LIMIT:
+                    response["status"] = "completed"
+                    response["items"] = [
+                        {"name": item["name"], "kind": item["kind"]}
+                        for item in items
+                        if type(item) is dict and type(item.get("name")) is str and
+                        0 < len(item["name"]) <= COMPLETION_NAME_BYTES and
+                        item["name"].isprintable() and len(item["name"].encode("utf-8")) <= COMPLETION_NAME_BYTES and
+                        item.get("kind") in ("variable", "module", "method", "property", "column")
+                    ]
+                break
+    except Exception:
+        pass
+    return response
+
+
 try:
+    completion_ready = install_completion()
     send({"id": "ready", "status": "ready", "python": sys.version.split()[0]})
     for line in sys.stdin:
         command = {}
@@ -356,6 +616,8 @@ try:
                 else:
                     running.set()
                     threading.Thread(target=execute, args=(command,), daemon=True).start()
+            elif action == "complete_v1":
+                send(complete_kernel(command))
             elif action == "interrupt":
                 manager.interrupt_kernel()
             elif action == "inputs" and running.is_set() and command.get("id") == pending_input_id:
@@ -368,6 +630,7 @@ try:
                 client = manager.client()
                 client.start_channels()
                 client.wait_for_ready(timeout=15)
+                completion_ready = install_completion()
                 send({"id": command["id"], "status": "restarted"})
             elif action == "shutdown":
                 break

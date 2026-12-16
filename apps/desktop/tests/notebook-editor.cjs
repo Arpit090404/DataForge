@@ -123,6 +123,16 @@ async function inspect() {
     console.log('Notebook SQL completion, theme, refresh, stale response and keyboard checks passed.');
   };
   if (sqlCompletionOnly) return sqlFixture();
+  if (process.argv.includes('--python-completion-only')) {
+    await call('Emulation.setDeviceMetricsOverride', { width: 900, height: 600, deviceScaleFactor: 1, mobile: false });
+    await loadDocument('Page.navigate', { url: fixture + '?python-completion' });
+    await openNotebook();
+    await selectCell(0);
+    await frames();
+    await verifyPythonCompletion({ evaluate, press, insertText, getText, frames, editor });
+    console.log('Notebook Python completion, lifecycle, theme and keyboard checks passed.');
+    return;
+  }
   const widths = focused ? [] : [1440, 900];
   const baseline = process.argv.includes('--baseline');
   let editorExists;
@@ -337,10 +347,132 @@ async function verifySqlCompletion({ evaluate, press, insertText, getText, frame
   await evaluate('document.querySelector(".notebook-code-preview").click()');
   await frames();
   await start();
-  await frames();
-  assert.equal(await evaluate('!!document.querySelector(".cm-tooltip-autocomplete")'), false, 'Python cells do not mount completion');
+  await waitFor(() => evaluate('!!document.querySelector(".cm-tooltip-autocomplete")'), 'Static Python completion did not open');
+  assert.equal(await evaluate('document.querySelector(".cm-tooltip-autocomplete").textContent.includes("gross_revenue")'), false, 'Python completion cannot reuse SQL catalog choices');
+  await press('Escape', 27);
+  assert.equal(await activeEditor(), true, 'Escape first dismisses Python completion');
   await press('Escape', 27);
   await waitFor(() => evaluate('!document.querySelector(".notebook-block.editing")'), 'Escape command mode did not resume');
+}
+
+async function verifyPythonCompletion({ evaluate, press, insertText, getText, frames, editor }) {
+  const menu = 'document.querySelector(".cm-tooltip-autocomplete")';
+  const start = () => press(' ', 32, 2);
+  const expected = name => 'Array.from(' + menu + '?.querySelectorAll(".cm-completionLabel") ?? []).some(row => row.textContent === ' + JSON.stringify(name) + ')';
+  const has = name => waitFor(() => evaluate(expected(name)), 'Missing Python completion ' + name);
+  const countCalls = () => evaluate('notebookEditorFixture.calls.filter(call => call.command === "notebook_python_completion_v1").length');
+  async function replace(text) {
+    await evaluate('(' + editor + ').focus()');
+    await press('a', 65, 2);
+    await insertText(text);
+    await frames();
+  }
+  async function selectOption() {
+    await pause(85);
+    await press('ArrowDown', 40);
+    await waitFor(() => evaluate('!!' + menu + '?.querySelector("li[aria-selected=true]")'), 'No selected Python completion');
+  }
+  async function setRuntime(status, generation = null) {
+    await evaluate('notebookEditorFixture.setKernel(' + JSON.stringify(status) + ',' + JSON.stringify(generation) + ')');
+    await waitFor(() => evaluate('document.querySelector(".notebook-kernel-status")?.dataset.status === ' + JSON.stringify(status)), 'Python status did not update to ' + status);
+  }
+
+  await replace('pri');
+  await start();
+  await has('print');
+  await selectOption();
+  await press('Enter', 13);
+  assert.equal(await getText(), 'print');
+  await replace('projected_sales = 1\nproj');
+  await start();
+  await has('projected_sales');
+  await press('Escape', 27);
+  assert.equal(await countCalls(), 0, 'A stopped kernel is never contacted for completion');
+
+  await setRuntime('running', 'first');
+  await replace('ret');
+  await start();
+  await has('return');
+  await press('Escape', 27);
+  await setRuntime('unavailable');
+  await replace('enu');
+  await start();
+  await has('enumerate');
+  await press('Escape', 27);
+  assert.equal(await countCalls(), 0, 'Busy and unavailable kernels use static suggestions');
+
+  await setRuntime('idle', 'first');
+  for (const [draft, name, kind] of [
+    ['run_f', 'run_forecast', 'variable'], ['math_m', 'math_module', 'module'], ['model.fi', 'fit', 'method'],
+    ['model.sc', 'score', 'property'], ['sales["Gro', 'Gross sales', 'column'],
+  ]) {
+    await replace(draft);
+    await start();
+    await has(name);
+    const text = await evaluate('Array.from(' + menu + '.querySelectorAll("li")).find(row => row.querySelector(".cm-completionLabel")?.textContent === ' + JSON.stringify(name) + ')?.textContent.toLowerCase()');
+    assert.ok(text.includes(kind), name + ' should show its kind');
+    assert.ok(await evaluate('!!' + menu + '.querySelector(".code-completion-icon")'));
+    await press('Escape', 27);
+  }
+  await replace('model.fi');
+  const samples = [];
+  for (let i = 0; i < 5; i++) {
+    const mark = performance.now();
+    await start();
+    await has('fit');
+    samples.push(performance.now() - mark);
+    await press('Escape', 27);
+  }
+  samples.sort((a, b) => a - b);
+  console.log('Python completion menu median ' + samples[2].toFixed(1) + ' ms across 5 local fixture samples.');
+  await start();
+  await has('fit');
+  await selectOption();
+  const palette = [['#eef3fa', '#3e4667', '#ffffff'], ['#192e28', '#65517b', '#fff4df']];
+  for (const [surface, bg, fg] of palette) {
+    await evaluate(`(() => {
+      const style = document.documentElement.style;
+      for(const [name,value] of Object.entries(${JSON.stringify({'--color-surface-elevated':surface,'--color-code-selection':bg,'--color-code-selection-text':fg})})) style.setProperty(name,value);
+    })()`);
+    const colors = await evaluate(`(() => {
+      const rgb = hex => 'rgb(' + [1,3,5].map(index=>parseInt(hex.slice(index,index+2),16)).join(', ') + ')';
+      const menu = ${menu};
+      const selected = getComputedStyle(menu.querySelector('li[aria-selected=true]'));
+      return [getComputedStyle(menu).backgroundColor,selected.backgroundColor,selected.color, document.activeElement === (${editor})].join('|') ===
+        [rgb('${surface}'),rgb('${bg}'),rgb('${fg}'),true].join('|');
+    })()`);
+    assert.equal(colors, true, 'Palette changes preserve Python selection and focus');
+  }
+  await press('Enter', 13);
+  assert.equal(await getText(), 'model.fit');
+  await press('Enter', 13, 2);
+  await waitFor(() => evaluate('notebookEditorFixture.blocks[0].content === "model.fit"'), 'Ctrl+Enter did not save the Python draft');
+
+  await replace('stale_');
+  await start();
+  await waitFor(() => evaluate('notebookEditorFixture.pythonPending()'), 'No delayed old-generation request');
+  await evaluate('Array.from(document.querySelectorAll("button")).find(button=>button.ariaLabel==="Restart Python kernel").click()');
+  await evaluate('notebookEditorFixture.releasePython()');
+  await frames();
+  assert.equal(await evaluate(expected('stale_generation')), false);
+  await waitFor(() => evaluate('notebookEditorFixture.observedKernelGeneration() === "second"'), 'Restarted kernel generation was not polled');
+  await frames();
+  await replace('fresh_');
+  await start();
+  await has('fresh_generation');
+
+  const calls = await evaluate('notebookEditorFixture.calls.filter(call => call.command === "notebook_python_completion_v1")');
+  for (const { args } of calls) {
+    assert.deepEqual(Object.keys(args).sort(), ['generation', 'mode', 'notebookId', 'prefix', 'projectId', 'python', 'target']);
+    assert.equal(args.notebookId, 'study');
+    assert.equal(args.projectId, 'editor-fixture');
+  }
+  assert.ok(calls.some(call => call.args.generation === 'second'));
+  assert.equal(await evaluate('notebookEditorFixture.calls.some(call => call.command === "run_notebook_python")'), false);
+  await press('Escape', 27);
+  assert.equal(await evaluate('!!(' + editor + ')'), true);
+  await press('Escape', 27);
+  await waitFor(() => evaluate('!(' + editor + ')'), 'Escape did not return to Notebook command mode');
 }
 
 async function verifyDenseNotebook(evaluate) {

@@ -28,6 +28,7 @@ import { orderedAuditTargets, toggleAuditMark } from './notebookAudit';
 import type { AuditContext, AuditRun } from './notebookAudit';
 import { decideDeletePress, decideNotebookKey } from './notebookKeys';
 import { createNotebookSqlCompletion } from './notebookSqlCompletion';
+import { createNotebookPythonCompletion, staticPythonCompletion } from './notebookPythonCompletion';
 import { runCodeSequence, selectedCodeRange } from './notebookRun';
 import type { CodeRunStatus } from './notebookRun';
 import { filterNotebooks, sortNotebooks } from './notebookHome';
@@ -47,7 +48,7 @@ type Summary = { id: string; title: string; updated_at: string; block_count: num
 const eagerCodePreviewLimit = 64 * 1024;
 type Source = { id: string; name: string; status: string };
 type PythonEnvironment = { path: string; version: string };
-type PythonRuntime = { status: 'stopped' | 'idle' | 'running' | 'unavailable'; python: string | null; environment: string | null };
+type PythonRuntime = { status: 'stopped' | 'idle' | 'running' | 'unavailable'; python: string | null; environment: string | null; generation?: string | null; notebookId?: string };
 type PythonOutput = { kind: string; text: string; mime?: string; data?: string; columns?: string[]; rows?: string[][]; truncated?: boolean };
 type PythonResult = { execution_id: string; status: string; count: number | null; outputs: PythonOutput[]; duration_ms: number; python: string; restored?: boolean; recorded_code?: string };
 type SavedCodeOutput = { block_id: string; execution_id: string; kind: 'sql' | 'python'; code: string; status: string; value: unknown };
@@ -233,6 +234,7 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
   const [pythonErrors, setPythonErrors] = useState<Record<string, string>>({});
   const [pythonRunningBlock, setPythonRunningBlock] = useState<string | null>(null);
   const [pythonRuntime, setPythonRuntime] = useState<PythonRuntime>({ status: 'stopped', python: null, environment: null });
+  const [pythonRestarting, setPythonRestarting] = useState(false);
   const [cellRuns, setCellRuns] = useState<Record<string, CodeRunStatus>>({});
   const [outputUsage, setOutputUsage] = useState<OutputUsage | null>(null);
   const [pendingOutputAction, setPendingOutputAction] = useState<'clear-all' | 'cleanup' | null>(null);
@@ -258,8 +260,19 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
     [projectId, sources, catalogRevision],
   );
   const editingBlock = notebook?.blocks.find(block => block.id === editingId);
-  const editingSql = active && !auditReportOpen && editingBlock?.kind === 'code'
-    && (languages[editingBlock.id] ?? editingBlock.language) === 'sql';
+  const editingLanguage = active && !auditReportOpen && editingBlock?.kind === 'code'
+    ? languages[editingBlock.id] ?? editingBlock.language ?? 'python'
+    : null;
+  const editingSql = editingLanguage === 'sql';
+  const notebookId = notebook?.id;
+  const kernelGeneration = !busy && !pythonRestarting && pythonRuntime.status === 'idle'
+    && pythonRuntime.notebookId === notebookId && pythonRuntime.environment === readyPythonPath ? pythonRuntime.generation : null;
+  const pythonCompletion = useMemo(
+    () => notebookId && kernelGeneration
+      ? createNotebookPythonCompletion({ projectId, notebookId, python: readyPythonPath, generation: kernelGeneration })
+      : staticPythonCompletion,
+    [projectId, notebookId, readyPythonPath, kernelGeneration],
+  );
   useEffect(() => {
     if (editingSql) void sqlCompletion.prefetch();
   }, [editingSql, sqlCompletion]);
@@ -273,8 +286,15 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
   useEffect(() => {
     if (!active || !notebook) { setPythonRuntime({ status: 'stopped', python: null, environment: null }); return; }
     let current = true;
-    const poll = () => void invoke<PythonRuntime>('notebook_python_status', { notebookId: notebook.id })
-      .then(status => { if (current) setPythonRuntime(status); }).catch(() => { if (current) setPythonRuntime({ status: 'unavailable', python: null, environment: null }); });
+    let pending = false;
+    const poll = () => {
+      if (pending) return;
+      pending = true;
+      void invoke<PythonRuntime>('notebook_python_status', { notebookId: notebook.id })
+        .then(status => { if (current) setPythonRuntime({ ...status, notebookId: notebook.id }); })
+        .catch(() => { if (current) setPythonRuntime({ status: 'unavailable', python: null, environment: null }); })
+        .finally(() => { pending = false; });
+    };
     poll(); const timer = window.setInterval(poll, 1000);
     return () => { current = false; window.clearInterval(timer); };
   }, [active, notebook?.id]);
@@ -490,6 +510,7 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
     if (!readyPythonPath) { setPythonErrors(current => ({ ...current, [block.id]: pythonPath ? 'The saved Python executable is unavailable or lacks ipykernel and jupyter_client. Change it in Notebook options.' : 'No compatible Python was found automatically. Open Notebook options, then Python environment, then Choose executable, or install ipykernel and jupyter_client in a Python on PATH.' })); return 'failed'; }
     const code = drafts[block.id] ?? block.content; const id = crypto.randomUUID();
     pendingPython.current = true; setPythonRunningBlock(block.id);
+    setPythonRuntime(current => ({ ...current, generation: null }));
     setPythonErrors(current => ({ ...current, [block.id]: '' }));
     try { await saveCell(block.id);
       if (stopRunAllRequested.current) return 'cancelled';
@@ -503,7 +524,20 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
     finally { pythonInvokeStarted.current = false; pendingPython.current = false; setPythonRunningBlock(null); }
   }
   async function interruptPython() { if (!notebook) return; try { await invoke('interrupt_notebook_python', { notebookId: notebook.id }); } catch (failure) { setError(message(failure)); } }
-  async function restartPython() { if (!notebook) return; try { await invoke('restart_notebook_python', { notebookId: notebook.id }); setPythonResults(current => Object.fromEntries(Object.entries(current).map(([id, result]) => [id, { ...result, restored: true }]))); setPythonErrors({}); } catch (failure) { setError(message(failure)); } }
+  async function restartPython() {
+    if (!notebook || pythonRestarting) return;
+    setPythonRestarting(true);
+    setPythonRuntime(current => ({ ...current, generation: null }));
+    try {
+      await invoke('restart_notebook_python', { notebookId: notebook.id });
+      setPythonResults(current => Object.fromEntries(Object.entries(current).map(([id, result]) => [id, { ...result, restored: true }])));
+      setPythonErrors({});
+    } catch (failure) {
+      setError(message(failure));
+    } finally {
+      setPythonRestarting(false);
+    }
+  }
   function updateCellRun(id: string, status: CodeRunStatus | null) {
     setCellRuns(current => { const next = { ...current }; if (status) next[id] = status; else delete next[id]; return next; });
   }
@@ -895,7 +929,7 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
                 <PopoverTitle className="sr-only">Notebook shortcuts and information</PopoverTitle>
                 <div className="notebook-shortcuts">
                   <section><h3>Command mode</h3><dl><div><dt>↑ / ↓</dt><dd>Select cell</dd></div><div><dt>Enter</dt><dd>Edit Code or Text</dd></div><div><dt>A / B</dt><dd>Insert Text above / below</dd></div><div><dt>D, D</dt><dd>Delete selected cell</dd></div></dl></section>
-                  <section><h3>Editing</h3><dl><div><dt>Esc</dt><dd>Return to command mode</dd></div><div><dt>Tab / Shift+Tab</dt><dd>Indent or dedent Code</dd></div><div><dt>Ctrl+M</dt><dd>Toggle Tab focus navigation</dd></div><div><dt>Ctrl+Space</dt><dd>Show SQL completions</dd></div><div><dt>Ctrl+Shift+[ / ]</dt><dd>Fold or unfold Code</dd></div></dl></section>
+                  <section><h3>Editing</h3><dl><div><dt>Esc</dt><dd>Return to command mode</dd></div><div><dt>Tab / Shift+Tab</dt><dd>Indent or dedent Code</dd></div><div><dt>Ctrl+M</dt><dd>Toggle Tab focus navigation</dd></div><div><dt>Ctrl+Space</dt><dd>Show Code completions</dd></div><div><dt>Ctrl+Shift+[ / ]</dt><dd>Fold or unfold Code</dd></div></dl></section>
                   <section><h3>Saving</h3><dl><div><dt>Ctrl+Enter</dt><dd>Save cell</dd></div><div><dt>Shift+Enter</dt><dd>Run Code or save Text, select next</dd></div><div><dt>Ctrl+S</dt><dd>Save notebook</dd></div></dl></section>
                   <p>SQL and trusted Python Code cells run locally. Python needs an existing ipykernel environment.</p>
                   <section><h3>Saved output storage</h3><p>{outputUsage ? `${(outputUsage.total_bytes / 1024).toFixed(1)} KiB saved · ${(outputUsage.reclaimable_bytes / 1024).toFixed(1)} KiB reclaimable` : 'Loading usage…'}</p><p>Clearing output keeps execution history. Cleanup permanently removes unused snapshots and images.</p><div><Button variant="ghost" size="small" disabled={busy || !!analysisRunId || !notebook.blocks.some(cell => cell.kind === 'code')} onClick={() => setPendingOutputAction('clear-all')}>Clear All Outputs</Button><Button variant="ghost" size="small" disabled={busy || !!analysisRunId || !outputUsage?.reclaimable_blobs} onClick={() => setPendingOutputAction('cleanup')}>Clean up storage</Button></div></section>
@@ -906,7 +940,7 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
             </ButtonGroup>
             <div className="notebook-kernel-actions">
               <span className="notebook-save-status notebook-kernel-status" role="status" data-status={pythonRuntime.status} title={(pythonRuntime.environment ?? pythonPath) || undefined}><Cpu aria-hidden="true"/>{pythonRuntime.python ? `Python ${pythonRuntime.python}` : 'Python kernel'}{pythonRuntime.status === 'idle' ? <CircleCheck aria-hidden="true"/> : pythonRuntime.status === 'running' ? <LoaderCircle aria-hidden="true" className="kernel-running"/> : pythonRuntime.status === 'unavailable' ? <CircleX aria-hidden="true"/> : <Square aria-hidden="true"/>}<span>{pythonRuntime.status}{pythonRuntime.environment && pythonPath && pythonRuntime.environment !== pythonPath ? ' · other environment active' : ''}</span></span>
-              <IconButton label="Restart Python kernel" disabled={pythonRuntime.status !== 'idle' || busy || !!analysisRunId} onClick={() => void restartPython()}><RotateCcw aria-hidden="true"/></IconButton>
+              <IconButton label="Restart Python kernel" disabled={pythonRuntime.status !== 'idle' || pythonRestarting || busy || !!analysisRunId} onClick={() => void restartPython()}><RotateCcw aria-hidden="true"/></IconButton>
             </div>
           </div>
         </div>
@@ -967,7 +1001,7 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
               : editing ? block.kind === 'code' ? <div className="notebook-code-frame">
                 <CodeEditor ref={codeEditorRef} source={draft} language={language === 'sql' ? 'sql' : 'python'}
                   label={`${label} cell ${index + 1} editor`} readOnly={busy}
-                  completionSource={editingSql ? sqlCompletion.source : undefined}
+                  completionSource={editingSql ? sqlCompletion.source : editingLanguage === 'python' ? pythonCompletion : undefined}
                   onChange={value => updateCellDraft(block, value)}
                   onSelectionChange={selection => { cursor.current[block.id] = selection; }}/>
                 <div className="notebook-code-output">{language === 'sql' ? sqlPanel : pythonPanel}</div>
