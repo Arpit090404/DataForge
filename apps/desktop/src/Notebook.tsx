@@ -28,7 +28,7 @@ import { orderedAuditTargets, toggleAuditMark } from './notebookAudit';
 import type { AuditContext, AuditRun } from './notebookAudit';
 import { decideDeletePress, decideNotebookKey } from './notebookKeys';
 import { createNotebookSqlCompletion } from './notebookSqlCompletion';
-import { createNotebookPythonCompletion, staticPythonCompletion } from './notebookPythonCompletion';
+import { createNotebookPythonCompletion, createNotebookPythonHelp, staticPythonCompletion } from './notebookPythonCompletion';
 import { runCodeSequence, selectedCodeRange } from './notebookRun';
 import type { CodeRunStatus } from './notebookRun';
 import { filterNotebooks, sortNotebooks } from './notebookHome';
@@ -267,12 +267,15 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
   const notebookId = notebook?.id;
   const kernelGeneration = !busy && !pythonRestarting && pythonRuntime.status === 'idle'
     && pythonRuntime.notebookId === notebookId && pythonRuntime.environment === readyPythonPath ? pythonRuntime.generation : null;
-  const pythonCompletion = useMemo(
+  const pythonScope = useMemo(
     () => notebookId && kernelGeneration
-      ? createNotebookPythonCompletion({ projectId, notebookId, python: readyPythonPath, generation: kernelGeneration })
-      : staticPythonCompletion,
+      ? { projectId, notebookId, python: readyPythonPath, generation: kernelGeneration }
+      : null,
     [projectId, notebookId, readyPythonPath, kernelGeneration],
   );
+  const pythonCompletion = useMemo(() => pythonScope
+    ? createNotebookPythonCompletion(pythonScope) : staticPythonCompletion, [pythonScope]);
+  const pythonHelp = useMemo(() => pythonScope ? createNotebookPythonHelp(pythonScope) : undefined, [pythonScope]);
   useEffect(() => {
     if (editingSql) void sqlCompletion.prefetch();
   }, [editingSql, sqlCompletion]);
@@ -929,7 +932,7 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
                 <PopoverTitle className="sr-only">Notebook shortcuts and information</PopoverTitle>
                 <div className="notebook-shortcuts">
                   <section><h3>Command mode</h3><dl><div><dt>↑ / ↓</dt><dd>Select cell</dd></div><div><dt>Enter</dt><dd>Edit Code or Text</dd></div><div><dt>A / B</dt><dd>Insert Text above / below</dd></div><div><dt>D, D</dt><dd>Delete selected cell</dd></div></dl></section>
-                  <section><h3>Editing</h3><dl><div><dt>Esc</dt><dd>Return to command mode</dd></div><div><dt>Tab / Shift+Tab</dt><dd>Indent or dedent Code</dd></div><div><dt>Ctrl+M</dt><dd>Toggle Tab focus navigation</dd></div><div><dt>Ctrl+Space</dt><dd>Show Code completions</dd></div><div><dt>Ctrl+Shift+[ / ]</dt><dd>Fold or unfold Code</dd></div></dl></section>
+                  <section><h3>Editing</h3><dl><div><dt>Esc</dt><dd>Return to command mode</dd></div><div><dt>Tab / Shift+Tab</dt><dd>Indent or dedent Code</dd></div><div><dt>Ctrl+M</dt><dd>Toggle Tab focus navigation</dd></div><div><dt>Ctrl+Space</dt><dd>Show Code completions</dd></div><div><dt>Ctrl+Shift+Space</dt><dd>Show function signature</dd></div><div><dt>Alt+I</dt><dd>Inspect symbol</dd></div><div><dt>Ctrl+Shift+[ / ]</dt><dd>Fold or unfold Code</dd></div></dl></section>
                   <section><h3>Saving</h3><dl><div><dt>Ctrl+Enter</dt><dd>Save cell</dd></div><div><dt>Shift+Enter</dt><dd>Run Code or save Text, select next</dd></div><div><dt>Ctrl+S</dt><dd>Save notebook</dd></div></dl></section>
                   <p>SQL and trusted Python Code cells run locally. Python needs an existing ipykernel environment.</p>
                   <section><h3>Saved output storage</h3><p>{outputUsage ? `${(outputUsage.total_bytes / 1024).toFixed(1)} KiB saved · ${(outputUsage.reclaimable_bytes / 1024).toFixed(1)} KiB reclaimable` : 'Loading usage…'}</p><p>Clearing output keeps execution history. Cleanup permanently removes unused snapshots and images.</p><div><Button variant="ghost" size="small" disabled={busy || !!analysisRunId || !notebook.blocks.some(cell => cell.kind === 'code')} onClick={() => setPendingOutputAction('clear-all')}>Clear All Outputs</Button><Button variant="ghost" size="small" disabled={busy || !!analysisRunId || !outputUsage?.reclaimable_blobs} onClick={() => setPendingOutputAction('cleanup')}>Clean up storage</Button></div></section>
@@ -1002,6 +1005,8 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
                 <CodeEditor ref={codeEditorRef} source={draft} language={language === 'sql' ? 'sql' : 'python'}
                   label={`${label} cell ${index + 1} editor`} readOnly={busy}
                   completionSource={editingSql ? sqlCompletion.source : editingLanguage === 'python' ? pythonCompletion : undefined}
+                  helpEnabled={editingLanguage !== null}
+                  readSymbolHelp={editingLanguage === 'python' ? pythonHelp : undefined}
                   onChange={value => updateCellDraft(block, value)}
                   onSelectionChange={selection => { cursor.current[block.id] = selection; }}/>
                 <div className="notebook-code-output">{language === 'sql' ? sqlPanel : pythonPanel}</div>

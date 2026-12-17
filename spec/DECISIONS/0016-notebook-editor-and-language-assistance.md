@@ -24,6 +24,10 @@ The Notebook previously used an active Textarea and a plain source preview. It n
 4. Reuse the typed chart renderer and project-owned Execution records. A Notebook Chart owns a pinned bounded preview/configuration binding. History reads existing records. The variable explorer reads ephemeral kernel metadata. `.ipynb` is an interchange adapter for a documented subset.
 5. Keep Notebook policy outside the editor interface so a future Scripts workspace can reuse editing and highlighting with its own document lifecycle. Notebook owns cell commands, saves and Run. Rust continues to own execution scope, validation, provenance and artifact writes.
 
+## Signature and documentation implementation
+
+CodeMirror owns signature positioning, hover and completion details. Python runtime inspection extends the fixed comm with a versioned symbol lookup scoped to the current idle kernel generation. Supported functions expose bounded parameter names, kinds, optionality and plain-text documentation. Common DuckDB hints use a small documented local catalog. Static hints stay available when the runtime cannot answer, and the editor discards obsolete replies. Notebook injects its runtime lookup through the reusable editor interface.
+
 ## Consequences and gates
 
 The editor becomes a dependency for Code authoring only. Shared app controls still follow [ADR 0010](0010-design-system-foundation.md). SQL and Python remain explicit trusted local actions under [ADR 0011](0011-notebook-execution.md) and the scope in [ADR 0005](0005-dataset-sql-boundary.md) and [ADR 0008](0008-python-execution.md). This decision grants no agent execution capability.

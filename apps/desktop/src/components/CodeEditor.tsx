@@ -1,12 +1,13 @@
 import { memo, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from 'react';
-import { autocompletion, closeBrackets, closeBracketsKeymap, closeCompletion, type Completion, type CompletionSource } from '@codemirror/autocomplete';
+import { autocompletion, closeBrackets, closeBracketsKeymap, closeCompletion, completionStatus, selectedCompletionIndex, type Completion, type CompletionSource } from '@codemirror/autocomplete';
 import { history, historyKeymap, indentLess, indentMore, standardKeymap, toggleTabFocusMode } from '@codemirror/commands';
 import { pythonLanguage } from '@codemirror/lang-python';
 import { PostgreSQL, SQLDialect } from '@codemirror/lang-sql';
 import { bracketMatching, foldGutter, foldInside, foldKeymap, foldNodeProp, indentOnInput, indentService, indentUnit, syntaxHighlighting, syntaxTree } from '@codemirror/language';
 import { Annotation, Compartment, EditorState, Transaction, type StateEffect } from '@codemirror/state';
-import { EditorView, keymap, type Command } from '@codemirror/view';
+import { EditorView, keymap, ViewPlugin, type Command, type ViewUpdate } from '@codemirror/view';
 import { highlightTree, tagHighlighter, tags } from '@lezer/highlight';
+import { closeCodeHelp, codeHelpExtension, withCompletionDocs, type ReadSymbolHelp } from './codeHelp';
 
 export type CodeLanguage = 'python' | 'sql';
 export type CodeSelection = [anchor: number, head: number];
@@ -25,6 +26,8 @@ interface CodeEditorProps {
   onChange: (source: string) => void;
   onSelectionChange?: (selection: CodeSelection) => void;
   completionSource?: CompletionSource;
+  helpEnabled?: boolean;
+  readSymbolHelp?: ReadSymbolHelp;
   ref?: Ref<CodeEditorHandle>;
 }
 
@@ -198,14 +201,40 @@ function completionIcon(option: Completion, _state: EditorState, editor: EditorV
   return icon;
 }
 
+const completionIdleMs = 5_000;
+const completionIdle = ViewPlugin.fromClass(class {
+  private timer: ReturnType<typeof setTimeout> | undefined;
+
+  update(update: ViewUpdate) {
+    const status = completionStatus(update.state);
+    if (status !== 'active' || !update.view.hasFocus) {
+      clearTimeout(this.timer);
+      this.timer = undefined;
+      return;
+    }
+    if (this.timer === undefined || update.docChanged ||
+        selectedCompletionIndex(update.startState) !== selectedCompletionIndex(update.state)) {
+      clearTimeout(this.timer);
+      this.timer = setTimeout(() => {
+        this.timer = undefined;
+        closeCompletion(update.view);
+      }, completionIdleMs);
+    }
+  }
+
+  destroy() {
+    clearTimeout(this.timer);
+  }
+});
+
 function completionExtension(source: CompletionSource | undefined) {
-  return source ? autocompletion({
+  return source ? [autocompletion({
     override: [source],
     selectOnOpen: false,
     icons: false,
     maxRenderedOptions: 32,
     addToOptions: [{ render: completionIcon, position: 20 }],
-  }) : [];
+  }), completionIdle] : [];
 }
 
 function foldMarker(open: boolean) {
@@ -236,11 +265,16 @@ function readSelection(editor: EditorView): CodeSelection {
 }
 
 export function CodeEditor(props: CodeEditorProps) {
-  const { source, language, className, label, readOnly = false, ref } = props;
-  const completion = useMemo(
-    () => completionExtension(readOnly ? undefined : props.completionSource),
-    [props.completionSource, readOnly],
-  );
+  const { source, language, className, label, readOnly = false, helpEnabled = true, completionSource, readSymbolHelp, ref } = props;
+  const completion = useMemo(() => {
+    if (readOnly) return [];
+    const documented = helpEnabled && completionSource
+      ? withCompletionDocs(completionSource, language, readSymbolHelp) : completionSource;
+    return [
+      helpEnabled ? codeHelpExtension(language, readSymbolHelp) : [],
+      completionExtension(documented),
+    ];
+  }, [completionSource, helpEnabled, language, readOnly, readSymbolHelp]);
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
   const latestProps = useRef(props);
@@ -302,6 +336,7 @@ export function CodeEditor(props: CodeEditorProps) {
     const effects: StateEffect<unknown>[] = [];
     if (completionMode.get(editor.state) !== completion) {
       closeCompletion(editor);
+      closeCodeHelp(editor);
       effects.push(completionMode.reconfigure(completion));
     }
     if (languageMode.get(editor.state) !== languageExtensions[language]) {

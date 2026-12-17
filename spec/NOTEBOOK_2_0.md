@@ -1,6 +1,6 @@
 # Phase 10 — Notebook 2.0
 
-**Status:** ADR 0016 accepted. The Code editor foundation and local SQL and Python completion are implemented. Signature help and subsequent Notebook tools remain planned. [ADR 0016](DECISIONS/0016-notebook-editor-and-language-assistance.md) records the architectural choices. [Roadmap](../tasks/ROADMAP.md#phase-10--notebook-20) records sequencing and acceptance.
+**Status:** ADR 0016 accepted. The Code editor foundation and local SQL and Python completion, signature help and supported documentation are implemented. Subsequent Notebook tools remain planned. [ADR 0016](DECISIONS/0016-notebook-editor-and-language-assistance.md) records the architectural choices. [Roadmap](../tasks/ROADMAP.md#phase-10--notebook-20) records sequencing and acceptance.
 
 ## Existing implementation
 
@@ -33,7 +33,7 @@ Load cached representation schemas and stored result metadata without loading ta
 
 The Notebook warms one project-scoped catalog when a SQL editor opens. Completion uses matching logical tables, available named-result views, simple aliases, columns and types, and a curated list of DuckDB functions and keywords. The registered catalog supplies authoritative names. Derived relations with unknown schemas keep known columns qualified. JOIN USING suggests common unqualified column names when both sides are known. A cold lookup briefly waits for metadata and leaves slow requests cached for the next completion. Source refresh and result publication or release invalidate the catalog and dismiss obsolete menus. Draft SQL stays in the renderer.
 
-For future local signature and documentation hints, start with a small versioned list of common DuckDB functions and their documented arguments, linked to the pinned engine support. Show signature help at the active call and details on demand. Handle nested calls and quoted text. Omit unavailable or uncertain overloads.
+Signature help and documentation use a small repository-owned catalog of common DuckDB functions and documented arguments. The parser tracks the innermost active call and ignores commas in quoted text and nested expressions. The editor chooses a supported signature from the argument context and stays quiet when the call is unsupported. No draft SQL runs to resolve these hints.
 
 ### Python
 
@@ -43,7 +43,9 @@ Runtime suggestions come from a fixed metadata reader registered at trusted IPyt
 
 Versioned IPC scopes requests to the current project, notebook, interpreter and kernel generation. Edits, caret movement, mode changes, Run, and restart invalidate eligible results. Completion never starts a kernel, sends draft source, or submits a Jupyter execution request. A short editor deadline falls back to static suggestions. Rust bounds outstanding requests and correlates late replies before returning control to normal execution. Python remains useful without a running kernel or AI provider.
 
-Structured callable signatures and documentation remain subsequent work. A future documentation path must preserve the same lookup safety and render bounded plain text.
+Signature help uses local built-in metadata plus a versioned symbol request over the existing fixed Jupyter comm. Supported direct runtime lookups read bounded plain-text documentation and ordinary Python function parameter metadata. Default values are represented by optionality alone. The bridge reads raw namespaces and supported static descriptors without evaluating expressions, invoking properties or importing packages. Busy or unavailable kernels leave local help available. Changes to the document, cursor, editor scope or active kernel invalidate pending assistance.
+
+Both languages share the native CodeMirror completion info and tooltip infrastructure. Ctrl+Shift+Space requests contextual help, Alt+I inspects a symbol, and Escape dismisses visible assistance. Hover reveals supported symbol help without moving editor focus.
 
 ## Notebook tools and artifacts
 

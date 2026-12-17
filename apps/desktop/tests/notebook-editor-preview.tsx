@@ -9,7 +9,8 @@ const parameters = new URLSearchParams(location.search);
 const interactions = parameters.has('interactions');
 const dense = parameters.has('dense');
 const pythonCompletions = parameters.has('python-completion');
-const count = pythonCompletions ? 5 : interactions ? 199 : 200;
+const languageHelp = parameters.has('language-help');
+const count = pythonCompletions || languageHelp ? 5 : interactions ? 199 : 200;
 const python = "def sample(amount: int):\n  # Estimate revenue\n  if amount > 2:\n    return 'revenue'\n  return 'refund'";
 const sql = "SELECT product, sum(amount) AS revenue\nFROM sales\nWHERE amount > 10 AND region = 'West' -- review\nGROUP BY product";
 const historyKey = 'dataforge-notebook-editor-fixture';
@@ -29,7 +30,8 @@ let activeRun: unknown = null;
 let catalogGeneration = 0;
 let delayedSchema: (() => void) | undefined;
 let delayedPython: (() => void) | undefined;
-let kernelStatus = pythonCompletions ? 'stopped' : 'idle';
+let delayedSymbol: (() => void) | undefined;
+let kernelStatus = pythonCompletions || languageHelp ? 'stopped' : 'idle';
 let kernelGeneration: string | null = null;
 let observedKernelGeneration: string | null = null;
 const catalogProject = 'editor-fixture';
@@ -42,6 +44,8 @@ const fixture = {
   calls, blocks, initialCount: count, finishSql: undefined as (() => void) | undefined,
   schemaPending: () => Boolean(delayedSchema),
   pythonPending: () => Boolean(delayedPython),
+  symbolPending: () => Boolean(delayedSymbol),
+  releaseSymbol: () => { delayedSymbol?.(); delayedSymbol = undefined; },
   observedKernelGeneration: () => observedKernelGeneration,
   releasePython: () => { delayedPython?.(); delayedPython = undefined; },
   setKernel: (status: string, generation: string | null) => { kernelStatus = status; kernelGeneration = generation; },
@@ -63,7 +67,7 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
         return { status: kernelStatus, python: '3.13', environment: 'fixture-python', generation: kernelGeneration };
       case 'restart_notebook_python': kernelGeneration = 'second'; return;
       case 'notebook_python_completion_v1': {
-        if (!pythonCompletions || args?.projectId !== catalogProject || args.notebookId !== 'study' || args.python !== 'fixture-python') {
+        if (!(pythonCompletions || languageHelp) || args?.projectId !== catalogProject || args.notebookId !== 'study' || args.python !== 'fixture-python') {
           throw new Error('Unexpected Python completion scope');
         }
         const generation = kernelGeneration;
@@ -76,6 +80,23 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
           : args.mode === 'names' ? [['run_forecast', 'variable'], ['math_module', 'module'],
             [generation === 'first' ? 'stale_generation' : 'fresh_generation', 'variable']] : [];
         return { generation, items: values.filter(([name]) => name.startsWith(prefix)).map(([name, kind]) => ({ name, kind })) };
+      }
+      case 'notebook_python_symbol_v1': {
+        if (!languageHelp || args?.projectId !== catalogProject || args.notebookId !== 'study' || args.python !== 'fixture-python') {
+          throw new Error('Unexpected Python symbol scope');
+        }
+        const generation = kernelGeneration;
+        if (kernelStatus !== 'idle' || args.generation !== generation) return { generation: null, symbol: null };
+        if (args.target !== 'model' || !['fit', 'pending'].includes(String(args.name))) return { generation, symbol: null };
+        if (args.name === 'pending') await new Promise<void>(resolve => { delayedSymbol = resolve; });
+        return { generation, symbol: {
+          name: args.name,
+          parameters: [
+            { name: 'features', kind: 'positional_or_keyword', optional: false },
+            { name: 'weight', kind: 'keyword_only', optional: true },
+          ],
+          documentation: args.name === 'fit' ? 'Fit the fixture model using the supplied features.' : 'Obsolete fixture documentation.',
+        } };
       }
       case 'active_execution': return activeRun;
       case 'sql_completion_catalog_v1':
