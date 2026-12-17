@@ -14,7 +14,7 @@ pub(super) struct NotebookSummary { id: String, title: String, created_at: Strin
 #[derive(Debug, Serialize)]
 pub(super) struct Notebook { id: String, title: String, created_at: String, updated_at: String, blocks: Vec<NotebookBlock> }
 #[derive(Debug, Serialize)]
-pub(super) struct NotebookBlock { id: String, notebook_id: String, position: i64, kind: String, content: String,
+pub(super) struct NotebookBlock { pub(super) id: String, notebook_id: String, position: i64, kind: String, content: String,
     execution_id: Option<String>, language: Option<String>, created_at: String, updated_at: String }
 
 pub(super) fn create_tables(conn: &Connection) -> Result<()> {
@@ -45,6 +45,39 @@ pub(super) fn migrate_v3_to_v4(conn: &Connection) -> Result<()> {
         CREATE INDEX notebook_blocks_order ON notebook_blocks(notebook_id,position,id);")
         .map_err(|_| notebook_error())
 }
+pub(super) fn migrate_v34_to_v35(conn: &Connection) -> Result<()> {
+    conn.execute_batch("CREATE TABLE notebook_blocks_v35 (
+        id TEXT PRIMARY KEY, notebook_id TEXT NOT NULL REFERENCES notebooks(id) ON DELETE CASCADE,
+        position INTEGER NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('markdown','code','result','chart')),
+        content TEXT NOT NULL, execution_id TEXT, language TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+        CHECK((kind='code' AND language IS NOT NULL AND language IN ('python','sql')) OR
+              (kind IN ('markdown','result','chart') AND language IS NULL)));
+        INSERT INTO notebook_blocks_v35 SELECT id,notebook_id,position,kind,content,execution_id,language,created_at,updated_at FROM notebook_blocks;
+        DROP TABLE notebook_blocks;
+        ALTER TABLE notebook_blocks_v35 RENAME TO notebook_blocks;
+        CREATE INDEX notebook_blocks_order ON notebook_blocks(notebook_id,position,id);").map_err(|_| notebook_error())
+}
+
+pub(super) fn insert_chart(conn: &Connection, notebook_id: &str, source_id: &str, execution_id: &str) -> Result<NotebookBlock> {
+    let summary = summary(conn, notebook_id)?;
+    if summary.block_count >= MAX_BLOCKS { return Err(error("block_limit", "A notebook can contain at most 200 blocks.")); }
+    let mut order = blocks(conn, notebook_id)?;
+    let index = order.iter().position(|item| item.id == source_id).ok_or_else(notebook_error)? + 1;
+    let id = uuid::Uuid::new_v4().to_string();
+    let timestamp = now();
+    conn.execute("INSERT INTO notebook_blocks(id,notebook_id,position,kind,content,execution_id,language,created_at,updated_at)
+        VALUES(?1,?2,?3,'chart','',?4,NULL,?5,?5)", params![id,notebook_id,index,execution_id,timestamp])
+        .map_err(|_| notebook_error())?;
+    let chart = block(conn, &id)?;
+    order.insert(index, chart);
+    for (position, item) in order.iter().enumerate() {
+        conn.execute("UPDATE notebook_blocks SET position=?1 WHERE id=?2", params![position,item.id])
+            .map_err(|_| notebook_error())?;
+    }
+    conn.execute("UPDATE notebooks SET updated_at=?1 WHERE id=?2", params![timestamp,notebook_id]).map_err(|_| notebook_error())?;
+    block(conn, &id)
+}
+
 fn notebook_error() -> AppError { error("notebook_error", "The notebook could not be saved or read.") }
 fn title(input: &str) -> Result<String> {
     let value = input.trim();
@@ -224,7 +257,7 @@ pub(super) fn update_result_block_inner(project: &Path, id: &str, execution_id: 
 }
 pub(super) fn delete_block_inner(project: &Path, id: &str) -> Result<()> {
     let conn=db(project)?;
-    conn.execute_batch("BEGIN IMMEDIATE").map_err(|_|notebook_error())?;
+    conn.execute_batch("PRAGMA foreign_keys=ON; BEGIN IMMEDIATE").map_err(|_|notebook_error())?;
     let existing=block(&conn,id)?;
     conn.execute("DELETE FROM notebook_blocks WHERE id=?1",[id]).map_err(|_|notebook_error())?;
     conn.execute("UPDATE notebooks SET updated_at=?1 WHERE id=?2",params![now(),existing.notebook_id]).map_err(|_|notebook_error())?;

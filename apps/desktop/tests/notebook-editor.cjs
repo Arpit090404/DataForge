@@ -123,6 +123,81 @@ async function inspect() {
     console.log('Notebook SQL completion, theme, refresh, stale response and keyboard checks passed.');
   };
   if (sqlCompletionOnly) return sqlFixture();
+  if (process.argv.includes('--chart-only')) {
+    await call('Emulation.setDeviceMetricsOverride', { width: 900, height: 600, deviceScaleFactor: 1, mobile: false });
+    await loadDocument('Page.navigate', { url: fixture + '?chart&stale' });
+    await openNotebook();
+    const chart = '.notebook-chart-block';
+    const button = (caption, scope) => 'Array.from(document.querySelectorAll(' + JSON.stringify(scope + ' button') +
+      ')).find(node => node.textContent.trim() === ' + JSON.stringify(caption) + ')';
+    const click = async (caption, scope) => {
+      const target = button(caption, scope);
+      await waitFor(() => evaluate('!!(' + target + ')'), 'Missing ' + caption + ' action');
+      await evaluate('(' + target + ').click()');
+    };
+    await click('Add chart', '[aria-label="Result cell 2"]');
+    await waitFor(() => evaluate('document.querySelector(".inline-error")?.textContent.includes("80 rows")'), 'Oversized result rejection was not reported');
+    assert.equal(await evaluate('document.querySelectorAll(".notebook-block").length'), 2);
+    await click('Add chart', '[aria-label="Result cell 1"]');
+    await waitFor(() => evaluate('!!document.querySelector(".notebook-chart-block .recharts-surface")'), 'A pinned chart did not render');
+    await waitFor(() => evaluate('document.querySelector(".notebook-chart-block").textContent.includes("source cell has changed")'), 'Pinned historical source warning did not render');
+    await click('Configure chart', chart);
+    const choose = (index, value) => evaluate(`(() => {
+      const field = document.querySelectorAll('.notebook-chart-settings select')[${index}];
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(field, ${JSON.stringify(value)});
+      field.dispatchEvent(new Event('change', { bubbles: true }));
+    })()`);
+    for (const [kind, mark] of [
+      ['bar', '.recharts-bar-rectangle path'],
+      ['line', '.recharts-line-curve'],
+      ['area', '.recharts-area-area'],
+    ]) {
+      await choose(0, kind);
+      await waitFor(() => evaluate('!!document.querySelector(' + JSON.stringify(chart + ' ' + mark) + ')'), 'No SVG marks for ' + kind);
+    }
+    await choose(0, 'donut');
+    await choose(1, 'c3');
+    await waitFor(() => evaluate('document.querySelectorAll(".notebook-chart-block .recharts-pie-sector path").length === 3'), 'Expected a donut sector for each region');
+    await choose(0, 'scatter');
+    await choose(1, 'c0');
+    await evaluate(`(() => {
+      const input = [...document.querySelectorAll('.notebook-chart-settings input')].find(node => node.closest('label')?.textContent.trim() === 'Title');
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, 'Weekly accounts');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      document.querySelector('.notebook-chart-series label:last-child input').click();
+    })()`);
+    await waitFor(() => evaluate('document.querySelectorAll(".notebook-chart-block .recharts-scatter-symbol").length === 6'), 'Expected six scatter marks');
+    await click('Save chart', chart);
+    await waitFor(() => evaluate('!!(' + button('Chart settings',chart) + ')'), 'Save did not close settings');
+    const save = await evaluate('notebookEditorFixture.calls.find(call => call.command === "save_notebook_chart_v1")?.args');
+    assert.deepEqual(save.config.series_column_ids, ['c1', 'c2']);
+    assert.equal(save.config.title, 'Weekly accounts');
+    await click('Table', chart);
+    assert.deepEqual(await evaluate('Array.from(document.querySelectorAll(".notebook-chart-block tbody tr"), row => Array.from(row.cells, cell => cell.textContent))'),
+      [['1','10','2','North'],['2','20','4','West'],['3','15','7','South']]);
+    await click('Chart', chart);
+    await waitFor(() => evaluate('!!document.querySelector(".notebook-chart-block .recharts-scatter-symbol path")'), 'No scatter marks after returning from table');
+    await evaluate('document.documentElement.style.setProperty("--color-chart-1", "#bb1144")');
+    assert.equal(await evaluate('getComputedStyle(document.querySelector(".notebook-chart-block .recharts-scatter-symbol path")).fill'),'rgb(187, 17, 68)');
+    await click('Notebooks', '[aria-label="Breadcrumb"]');
+    await waitFor(() => evaluate('!!document.querySelector(".notebook-home-open")'), 'Could not return to Notebook home');
+    await evaluate('document.querySelector(".notebook-home-open").click()');
+    await waitFor(() => evaluate('document.querySelector(".notebook-chart-block")?.textContent.includes("Weekly accounts")'), 'Saved chart title was lost on reopening');
+    assert.equal(await evaluate('document.querySelectorAll(".notebook-chart-block .recharts-scatter-symbol").length'), 6);
+    assert.equal(await evaluate('notebookEditorFixture.calls.some(call => call.command === "run_notebook_sql" || call.command === "get_execution_result")'), false);
+    await loadDocument('Page.navigate', { url: fixture + '?chart&clear-chart-output' });
+    await openNotebook();
+    await click('Add chart', '[aria-label="Code cell 1"]');
+    await waitFor(() => evaluate('!!document.querySelector(".notebook-chart-block .recharts-surface")'), 'Saved SQL chart did not render');
+    assert.equal(await evaluate('document.querySelector(".notebook-chart-block").textContent.includes("source cell has changed")'), false);
+    await evaluate('document.querySelector(\'[aria-label="Actions for cell 1"]\').click()');
+    await waitFor(() => evaluate('document.body.textContent.includes("Clear Output")'), 'Missing Code cell Clear Output action');
+    await evaluate('Array.from(document.querySelectorAll(\'[role="menuitem"]\')).find(node => node.textContent.trim() === "Clear Output").click()');
+    await waitFor(() => evaluate('document.querySelector(".notebook-chart-block")?.textContent.includes("source cell has changed")'), 'Clearing output should refresh the chart status in place');
+    await waitFor(() => evaluate('!!document.querySelector(".notebook-chart-block .recharts-surface")'), 'Clearing the source output removed pinned chart data');
+    console.log('Notebook chart interaction, stable IDs, table, oversized result, historical binding, theme, reopening, and live SQL source refresh checks passed.');
+    return;
+  }
   if (process.argv.includes('--language-help-only')) {
     await call('Emulation.setDeviceMetricsOverride', { width: 900, height: 600, deviceScaleFactor: 1, mobile: false });
     await loadDocument('Page.navigate', { url: fixture + '?language-help' });

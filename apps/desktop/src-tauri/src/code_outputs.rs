@@ -61,6 +61,9 @@ fn referenced_blobs(conn: &Connection) -> Result<HashSet<String>> {
         if exists==0 { return Err(error("damaged_output","A referenced Code image is missing.")); }
     }
     crate::named_results::referenced_hashes(conn,&mut keep)?;
+    let mut charts = conn.prepare("SELECT DISTINCT preview_hash FROM notebook_charts").map_err(|_| storage_error())?;
+    let hashes = charts.query_map([], |row| row.get::<_, String>(0)).map_err(|_| storage_error())?;
+    for hash in hashes { keep.insert(hash.map_err(|_| storage_error())?); }
     Ok(keep)
 }
 
@@ -175,6 +178,22 @@ pub(super) fn load(project: &Path, notebook: &str) -> Result<Vec<SavedOutput>> {
         saved.push(SavedOutput { block_id,execution_id,kind,code,status,value:snapshot.value });
     }
     Ok(saved)
+}
+
+pub(super) fn read_sql_preview(conn: &Connection, execution: &str) -> Result<Option<serde_json::Value>> {
+    let unavailable = || error("chart_result_unavailable", "This execution has no complete saved SQL preview.");
+    let saved: Option<(String, Vec<u8>)> = conn.query_row(
+        "SELECT o.payload_hash,b.payload FROM code_execution_outputs o JOIN code_output_blobs b ON b.hash=o.payload_hash
+         JOIN executions e ON e.id=o.execution_id
+         WHERE o.execution_id=?1 AND length(b.payload)<=?2 AND e.project_id=(SELECT id FROM project LIMIT 1)
+           AND e.operation_type='sql' AND e.status='succeeded'", params![execution,MAX_SNAPSHOT_BYTES],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    ).optional().map_err(|_| storage_error())?;
+    let Some((hash, payload)) = saved else { return Ok(None); };
+    if format!("{:x}", Sha256::digest(&payload)) != hash { return Err(unavailable()); }
+    let snapshot: Snapshot<serde_json::Value> = serde_json::from_slice(&payload).map_err(|_| unavailable())?;
+    if snapshot.version != 1 || snapshot.kind != "sql" { return Err(unavailable()); }
+    Ok(Some(snapshot.value))
 }
 
 pub(super) fn sql_for_python(project: &Path, execution_id: &str) -> Result<PythonTable> {

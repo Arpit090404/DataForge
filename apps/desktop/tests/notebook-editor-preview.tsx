@@ -10,7 +10,24 @@ const interactions = parameters.has('interactions');
 const dense = parameters.has('dense');
 const pythonCompletions = parameters.has('python-completion');
 const languageHelp = parameters.has('language-help');
-const count = pythonCompletions || languageHelp ? 5 : interactions ? 199 : 200;
+const charts = parameters.has('chart');
+const sqlChart = charts && parameters.has('clear-chart-output');
+let chartOutput = sqlChart;
+const count = charts ? 2 : pythonCompletions || languageHelp ? 5 : interactions ? 199 : 200;
+const chartExecution = {
+  id: 'execution-sales', dataset_id: 'sales', operation_type: 'row_view', parameters: '{}', started_at: timestamp, completed_at: timestamp,
+  status: 'succeeded', result_row_count: 3, error_summary: null, duckdb_version: '1.4.5', source_fingerprint: 'sales-content',
+};
+const chartPreview = {
+  columns: [
+    { id: 'c0', name: 'Week', data_type: 'BIGINT' },
+    { id: 'c1', name: 'Sales', data_type: 'BIGINT' },
+    { id: 'c2', name: 'Expenses', data_type: 'BIGINT' },
+    { id: 'c3', name: 'Region', data_type: 'VARCHAR' },
+  ],
+  rows: [['1','10','2','North'],['2','20','4','West'],['3','15','7','South']],
+};
+let chartSettings: unknown = null;
 const python = "def sample(amount: int):\n  # Estimate revenue\n  if amount > 2:\n    return 'revenue'\n  return 'refund'";
 const sql = "SELECT product, sum(amount) AS revenue\nFROM sales\nWHERE amount > 10 AND region = 'West' -- review\nGROUP BY product";
 const historyKey = 'dataforge-notebook-editor-fixture';
@@ -24,7 +41,8 @@ const blocks = Array.from({ length: count }, (_, index) => {
   const denseSource = dense ? Array.from({ length: 24 }, () => source).join(language === 'sql' ? ';\n' : '\n\n') : null;
   return { id, notebook_id: 'study', position: index, kind: text && !dense ? 'markdown' : 'code', language: text && !dense ? null : language,
     content: denseSource ?? saved[id] ?? (text ? '## Study notes' : index < 2 ? source : `${source}\n${language === 'python' ? '#' : '--'} Cell ${index + 1}`),
-    execution_id: null, created_at: timestamp, updated_at: timestamp };
+    ...charts && (index === 0 && sqlChart ? { kind: 'code', language: 'sql', content: sql } : { kind: 'result', language: null, content: '' }),
+    execution_id: charts ? index === 0 ? sqlChart ? null : chartExecution.id : 'execution-too-large' : null, created_at: timestamp, updated_at: timestamp };
 });
 let activeRun: unknown = null;
 let catalogGeneration = 0;
@@ -60,7 +78,35 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
       case 'get_notebook': return structuredClone({ ...summary, created_at: timestamp, blocks });
       case 'close_notebook_python': return;
       case 'notebook_output_usage': return { total_bytes: 0, reclaimable_bytes: 0, reclaimable_blobs: 0 };
-      case 'list_executions': case 'list_audits_for_notebook_v1': case 'get_notebook_code_outputs': return [];
+      case 'list_executions': return charts ? [
+        sqlChart ? { ...chartExecution, operation_type: 'sql', parameters: JSON.stringify({ code_block_id: 'cell-1', sql }) } : chartExecution,
+        { ...chartExecution, id: 'execution-too-large', result_row_count: 81 },
+      ] : [];
+      case 'list_audits_for_notebook_v1': return [];
+      case 'get_notebook_code_outputs': return chartOutput ? [{
+        block_id: 'cell-1', execution_id: chartExecution.id, kind: 'sql', code: sql, status: 'succeeded',
+        value: { ...chartPreview, has_more: false, total_rows: chartPreview.rows.length },
+      }] : [];
+      case 'clear_notebook_code_outputs':
+        if (!sqlChart || args?.id !== 'study' || args?.blockId !== 'cell-1') throw new Error('Unexpected chart output clear');
+        chartOutput = false;
+        return;
+      case 'add_notebook_chart_v1': {
+        if (args?.executionId === 'execution-too-large') throw { message: 'Charts require a complete result with at most 80 rows.' };
+        if (!charts || args?.notebookId !== 'study' || args.executionId !== chartExecution.id || args.sourceBlockId !== 'cell-1') {
+          throw new Error('Unexpected chart source binding');
+        }
+        const block = { id: 'chart-1', notebook_id: 'study', position: 1, kind: 'chart', content: '',
+          language: null, execution_id: chartExecution.id, created_at: timestamp, updated_at: timestamp };
+        blocks.splice(1, 0, block);
+        return structuredClone(block);
+      }
+      case 'save_notebook_chart_v1': case 'get_notebook_chart_v1':
+        if (!charts || args?.notebookId !== 'study' || args.blockId !== 'chart-1') throw new Error('Unexpected chart scope');
+        if (command === 'save_notebook_chart_v1') chartSettings = structuredClone(args.config);
+        return structuredClone({ schema_version: 1, preview: chartPreview, config: chartSettings,
+          source: { execution_id: chartExecution.id, source_block_id: 'cell-1', preview_hash: 'sales-chart-snapshot', capture: 'saved',
+            current: sqlChart ? chartOutput : !parameters.has('stale'), source_fingerprint: 'sales-content' } });
       case 'python_environments': return [{ path: 'fixture-python', version: '3.13' }];
       case 'notebook_python_status':
         observedKernelGeneration = kernelGeneration;

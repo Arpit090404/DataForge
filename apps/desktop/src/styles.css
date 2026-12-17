@@ -289,6 +289,19 @@
 .notebook-output details small{font-size:inherit}
 .notebook-output details pre{white-space:pre-wrap}
 .notebook-output summary{cursor:pointer}
+.notebook-output.notebook-chart-block{padding-inline:var(--space-panel)}
+.notebook-chart-block>.notebook-muted,.notebook-chart-block details{padding-inline:0}
+.notebook-chart-heading,.notebook-chart-actions,.notebook-chart-save,.notebook-chart-series{display:flex;align-items:center;flex-wrap:wrap;gap:var(--space-2)}
+.notebook-chart-heading{justify-content:space-between;margin-block-end:var(--space-2)}
+.notebook-chart-heading strong{color:var(--color-text);font-size:var(--font-size-body)}
+.notebook-chart-actions .ui-toggle-group-item{width:auto;padding-inline:var(--space-2)}
+.notebook-chart-block .analytical-chart-canvas .recharts-cartesian-axis-tick-value{fill:var(--color-text-secondary)}
+.notebook-chart-settings{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,11rem),1fr));gap:var(--space-2);margin-block:var(--space-3)}
+.notebook-chart-settings>label:not(.notebook-chart-legend){display:grid;gap:var(--space-1)}
+.notebook-chart-series,.notebook-chart-save{grid-column:1/-1}
+.notebook-chart-series{min-width:0;padding:var(--space-2);border:1px solid var(--color-border);border-radius:var(--radius-small)}
+.notebook-chart-series label,.notebook-chart-legend{display:inline-flex;align-items:center;gap:var(--space-1)}
+.notebook-chart-save{justify-content:flex-end}
 
 .notebook-unavailable{display:flex;align-items:center;flex-wrap:wrap;gap:var(--space-2);padding:var(--space-2) var(--space-panel) 0}
 .notebook-unavailable p{margin:0}
