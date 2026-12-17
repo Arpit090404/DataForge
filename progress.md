@@ -1,5 +1,13 @@
 # DataForge progress
 
+## Notebook toolbar refinement (2026-12-17)
+
+The toolbar uses a Run all split button with selected-cell and range commands, a separate Add cell dropdown, and aligned Audit and Summary ghost actions. Audit shows its count when cells are marked. The compact save status is read-only. Its independent overflow contains Save notebook, Audit history, and a link to the existing shortcuts and settings popover. The kernel control keeps its existing implementation.
+
+Toolbar actions use the existing 28 px control height, 16 px icons, and 12 px body type. Groups wrap when space is tight, and menus remain anchored and scroll within the available viewport. `node apps/desktop/tests/notebook-editor.cjs --toolbar-only` passed at widths of 1440, 900, and 760 px, including menu keyboard navigation, focus restoration, popovers, a live theme override, selected-cell execution, Audit history, and manual draft saving. The `--summary-only` fixture passed with the new Tab order. The general `--interactions-only` fixture passed after waiting for asynchronous cell insertion before testing the delete shortcut.
+
+The normal Windows release built successfully. A WebView2 159 smoke test at 1440 × 900 and 900 × 600 verified control dimensions, menu independence, theme tokens, keyboard dismissal and restored focus, and a manual Save persisted to SQLite.
+
 ## Notebook kernel status control (2026-12-17)
 
 The toolbar shows the Python mark, available version, 16 px kernel indicator, and existing Restart action. Status-specific tooltips and accessible announcements replace the visible status words. The indicator distinguishes Ready, Running, Starting, Restarting, Stopped, and Error using the scoped host status and pending Notebook operations. Kernel start and restart errors surface through the indicator. An error in a Python cell remains a cell outcome when the kernel is still available.

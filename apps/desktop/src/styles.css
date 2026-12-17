@@ -203,7 +203,14 @@
 .notebook-title .ui-input{flex:1;width:100%;min-width:0;padding:0 var(--space-1);border:0;background:transparent;color:var(--color-text);font-size:var(--font-size-component);font-weight:var(--font-weight-semibold);outline:0}
 .notebook-save-status{color:var(--color-text-muted);font-size:var(--font-size-secondary);white-space:nowrap}
 .notebook-toolbar-actions{display:flex;align-items:center;flex-wrap:wrap;gap:var(--space-1);min-width:0;padding-top:var(--space-2);border-top:1px solid var(--color-border)}
-.notebook-toolbar-actions .ui-button{font-size:var(--font-size-secondary)}
+.notebook-toolbar-group{display:flex;align-items:center;flex-wrap:wrap;gap:var(--space-1);min-width:0}
+.notebook-toolbar-group .ui-button,.notebook-toolbar-menu,.notebook-toolbar-save-status{font-size:var(--font-size-body)}
+.notebook-toolbar-overflow.ui-button,.notebook-run-more.ui-button{width:var(--control-height-small);padding:0}
+.notebook-toolbar-menu{max-width:var(--available-width,100vw);max-height:var(--available-height,100vh);overflow:auto}
+.notebook-toolbar-menu [data-slot="menu-item"]{white-space:normal}
+.notebook-toolbar-save-status{padding-inline:var(--space-1);color:var(--color-text-muted);white-space:nowrap}
+.notebook-toolbar-save-status[data-dirty]{color:var(--color-text-secondary)}
+.notebook-toolbar-feedback{display:flex;flex-wrap:wrap;gap:var(--space-1) var(--space-3);flex-basis:100%;color:var(--color-text-muted);font-size:var(--font-size-secondary);overflow-wrap:anywhere}
 .notebook-blocks,.notebook-add{width:calc(100% - 2 * var(--space-page));max-width:1120px;margin:0 auto}
 .notebook-blocks{padding:var(--space-panel) 0 var(--space-3)}
 .notebook-markdown,.notebook-workspace .notebook-text-frame textarea{max-width:720px}
@@ -834,7 +841,7 @@ input[type="checkbox"]{accent-color:var(--color-accent)}
 /* Shell surfaces and Notebook execution controls. */
 .left-sidebar,.main-workspace,.collapsed-brand,.notebook-editor-toolbar{background:var(--color-app-bg)}
 .source-context-trigger{display:block;width:100%}
-.notebook-run-controls{display:inline-flex;align-items:stretch;flex:none}
+
 .ui-toggle-group{display:inline-flex;align-items:stretch;gap:0}
 .ui-toggle-group-item{display:grid;place-items:center;width:var(--control-height-small);height:var(--control-height-small);padding:0;border:1px solid var(--color-input-border);border-radius:0;background:var(--color-surface-elevated);color:var(--color-text-secondary);cursor:pointer}
 .ui-toggle-group-item:hover:not(:disabled){background:var(--color-hover);color:var(--color-text)}
@@ -843,7 +850,7 @@ input[type="checkbox"]{accent-color:var(--color-accent)}
 .ui-toggle-group-item svg{width:var(--icon-size-default);height:var(--icon-size-default);stroke-width:var(--icon-stroke)}
 .ui-toggle-group-item:first-child{border-radius:var(--radius-default) 0 0 var(--radius-default)}
 .ui-toggle-group-item+.ui-toggle-group-item{margin-left:-1px}
-.notebook-run-more.ui-button{width:var(--control-height-small);padding:0;margin-left:-1px;border-radius:0 var(--radius-default) var(--radius-default) 0}
+
 .notebook-kernel-actions{display:flex;align-items:center;gap:var(--space-1);margin-left:auto}
 .notebook-kernel-status{display:inline-flex;align-items:center;gap:var(--space-1)}
 .notebook-kernel-status svg{width:var(--icon-size-default);height:var(--icon-size-default);flex:none}
