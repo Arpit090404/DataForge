@@ -549,6 +549,20 @@ async fn notebook_python_completion_v1(
     )).await.unwrap_or_default())
 }
 #[tauri::command]
+async fn notebook_python_symbol_v1(
+    project_id: String, notebook_id: String, python: String, generation: String,
+    target: Option<String>, name: String,
+    state: State<'_, ActiveProject>, kernels: State<'_, python_kernel::PythonKernels>,
+) -> Result<python_kernel::PythonSymbolResult> {
+    let Ok(project) = active_session(&state) else { return Ok(Default::default()); };
+    let Ok(generation) = uuid::Uuid::parse_str(&generation) else { return Ok(Default::default()); };
+    if project.project_id() != project_id { return Ok(Default::default()); }
+    let kernels = kernels.inner().clone();
+    Ok(tauri::async_runtime::spawn_blocking(move || kernels.symbol(
+        &project, &notebook_id, &python, generation, target.as_deref(), &name,
+    )).await.unwrap_or_default())
+}
+#[tauri::command]
 async fn run_notebook_python(notebook_id: String, block_id: String, code: String, python: String, execution_id: String,
     dataset_id: Option<String>, sql_execution_id: Option<String>, state: State<'_, ActiveProject>,
     kernels: State<'_, python_kernel::PythonKernels>, analytics: State<'_, analytics::AnalyticsControl>) -> Result<python_kernel::PythonResult> {
@@ -1256,7 +1270,7 @@ pub fn run() {
         .manage(python_kernel::PythonKernels::default())
         .manage(sql_completion::WorkLimit::default())
         .invoke_handler(tauri::generate_handler![create_project, open_project, register_csv, list_datasets, sql_completion_catalog_v1, sql_completion_schema_v1, unregister_source_v1, inspect_csv,
-            run_analytics, run_notebook_sql, list_named_results, explore_named_results, release_named_result, python_environments, inspect_python_environment, notebook_python_status, notebook_python_completion_v1, run_notebook_python,
+            run_analytics, run_notebook_sql, list_named_results, explore_named_results, release_named_result, python_environments, inspect_python_environment, notebook_python_status, notebook_python_completion_v1, notebook_python_symbol_v1, run_notebook_python,
             interrupt_notebook_python, restart_notebook_python, close_notebook_python,
             list_executions, cancel_execution, active_execution, export_result,
             list_notebooks, get_notebook, get_notebook_code_outputs, clear_notebook_code_outputs, notebook_output_usage, cleanup_notebook_outputs, create_notebook, rename_notebook, delete_notebook,

@@ -29,6 +29,36 @@
 .code-syntax-operator { color: var(--color-code-operator); }
 .code-syntax-comment { color: var(--color-code-comment); }
 
+.code-signature-help,
+.code-symbol-help {
+  max-inline-size: min(46ch, calc(100vw - 2 * var(--space-panel)));
+  padding: var(--space-1) var(--space-2);
+  color: var(--color-text);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.code-help-signature {
+  font: var(--font-size-code)/1.6 var(--font-family-code);
+}
+
+.code-help-signature [aria-current="true"] {
+  color: var(--color-code-selection-text);
+  background: var(--color-code-selection);
+  border-radius: var(--radius-small);
+  font-weight: var(--font-weight-semibold);
+}
+
+.code-help-description {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  overflow: hidden;
+  margin: var(--space-1) 0 0;
+  color: var(--color-text-secondary);
+  font: var(--font-size-secondary)/1.5 var(--font-family-ui);
+}
+
 .code-completion-icon {
   flex: none;
   width: var(--icon-size-small);

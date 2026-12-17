@@ -42,7 +42,11 @@ def _dataforge_register_completion(shell):
     # Bind these before user cells can shadow names. Only raw dictionaries and
     # exact native descriptors are used during lookup.
     object_type, string_type, dictionary_type, list_type = type, str, dict, list
-    make_set, failure_type = set, Exception
+    tuple_type, make_set, failure_type = tuple, set, Exception
+    function_type, bound_method_type = types.FunctionType, types.MethodType
+    static_method_type, class_method_type = staticmethod, classmethod
+    native_docs_types = (types.BuiltinFunctionType, types.MethodDescriptorType,
+                         types.ClassMethodDescriptorType, types.WrapperDescriptorType)
     type_fields = type.__dict__["__dict__"].__get__
     class_mro = type.__dict__["__mro__"].__get__
     module_type = types.ModuleType
@@ -185,10 +189,100 @@ def _dataforge_register_completion(shell):
                     break
         return items
 
+    def function_parameters(function, bound):
+        code = function.__code__
+        positional = code.co_argcount
+        positional_only = code.co_posonlyargcount
+        keywords_only = code.co_kwonlyargcount
+        variadic = positional + keywords_only
+        parameter_count = variadic + (1 if code.co_flags & 4 else 0) + (1 if code.co_flags & 8 else 0)
+        if parameter_count > 32 or code.co_nlocals > 4096:
+            return None
+        names = code.co_varnames
+        defaults = function.__defaults__
+        optional_positional = size(defaults) if object_type(defaults) is tuple_type else 0
+        keyword_defaults = function.__kwdefaults__
+
+        def parameter(index, kind, optional=False):
+            return {"name": names[index], "kind": kind, "optional": optional}
+
+        args = [
+            parameter(index, "positional_only" if index < positional_only else "positional_or_keyword",
+                      index >= positional - optional_positional)
+            for index in iterate_range(1 if bound else 0, positional)
+        ]
+        if code.co_flags & 4:
+            args.append(parameter(variadic, "var_positional"))
+            variadic += 1
+        for index in iterate_range(positional, positional + keywords_only):
+            has_default = object_type(keyword_defaults) is dictionary_type and field_of(keyword_defaults, names[index]) is not missing
+            args.append(parameter(index, "keyword_only", has_default))
+        if code.co_flags & 8:
+            args.append(parameter(variadic, "var_keyword"))
+        return None if any_items(not name_ok(arg["name"], False) for arg in args) else args
+
+    def symbol_info(target, name):
+        if object_type(user_names) is not dictionary_type:
+            return None
+        value = field_of(user_names, name if target is None else target)
+        if value is missing:
+            return None
+        bound = False
+        if target is not None:
+            value_type = object_type(value)
+            if value_type is module_type:
+                value = field_of(module_fields(value), name)
+            else:
+                is_class = any_items(base is object_type for base in class_mro(value_type))
+                value = raw_member(value if is_class else value_type, name)
+                descriptor_type = object_type(value)
+                if descriptor_type is static_method_type or descriptor_type is class_method_type:
+                    bound = descriptor_type is class_method_type
+                    value = value.__func__
+                elif descriptor_type is function_type:
+                    bound = not is_class
+
+        value_type = object_type(value)
+        parameters = None
+        if value_type is bound_method_type:
+            value = value.__func__
+            value_type = object_type(value)
+            bound = True
+        if value_type is function_type:
+            parameters = function_parameters(value, bound)
+            doc = value.__doc__
+        elif any_items(value_type is kind for kind in native_docs_types):
+            doc = value.__doc__
+        elif value_type is module_type:
+            doc = field_of(module_fields(value), "__doc__")
+        elif any_items(base is object_type for base in class_mro(value_type)):
+            doc = field_of(type_fields(value), "__doc__")
+        else:
+            # A present top-level binding can shadow a curated built-in.
+            return {"name": name, "parameters": None, "documentation": None} if target is None else None
+
+        documentation = None
+        if object_type(doc) is string_type:
+            # Normalize only exact strings and keep a printable wire excerpt.
+            excerpt = " ".join(doc[:512].split())
+            if excerpt and excerpt.isprintable():
+                documentation = excerpt
+        if parameters is None and documentation is None:
+            return None
+        return {"name": name, "parameters": parameters, "documentation": documentation}
+
     def complete(comm, message):
         try:
             data = message["content"]["data"]
-            mode, target, prefix = data["mode"], data["target"], data["prefix"]
+            mode, target = data["mode"], data["target"]
+            if mode == "symbol":
+                name = data["name"]
+                if not name_ok(name, False) or (target is not None and not name_ok(target, False)):
+                    comm.send({"status": "unavailable", "symbol": None})
+                    return
+                comm.send({"status": "completed", "symbol": symbol_info(target, name)})
+                return
+            prefix = data["prefix"]
             if (mode not in ("names", "members", "columns") or
                     not (target is None if mode == "names" else name_ok(target, False)) or
                     object_type(prefix) is not string_type or size(prefix) > 255 or
@@ -542,6 +636,25 @@ def install_completion():
     return False
 
 
+def completion_identifier(name):
+    return (type(name) is str and len(name) <= COMPLETION_NAME_BYTES and name.isidentifier()
+            and len(name.encode("utf-8")) <= COMPLETION_NAME_BYTES)
+
+
+def valid_symbol(symbol, name):
+    if type(symbol) is not dict or symbol.keys() != {"name", "parameters", "documentation"} or symbol["name"] != name:
+        return False
+    parameters, doc = symbol["parameters"], symbol["documentation"]
+    if doc is not None and (type(doc) is not str or len(doc) > 512 or not doc.isprintable()):
+        return False
+    return parameters is None or (type(parameters) is list and len(parameters) <= 32 and all(
+        type(parameter) is dict and parameter.keys() == {"name", "kind", "optional"}
+        and completion_identifier(parameter["name"]) and type(parameter["optional"]) is bool
+        and parameter["kind"] in ("positional_only", "positional_or_keyword", "var_positional", "keyword_only", "var_keyword")
+        for parameter in parameters
+    ))
+
+
 def complete_kernel(command):
     response = {"id": command["id"], "status": "unavailable", "items": []}
     if running.is_set():
@@ -552,14 +665,19 @@ def complete_kernel(command):
 
     target = command.get("target")
     mode = command.get("mode")
-    prefix = command.get("prefix")
-    if (mode not in ("names", "members", "columns") or
-            not (target is None if mode == "names" else type(target) is str and
-                 len(target) <= COMPLETION_NAME_BYTES and target.isidentifier() and
-                 len(target.encode("utf-8")) <= COMPLETION_NAME_BYTES) or
-            type(prefix) is not str or len(prefix) > COMPLETION_NAME_BYTES or
-            len(prefix.encode("utf-8")) > COMPLETION_NAME_BYTES):
-        return response
+    if mode == "symbol":
+        name = command.get("name")
+        if not completion_identifier(name) or (target is not None and not completion_identifier(target)):
+            return response
+        request = {"target": target, "mode": mode, "name": name}
+    else:
+        prefix = command.get("prefix")
+        if (mode not in ("names", "members", "columns") or
+                not (target is None if mode == "names" else completion_identifier(target)) or
+                type(prefix) is not str or len(prefix) > COMPLETION_NAME_BYTES or
+                len(prefix.encode("utf-8")) > COMPLETION_NAME_BYTES):
+            return response
+        request = {"target": target, "mode": mode, "prefix": prefix}
 
     # Each comm is single-use. A late event from a timed out request is ignored.
     comm_id = uuid.uuid4().hex
@@ -567,7 +685,7 @@ def complete_kernel(command):
         message = client.session.msg("comm_open", content={
             "comm_id": comm_id,
             "target_name": COMPLETION_TARGET,
-            "data": {"target": target, "mode": mode, "prefix": prefix},
+            "data": request,
         })
         message_id = message["header"]["msg_id"]
         client.shell_channel.send(message)
@@ -583,6 +701,11 @@ def complete_kernel(command):
                 break
             if event_type == "comm_msg":
                 data = content.get("data", {})
+                if mode == "symbol" and data.get("status") == "completed":
+                    symbol = data.get("symbol")
+                    if symbol is None or valid_symbol(symbol, name):
+                        response.update(status="completed", symbol=symbol)
+                    break
                 items = data.get("items")
                 if data.get("status") == "completed" and type(items) is list and len(items) <= COMPLETION_LIMIT:
                     response["status"] = "completed"

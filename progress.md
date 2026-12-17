@@ -1,5 +1,23 @@
 ﻿# DataForge progress
 
+## Notebook completion idle timeout (2026-12-16)
+
+The shared SQL and Python completion menu closes after five seconds of inactivity. Typing or changing the highlighted suggestion resets the timer. Escape, leaving the editor, and invalidated completion contexts still dismiss the list. `node apps/desktop/tests/notebook-editor.cjs --python-completion-only` passed, including an idle timeout regression case that navigates the list and then accepts a suggestion after reopening it.
+
+## Phase 10 function signatures and documentation (2026-12-16)
+
+The Notebook shows compact signatures for supported Python and DuckDB functions and highlights the current positional or keyword parameter. Nested calls use the innermost supported call context. The selected completion can show documentation, and Alt+I or hover inspects supported symbols. Ctrl+Shift+Space requests signature help. Escape dismisses visible assistance before leaving the editor. The tooltips reuse the CodeMirror completion palette and current cell layout.
+
+DuckDB uses a curated catalog of documented local functions. Python reuses the fixed Jupyter comm for bounded metadata from direct symbols in the active idle kernel. Ordinary Python functions supply parameter names and kinds, optionality, and a plain-text documentation excerpt. Dynamic properties, arbitrary expressions, imports, and package-dependent signature inference stay outside the lookup path. The renderer keeps local help available and discards replies from a changed editor or kernel. On Windows, the host streams the embedded bridge over the existing process pipe to avoid the command-line length limit.
+
+`node apps/desktop/tests/language-help.cjs` passed parser and signature checks, including nested and qualified calls, quoted and commented text, keyword arguments, and variadic parameters. The local fixture completed 500 cached lookups in 19.1 ms. `node apps/desktop/tests/python-completion.cjs` and `node apps/desktop/tests/sql-completion.cjs` also passed.
+
+`python apps/desktop/tests/python-completion-kernel.py` passed against the same disposable Python environment listed below. It covered accurate signatures, property and dynamic lookup isolation, busy and restarted kernels, shadowed built-ins, and unchanged execution history. Warm bridge inspection measured 2.2 ms median and 4.0 ms maximum across 12 requests. From `apps/desktop/src-tauri`, `cargo test --locked --offline --lib python_kernel::tests -- --test-threads=1` passed all eight tests with `DATAFORGE_TEST_PYTHON` set. From `apps/desktop`, `npm.cmd run build -- --configLoader runner` passed its checks, TypeScript, and the production build.
+
+`node apps/desktop/tests/notebook-editor.cjs --language-help-only` passed at 900 × 600. It verified nested Python and DuckDB calls, active positional and keyword parameters, keyboard and pointer inspection, completion documentation, Escape dismissal, Ctrl+Enter persistence, busy fallback, stale-generation rejection, and temporary light and custom palettes without focus loss. Explicit inspection measured 107.9 ms median over five browser fixture samples including DevTools polling. The `--python-completion-only`, `--sql-completion-only` and `--interactions-only` browser fixtures also passed.
+
+Native WebView2 159 at 900 × 600 passed against a real IPython kernel. The debug executable built with `npm.cmd run tauri:build -- --debug --no-bundle --config .phase10-signatures-build.tmp.json`. The temporary runner override was removed. The smoke test loaded a function with one explicit Run, verified its active parameter, documentation, and a live palette change, then used the existing shortcut to persist the edited call to SQLite. Execution history contained only the explicit Run.
+
 ## Phase 10 local Python autocomplete (2026-12-16)
 
 Python Code cells now complete keywords, built-ins, and local bindings through the existing CodeMirror menu. An idle, matching IPython kernel can add loaded names, modules, direct methods and properties, and safe string DataFrame columns. Rows distinguish those kinds with the same Notebook theme roles. Ctrl+Space, arrow keys, Enter, and Escape follow the SQL completion behavior. Function signatures and documentation remain scheduled separately.

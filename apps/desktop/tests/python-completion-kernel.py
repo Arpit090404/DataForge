@@ -45,6 +45,10 @@ def run():
             result = expect(send("complete_v1", mode=mode, target=target, prefix=prefix), status)
             return {item["name"]: item["kind"] for item in result["items"]}
 
+        def symbol(name, target=None, status="completed"):
+            result = expect(send("complete_v1", mode="symbol", target=target, name=name), status)
+            return result.get("symbol")
+
         try:
             expect("ready", "ready", timeout=25)
             assert complete("columns", "unbound") == {}
@@ -77,11 +81,23 @@ class Probe(metaclass=ProbeMeta):
     def declared_property(self):
         calls.append("property")
         return 1
-    def declared_method(self):
+    def declared_method(self, count=1):
+        """Count records in the probe."""
         calls.append("method")
+
+    @classmethod
+    def class_method(cls, batch):
+        """Class-level operation."""
+        calls.append("class method")
+
+    @staticmethod
+    def static_method(item):
+        """Static operation."""
+        calls.append("static method")
 
 probe = Probe()
 loaded_value = 42
+round = loaded_value
 trap_module = types.ModuleType("inert_fixture")
 trap_module.visible = 1
 def module_getattr(name):
@@ -95,6 +111,12 @@ class Label:
     def __str__(self):
         calls.append("label str")
         return "label"
+def supported(positional, /, ordinary=Label(), *values, named=Label(), **flags):
+    """Summarize the requested values.
+    The returned text is local documentation."""
+    calls.append("function")
+
+bound = probe.declared_method
 frame = pd.DataFrame([[17, 23, 91, 4]], columns=['amount', 'Gross total', 'Quarter "Q1"', Label()])
 class FrameSubclass(pd.DataFrame):
     @property
@@ -133,11 +155,35 @@ calls.clear()
             assert complete("columns", "frame", "Quarter") == {'Quarter "Q1"': "column"}
             assert complete("columns", "subframe") == {}
             assert complete("members", "probe.declared_property", status="unavailable") == {}
+            help_data = symbol("supported")
+            assert help_data == {
+                "name": "supported",
+                "parameters": [
+                    {"name": "positional", "kind": "positional_only", "optional": False},
+                    {"name": "ordinary", "kind": "positional_or_keyword", "optional": True},
+                    {"name": "values", "kind": "var_positional", "optional": False},
+                    {"name": "named", "kind": "keyword_only", "optional": True},
+                    {"name": "flags", "kind": "var_keyword", "optional": False},
+                ],
+                "documentation": "Summarize the requested values. The returned text is local documentation.",
+            }, help_data
+            assert symbol("declared_method", "probe")["parameters"] == [
+                {"name": "count", "kind": "positional_or_keyword", "optional": True},
+            ]
+            assert symbol("declared_method", "Probe")["parameters"][0]["name"] == "self"
+            assert symbol("class_method", "Probe")["parameters"][0]["name"] == "batch"
+            assert symbol("static_method", "probe")["parameters"][0]["name"] == "item"
+            assert symbol("bound")["documentation"] == "Count records in the probe."
+            assert "square root" in symbol("sqrt", "math")["documentation"]
+            assert symbol("round") == {"name": "round", "parameters": None, "documentation": None}
+            assert symbol("declared_property", "probe") is None
+            assert symbol("not_exported", "trap_module") is None
+            assert symbol("declared_method", "probe()", status="unavailable") is None
 
             timings = []
             for _ in range(12):
                 start = perf_counter()
-                assert complete("members", "frame", "am") == {"amount": "column"}
+                assert symbol("supported") == help_data
                 timings.append((perf_counter() - start) * 1000)
             inspected = execute("del list, set, type, Exception; print(calls)")
             assert inspected["count"] == 3 and inspected["outputs"][0]["text"].strip() == "[]", inspected
@@ -145,17 +191,19 @@ calls.clear()
             busy = send("execute", workdir=scratch, inputs=[], code="import time; time.sleep(0.5)")
             pending = send("complete_v1", mode="names", target=None, prefix="")
             expect(pending, "busy")
+            assert symbol("supported", status="busy") is None
             expect(busy, "succeeded")
 
             execute("get_ipython().kernel.comm_manager.targets.pop('dataforge_completion_v1', None);")
             assert complete("names", status="unavailable") == {}
             expect(send("restart"), "restarted", timeout=25)
             assert complete("names", prefix="loaded") == {}
+            assert symbol("supported") is None
             refreshed = execute("new_binding = True")
             assert refreshed["count"] == 1, refreshed
             assert complete("names", prefix="new_") == {"new_binding": "variable"}
-            print("Python kernel completion passed accuracy, hook isolation, busy, unsupported, restart, and history checks")
-            print(f"Warm bridge latency over {len(timings)} requests was {median(timings):.1f} ms median and {max(timings):.1f} ms maximum.")
+            print("Python kernel completion and signature inspection passed accuracy, hook isolation, busy, unsupported, restart, and history checks")
+            print(f"Warm signature inspection latency over {len(timings)} requests was {median(timings):.1f} ms median and {max(timings):.1f} ms maximum.")
         finally:
             send("shutdown")
             process.wait(timeout=10)

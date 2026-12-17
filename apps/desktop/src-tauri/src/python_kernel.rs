@@ -23,6 +23,7 @@ struct BridgeReply {
     version: u32, id: String, status: String, count: Option<u64>, outputs: Option<Vec<PythonOutput>>,
     kind: Option<String>, name: Option<String>, publications: Option<Vec<PythonPublication>>,
     items: Option<serde_json::Value>,
+    symbol: Option<serde_json::Value>,
 }
 #[derive(Serialize, Deserialize)]
 struct PythonPublication { name: String, columns: Vec<crate::analytics::ResultColumn>, rows: Vec<Vec<Option<String>>> }
@@ -57,6 +58,19 @@ struct CompletionItem { name: String, kind: CompletionKind }
 
 #[derive(Default, Serialize)]
 pub(super) struct PythonCompletion { generation: Option<String>, items: Vec<CompletionItem> }
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum PythonParameterKind { PositionalOnly, PositionalOrKeyword, VarPositional, KeywordOnly, VarKeyword }
+
+#[derive(Deserialize, Serialize)]
+struct PythonParameter { name: String, kind: PythonParameterKind, optional: bool }
+
+#[derive(Deserialize, Serialize)]
+struct PythonSymbol { name: String, parameters: Option<Vec<PythonParameter>>, documentation: Option<String> }
+
+#[derive(Default, Serialize)]
+pub(super) struct PythonSymbolResult { generation: Option<String>, symbol: Option<PythonSymbol> }
 
 struct Session {
     notebook: String, project: PathBuf, environment: PythonEnvironment,
@@ -110,7 +124,9 @@ fn hidden_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
 }
 fn command(path: &Path) -> Command {
     let mut command = hidden_command(path);
-    command.args(["-u", "-c", BRIDGE]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    // Keep the embedded bridge off the command line, which Windows limits to 32,767 characters.
+    let bootstrap = format!("import sys; exec(compile(sys.stdin.buffer.read({}), '<dataforge-bridge>', 'exec'))", BRIDGE.len());
+    command.args(["-u", "-c", &bootstrap]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
     command
 }
 fn reply(reader: &mut BufReader<ChildStdout>) -> Result<BridgeReply> {
@@ -235,8 +251,13 @@ impl PythonKernels {
         if let Some(old) = slot.take() { old.close(); }
         let environment = inspect(python)?;
         let mut child = command(Path::new(python)).spawn().map_err(|_| kernel_error("Python kernel could not start."))?;
-        let input = child.stdin.take().ok_or_else(|| kernel_error("Python kernel input is unavailable."))?;
+        let mut input = child.stdin.take().ok_or_else(|| kernel_error("Python kernel input is unavailable."))?;
         let output = child.stdout.take().ok_or_else(|| kernel_error("Python kernel output is unavailable."))?;
+        if input.write_all(BRIDGE.as_bytes()).is_err() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(kernel_error("Python kernel bridge could not be loaded."));
+        }
         let mut reader = BufReader::new(output);
         let ready = reply(&mut reader)?;
         if ready.status != "ready" { return Err(kernel_error("Python kernel did not become ready.")); }
@@ -286,7 +307,43 @@ impl PythonKernels {
             CompletionMode::Columns => valid_column(prefix),
             _ => prefix.is_empty() || valid_identifier(prefix),
         };
-        if !target_valid || !prefix_valid || notebook.len() > 128 || python.len() > 32_768 { return None; }
+        if !target_valid || !prefix_valid { return None; }
+        let reply = self.request_metadata(project, notebook, python, generation, serde_json::json!({
+            "mode":mode, "target":target, "prefix":prefix,
+        }))?;
+        let mut items: Vec<CompletionItem> = serde_json::from_value(reply.items?).ok()?;
+        if items.len() > MAX_COMPLETION_ITEMS { return None; }
+        items.retain(|item| match item.kind {
+            CompletionKind::Column => !item.name.is_empty() && valid_column(&item.name),
+            _ => valid_identifier(&item.name),
+        });
+        Some(PythonCompletion { generation: Some(generation.to_string()), items })
+    }
+
+    pub(super) fn symbol(
+        &self, project: &ProjectSession, notebook: &str, python: &str, generation: Uuid,
+        target: Option<&str>, name: &str,
+    ) -> PythonSymbolResult {
+        if !valid_identifier(name) || target.is_some_and(|value| !valid_identifier(value)) {
+            return PythonSymbolResult::default();
+        }
+        let Some(reply) = self.request_metadata(project, notebook, python, generation, serde_json::json!({
+            "mode":"symbol", "target":target, "name":name,
+        })) else { return PythonSymbolResult::default(); };
+        let symbol = reply.symbol.and_then(|raw| serde_json::from_value::<PythonSymbol>(raw).ok())
+            .filter(|symbol| symbol.name == name
+                && symbol.parameters.as_ref().is_none_or(|args| args.len() <= 32
+                    && args.iter().all(|arg| valid_identifier(&arg.name)))
+                && symbol.documentation.as_ref().is_none_or(|doc| doc.len() <= 2048
+                    && !doc.chars().any(char::is_control)));
+        PythonSymbolResult { generation: Some(generation.to_string()), symbol }
+    }
+
+    fn request_metadata(
+        &self, project: &ProjectSession, notebook: &str, python: &str, generation: Uuid,
+        mut request: serde_json::Value,
+    ) -> Option<BridgeReply> {
+        if notebook.len() > 128 || python.len() > 32_768 { return None; }
         drop(project.guard().ok()?);
         let slot = self.0.try_lock().ok()?;
         let session = slot.as_ref().filter(|session|
@@ -303,22 +360,16 @@ impl PythonKernels {
         if session.completion_pending.swap(true, Ordering::AcqRel) { return None; }
         let id = format!("{COMPLETION_ID_PREFIX}{}", Uuid::new_v4());
         let deadline = Instant::now() + COMPLETION_REPLY_TIMEOUT;
-        if send(&session, serde_json::json!({
-            "version":3, "action":"complete_v1", "id":id, "mode":mode, "target":target, "prefix":prefix
-        })).is_err() {
+        request["version"] = serde_json::json!(3);
+        request["action"] = serde_json::json!("complete_v1");
+        request["id"] = serde_json::json!(id);
+        if send(&session, request).is_err() {
             session.completion_pending.store(false, Ordering::Release);
             return None;
         }
         let reply = response(&output, &id, Some(deadline)).ok()??;
         drop(output);
         if reply.status != "completed" { return None; }
-        let mut items: Vec<CompletionItem> = serde_json::from_value(reply.items?).ok()?;
-        if items.len() > MAX_COMPLETION_ITEMS { return None; }
-        items.retain(|item| match item.kind {
-            CompletionKind::Column => !item.name.is_empty() && valid_column(&item.name),
-            _ => valid_identifier(&item.name),
-        });
-
         // Release the wire before checking ownership so restart and close can take precedence.
         drop(project.guard().ok()?);
         let slot = self.0.try_lock().ok()?;
@@ -326,7 +377,7 @@ impl PythonKernels {
             || session.running.load(Ordering::Acquire) || session.generation()? != generation {
             return None;
         }
-        Some(PythonCompletion { generation: Some(generation.to_string()), items })
+        Some(reply)
     }
 
     pub(super) fn close(&self) {
@@ -783,7 +834,8 @@ class Probe:
     def __dir__(self):
         hooks.append("dir")
         return []
-    def count(self):
+    def count(self, amount=1):
+        """Count a probe value."""
         hooks.append("count")
     @property
     def cost(self):
@@ -816,6 +868,15 @@ frame = pd.DataFrame({"Order total": [1], "quantity": [2]})
         contains(query(old_generation, CompletionMode::Members, Some("probe"), "co"), "cost", CompletionKind::Property);
         contains(query(old_generation, CompletionMode::Columns, Some("frame"), "Order "), "Order total", CompletionKind::Column);
 
+        let symbol = |generation, target, name| kernels.symbol(&project, notebook_id, &python, generation, target, name);
+        let inspected = serde_json::to_value(symbol(old_generation, Some("probe"), "count")).unwrap();
+        assert_eq!(inspected, serde_json::json!({
+            "generation": old_generation.to_string(),
+            "symbol": {"name":"count", "documentation":"Count a probe value.",
+                "parameters":[{"name":"amount", "kind":"positional_or_keyword", "optional":true}]},
+        }));
+        assert!(symbol(old_generation, Some("probe"), "cost").symbol.is_none());
+        assert!(symbol(old_generation, Some("probe.count()"), "cost").generation.is_none());
         assert!(query(old_generation, CompletionMode::Members, Some("probe.count()"), "").items.is_empty());
         assert!(kernels.complete(&project, "other-notebook", &python, old_generation, CompletionMode::Names, None, "").generation.is_none());
         assert!(kernels.complete(&project, notebook_id, "other-python", old_generation, CompletionMode::Names, None, "").generation.is_none());
@@ -838,6 +899,7 @@ frame = pd.DataFrame({"Order total": [1], "quantity": [2]})
                 std::thread::sleep(Duration::from_millis(10));
             };
             assert!(query(current, CompletionMode::Names, None, "completion_").generation.is_none());
+            assert!(symbol(current, Some("probe"), "count").generation.is_none());
             assert_eq!(execution.join().unwrap().status, "succeeded");
         });
         assert!(query(old_generation, CompletionMode::Names, None, "").generation.is_none());
@@ -845,6 +907,8 @@ frame = pd.DataFrame({"Order total": [1], "quantity": [2]})
         let restarted = Uuid::parse_str(&kernels.status(notebook_id).generation.unwrap()).unwrap();
         assert_ne!(restarted, old_generation);
         assert!(query(restarted, CompletionMode::Names, None, "completion_").items.is_empty());
+        assert!(symbol(old_generation, Some("probe"), "count").generation.is_none());
+        assert!(symbol(restarted, Some("probe"), "count").symbol.is_none());
         assert_eq!(db(path).unwrap().query_row("SELECT COUNT(*) FROM executions", [], |row| row.get::<_, i64>(0)).unwrap(), 2);
         project.close().unwrap();
         assert!(query(restarted, CompletionMode::Names, None, "").generation.is_none());

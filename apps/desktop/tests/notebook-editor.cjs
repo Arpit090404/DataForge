@@ -123,6 +123,16 @@ async function inspect() {
     console.log('Notebook SQL completion, theme, refresh, stale response and keyboard checks passed.');
   };
   if (sqlCompletionOnly) return sqlFixture();
+  if (process.argv.includes('--language-help-only')) {
+    await call('Emulation.setDeviceMetricsOverride', { width: 900, height: 600, deviceScaleFactor: 1, mobile: false });
+    await loadDocument('Page.navigate', { url: fixture + '?language-help' });
+    await openNotebook();
+    await selectCell(0);
+    await frames();
+    await verifyLanguageHelp({ call, evaluate, press, insertText, frames, editor, selectCell });
+    console.log('Notebook Python and DuckDB signature help, documentation, keys, theme and stale replies passed.');
+    return;
+  }
   if (process.argv.includes('--python-completion-only')) {
     await call('Emulation.setDeviceMetricsOverride', { width: 900, height: 600, deviceScaleFactor: 1, mobile: false });
     await loadDocument('Page.navigate', { url: fixture + '?python-completion' });
@@ -380,6 +390,14 @@ async function verifyPythonCompletion({ evaluate, press, insertText, getText, fr
   await replace('pri');
   await start();
   await has('print');
+  await pause(3000);
+  assert.ok(await evaluate('!!' + menu), 'Completion closed before five seconds of idle time');
+  await selectOption();
+  await pause(3000);
+  assert.ok(await evaluate('!!' + menu), 'Selecting a suggestion should reset the idle timeout');
+  await waitFor(() => evaluate('!' + menu), 'Completion did not close after five seconds of idle time');
+  await start();
+  await has('print');
   await selectOption();
   await press('Enter', 13);
   assert.equal(await getText(), 'print');
@@ -474,6 +492,162 @@ async function verifyPythonCompletion({ evaluate, press, insertText, getText, fr
   await press('Escape', 27);
   await waitFor(() => evaluate('!(' + editor + ')'), 'Escape did not return to Notebook command mode');
 }
+
+async function verifyLanguageHelp({ call, evaluate, press, insertText, frames, editor, selectCell }) {
+  const signature = 'document.querySelector(".code-signature-help")';
+  const symbol = 'document.querySelector(".cm-tooltip.code-symbol-help, .cm-tooltip-hover .code-symbol-help")';
+  const completionDoc = 'document.querySelector(".cm-completionInfo .code-symbol-help")';
+  const current = () => evaluate(signature + '?.querySelector("[aria-current=true]")?.textContent ?? ""');
+  const signatureIncludes = text => waitFor(() => evaluate(signature + '?.textContent.includes(' + JSON.stringify(text) + ') ?? false'), 'Missing signature for ' + text);
+  const currentMatches = pattern => waitFor(async () => pattern.test(await current()), 'Signature did not highlight ' + pattern);
+  const explicitInspect = () => press('i', 73, 1);
+  const explicitSignature = () => press(' ', 32, 10);
+  const setRuntime = async (status, generation = null) => {
+    await evaluate('notebookEditorFixture.setKernel(' + JSON.stringify(status) + ',' + JSON.stringify(generation) + ')');
+    await waitFor(() => evaluate('document.querySelector(".notebook-kernel-status")?.dataset.status === ' + JSON.stringify(status)), 'Kernel status did not advance');
+  };
+  const replace = async text => {
+    await evaluate('(' + editor + ').focus()');
+    await press('a', 65, 2);
+    await insertText(text);
+    await frames();
+  };
+
+  await replace('round(');
+  await signatureIncludes('round');
+  await currentMatches(/number/i);
+  await insertText('1.25, ');
+  await currentMatches(/ndigits/i);
+  await replace('round(abs(');
+  await signatureIncludes('abs');
+  await currentMatches(/\bx\b|number/i);
+  await insertText('-1), ');
+  await signatureIncludes('round');
+  await currentMatches(/ndigits/i);
+  await pause(200);
+  await press('Escape', 27);
+  const dismissed = await evaluate('({ signature: !!' + signature + ', editing: !!(' + editor + '), popup: !!document.querySelector(".cm-tooltip-autocomplete") })');
+  assert.deepEqual(dismissed, { signature: false, editing: true, popup: false }, 'Escape should dismiss signature help and keep edit mode');
+  await explicitSignature();
+  await signatureIncludes('round');
+
+  const rgb = hex => 'rgb(' + [1, 3, 5].map(offset => parseInt(hex.slice(offset, offset + 2), 16)).join(', ') + ')';
+  const paletteKeys = ['--color-surface-elevated', '--color-text', '--color-text-secondary', '--color-code-selection', '--color-code-selection-text'];
+  for (const palette of [
+    ['#eef3fa', '#182548', '#32436a', '#354879', '#f3f5fd'],
+    ['#192e28', '#e8fcf1', '#c5e5db', '#b9f0d8', '#183029'],
+  ]) {
+    const entries = paletteKeys.map((key, index) => [key, palette[index]]);
+    await evaluate('(' + JSON.stringify(entries) + ').forEach(([key, value]) => document.documentElement.style.setProperty(key, value))');
+    const colors = await evaluate(`(() => {
+      const tooltip = ${signature};
+      const parameter = tooltip.querySelector('[aria-current=true]');
+      return [
+        getComputedStyle(tooltip).backgroundColor,
+        getComputedStyle(tooltip).color,
+        getComputedStyle(parameter).backgroundColor,
+        getComputedStyle(parameter).color,
+      ];
+    })()`);
+    assert.deepEqual(colors, [palette[0], palette[1], palette[3], palette[4]].map(rgb));
+    assert.equal(await evaluate('document.activeElement === (' + editor + ')'), true);
+    await currentMatches(/ndigits/i);
+  }
+  await press('Escape', 27);
+  await replace('rou');
+  await press(' ', 32, 2);
+  await waitFor(() => evaluate('!!document.querySelector(".cm-tooltip-autocomplete")'), 'Python completion menu did not open');
+  await pause(85);
+  await press('ArrowDown', 40);
+  await waitFor(() => evaluate('!!' + completionDoc + '?.textContent.includes("round")'), 'Selected round completion did not show its documentation');
+  await press('Escape', 27);
+  await waitFor(() => evaluate('!document.querySelector(".cm-tooltip-autocomplete") && !!(' + editor + ')'), 'Escape did not dismiss completion documentation and menu');
+
+  assert.equal(await evaluate('notebookEditorFixture.calls.some(call => call.command === "notebook_python_symbol_v1")'), false,
+    'Static help must leave a stopped kernel alone');
+  await setRuntime('idle', 'first');
+  await replace('model.fit(features, weight=');
+  await signatureIncludes('fit');
+  await currentMatches(/weight/i);
+  await replace('model.fit');
+  const samples = [];
+  for (let round = 0; round < 5; round += 1) {
+    const start = performance.now();
+    await evaluate(`document.activeElement?.className`).then(focus => assert.match(focus ?? '', /cm-content/, 'Editor lost focus before inspection ' + round));
+    await explicitInspect();
+    await waitFor(() => evaluate(symbol + '?.textContent.includes("Fit the fixture model") ?? false'), 'Explicit inspection did not show trusted symbol documentation').catch(async error => {
+      const diagnostics = await evaluate(`({
+        text: document.querySelector(".cm-content")?.innerText,
+        focus: document.activeElement?.className,
+        selection: [getSelection()?.anchorOffset, getSelection()?.focusOffset],
+        tooltips: Array.from(document.querySelectorAll(".cm-tooltip"), node => node.textContent),
+        requests: notebookEditorFixture.calls.filter(call => call.command === "notebook_python_symbol_v1"),
+      })`);
+      throw new Error(error.message + ' at sample ' + round + ' ' + JSON.stringify(diagnostics));
+    });
+    samples.push(performance.now() - start);
+    await press('Escape', 27);
+    await waitFor(() => evaluate('!' + symbol + ' && !!(' + editor + ')'), 'Escape did not dismiss inspection help');
+  }
+  samples.sort((a, b) => a - b);
+  console.log('Python signature inspection median ' + samples[2].toFixed(1) + ' ms over five local browser samples.');
+
+  const position = await evaluate(`(() => {
+    const line = document.querySelector(".cm-content .cm-line");
+    const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
+    let last;
+    while (walker.nextNode()) last = walker.currentNode;
+    const range = document.createRange();
+    range.setStart(last, last.length - 2);
+    range.setEnd(last, last.length - 1);
+    const rect = range.getBoundingClientRect();
+    return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+  })()`);
+  await call('Input.dispatchMouseEvent', { type: 'mouseMoved', ...position });
+  await waitFor(() => evaluate(symbol + '?.textContent.includes("Fit the fixture model") ?? false'), 'Pointer inspection did not show the symbol documentation');
+  await call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 0, y: 0 });
+  await waitFor(() => evaluate('!' + symbol), 'Pointer inspection stayed visible outside the editor');
+
+  await replace('model.pending(');
+  await waitFor(() => evaluate('notebookEditorFixture.symbolPending()'), 'The old-generation symbol request did not start');
+  await evaluate('Array.from(document.querySelectorAll("button")).find(button => button.title === "Restart Python kernel" || button.getAttribute("aria-label") === "Restart Python kernel").click()');
+  await waitFor(() => evaluate('notebookEditorFixture.observedKernelGeneration() === "second"'), 'Restart was not reflected in Notebook kernel status');
+  await replace('round(');
+  await signatureIncludes('round');
+  await evaluate('notebookEditorFixture.releaseSymbol()');
+  await frames();
+  assert.equal(await evaluate('document.body.textContent.includes("Obsolete fixture documentation.")'), false);
+  await signatureIncludes('round');
+  await setRuntime('running', 'second');
+  await replace('round(1.25, ');
+  await signatureIncludes('round');
+  await currentMatches(/ndigits/i);
+  await press('Enter', 13, 2);
+  await waitFor(() => evaluate('notebookEditorFixture.blocks[0].content.endsWith("round(1.25, ")'), 'Ctrl+Enter did not save while signature help was open');
+  assert.equal(await evaluate('!!(' + editor + ')'), true);
+  const requests = await evaluate('notebookEditorFixture.calls.filter(call => call.command === "notebook_python_symbol_v1")');
+  assert.ok(requests.length > 0);
+  for (const { args } of requests) {
+    assert.deepEqual(Object.keys(args).sort(), ['generation', 'name', 'notebookId', 'projectId', 'python', 'target']);
+    assert.equal(args.projectId, 'editor-fixture');
+    assert.equal(args.notebookId, 'study');
+  }
+  assert.equal(await evaluate('notebookEditorFixture.calls.some(call => call.command === "run_notebook_python" || call.command === "run_notebook_sql")'), false);
+
+  await selectCell(1);
+  await replace('SELECT ROUND(COALESCE(');
+  await waitFor(() => evaluate('(' + signature + '?.textContent ?? "").toLowerCase().includes("coalesce")'), 'Missing nested DuckDB signature');
+  const firstParameter = await current();
+  assert.ok(firstParameter.trim().length > 0, 'DuckDB active argument is missing');
+  await insertText('value, 0), ');
+  await waitFor(() => evaluate('(' + signature + '?.textContent ?? "").toLowerCase().includes("round")'), 'Outer DuckDB signature did not resume');
+  await currentMatches(/precision|scale|digits/i);
+  await press('Escape', 27);
+  assert.ok(await evaluate('!!(' + editor + ')'));
+  await press('Escape', 27);
+  await waitFor(() => evaluate('!(' + editor + ')'), 'Escape did not return to Notebook command mode');
+}
+
 
 async function verifyDenseNotebook(evaluate) {
   const preview = index => 'document.querySelectorAll(".notebook-code-preview pre")[' + index + ']';
