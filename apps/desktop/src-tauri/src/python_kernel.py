@@ -32,6 +32,9 @@ COMPLETION_TARGET = "dataforge_completion_v1"
 COMPLETION_TIMEOUT = 0.22
 COMPLETION_LIMIT = 64
 COMPLETION_NAME_BYTES = 255
+SUMMARY_LIMIT = 64
+SUMMARY_MAX_DIMENSIONS = 16
+SUMMARY_MAX_SAFE_INTEGER = 9_007_199_254_740_991
 COMPLETION_SETUP = r'''
 def _dataforge_register_completion(shell):
     import itertools
@@ -43,6 +46,12 @@ def _dataforge_register_completion(shell):
     # exact native descriptors are used during lookup.
     object_type, string_type, dictionary_type, list_type = type, str, dict, list
     tuple_type, make_set, failure_type = tuple, set, Exception
+    integer_type, none_type, range_type, overflow_type = int, type(None), range, OverflowError
+    simple_numbers = (bool, float, complex)
+    collection_types = (list, tuple, dict, set, frozenset, bytes, bytearray, range)
+    character_code, all_items = ord, all
+    type_name = type.__dict__["__name__"].__get__
+    hidden_summary_names = ("In", "Out", "get_ipython", "exit", "quit", "open", "dataforge")
     function_type, bound_method_type = types.FunctionType, types.MethodType
     static_method_type, class_method_type = staticmethod, classmethod
     native_docs_types = (types.BuiltinFunctionType, types.MethodDescriptorType,
@@ -271,10 +280,137 @@ def _dataforge_register_completion(shell):
             return None
         return {"name": name, "parameters": parameters, "documentation": documentation}
 
+    def variable_summary():
+        limit, scan_limit = 64, 4096
+        rows = []
+        if object_type(user_names) is not dictionary_type:
+            return None
+        array_type = loaded_type("numpy", "ndarray")
+        frame_type = loaded_type("pandas.core.frame", "DataFrame")
+        manager_type = loaded_type("pandas.core.internals.managers", "BlockManager")
+        native_manager = loaded_type("pandas._libs.internals", "BlockManager")
+        range_index = loaded_type("pandas.core.indexes.range", "RangeIndex")
+        regular_index = loaded_type("pandas.core.indexes.base", "Index")
+        backed_indexes = (
+            regular_index,
+            loaded_type("pandas.core.indexes.datetimes", "DatetimeIndex"),
+            loaded_type("pandas.core.indexes.timedeltas", "TimedeltaIndex"),
+            loaded_type("pandas.core.indexes.period", "PeriodIndex"),
+        )
+        backed_arrays = (
+            loaded_type("pandas.core.arrays.string_", "StringArray"),
+            loaded_type("pandas.core.arrays.datetimes", "DatetimeArray"),
+            loaded_type("pandas.core.arrays.timedeltas", "TimedeltaArray"),
+            loaded_type("pandas.core.arrays.period", "PeriodArray"),
+        )
+        backed_owner = loaded_type("pandas._libs.arrays", "NDArrayBacked")
+
+        def native_field(value, owner, name):
+            # Accept only the designated native descriptor, never an instance lookup,
+            # an arbitrary property, or an alias to another descriptor.
+            if not any_items(base is owner for base in class_mro(object_type(value))[:32]):
+                return missing
+            descriptor = field_of(type_fields(owner), name)
+            descriptor_type = object_type(descriptor)
+            if ((descriptor_type is getset_type or descriptor_type is member_type) and
+                    descriptor.__name__ == name and descriptor.__objclass__ is owner):
+                return descriptor_type.__get__(descriptor, value, object_type(value))
+            return missing
+
+        def stored_item(value, name):
+            descriptor = raw_member(object_type(value), "__dict__")
+            if object_type(descriptor) is not getset_type or descriptor.__name__ != "__dict__":
+                return missing
+            fields = getset_type.__get__(descriptor, value, object_type(value))
+            return field_of(fields, name) if object_type(fields) is dictionary_type else missing
+
+        def bounded_size(value):
+            try:
+                count = size(value)
+                return count if count <= 9_007_199_254_740_991 else None
+            except overflow_type:
+                return None
+
+        def array_dimensions(value):
+            if object_type(value) is not array_type:
+                return None
+            shape = native_field(value, array_type, "shape")
+            if (object_type(shape) is tuple_type and size(shape) <= 16 and
+                    all_items(object_type(axis) is integer_type and 0 <= axis <= 9_007_199_254_740_991 for axis in shape)):
+                return list_type(shape)
+            return None
+
+        def index_length(axis):
+            kind = object_type(axis)
+            if kind is range_index:
+                values = stored_item(axis, "_range")
+                return bounded_size(values) if object_type(values) is range_type else None
+            if not any_items(kind is index_type for index_type in backed_indexes):
+                return None
+            values = stored_item(axis, "_data")
+            if any_items(object_type(values) is storage_type for storage_type in backed_arrays):
+                values = native_field(values, backed_owner, "_ndarray")
+            shape = array_dimensions(values)
+            return shape[0] if shape and size(shape) == 1 else None
+
+        def frame_dimensions(value):
+            manager = stored_item(value, "_mgr")
+            if object_type(manager) is not manager_type:
+                return None
+            axes = native_field(manager, native_manager, "axes")
+            if object_type(axes) is not list_type or size(axes) != 2:
+                return None
+            columns, index = index_length(axes[0]), index_length(axes[1])
+            return [index, columns] if index is not None and columns is not None else None
+
+        def scalar_value(value, value_type):
+            if value_type is none_type:
+                return "None"
+            if value_type is integer_type:
+                return string_type(value) if integer_type.bit_length(value) <= 256 else None
+            if any_items(value_type is kind for kind in simple_numbers):
+                return string_type(value)
+            if value_type is string_type:
+                preview = "".join(
+                    "\\" + char if char in ('"', "\\") else char if char.isprintable()
+                    else "\\u%04x" % character_code(char)
+                    for char in value[:96]
+                )
+                if size(value) > 96 or size(preview) > 94:
+                    preview = preview[:93] + "…"
+                return '"' + preview + '"'
+            return None
+
+        for name, value in take(user_names.items(), scan_limit):
+            if not name_ok(name, False) or name.startswith("_") or name in hidden_summary_names:
+                continue
+            if size(rows) == limit:
+                return {"variables": rows, "truncated": True}
+            value_type = object_type(value)
+            name_of_type = type_name(value_type)
+            if not name_ok(name_of_type, True):
+                name_of_type = "object"
+            item = {"name": name, "type_name": name_of_type, "scalar": scalar_value(value, value_type),
+                    "length": None, "dimensions": None}
+            if any_items(value_type is kind for kind in collection_types):
+                item["length"] = bounded_size(value)
+            elif value_type is array_type or value_type is frame_type:
+                try:
+                    item["dimensions"] = array_dimensions(value) if value_type is array_type else frame_dimensions(value)
+                except failure_type:
+                    pass
+            rows.append(item)
+        return {"variables": rows, "truncated": size(user_names) > scan_limit}
+
     def complete(comm, message):
         try:
             data = message["content"]["data"]
-            mode, target = data["mode"], data["target"]
+            mode = data["mode"]
+            if mode == "variables":
+                summary = variable_summary()
+                comm.send({"status": "completed" if summary is not None else "unavailable", "summary": summary})
+                return
+            target = data["target"]
             if mode == "symbol":
                 name = data["name"]
                 if not name_ok(name, False) or (target is not None and not name_ok(target, False)):
@@ -655,6 +791,31 @@ def valid_symbol(symbol, name):
     ))
 
 
+def valid_summary(summary):
+    if (type(summary) is not dict or summary.keys() != {"variables", "truncated"} or
+            type(summary["truncated"]) is not bool or type(summary["variables"]) is not list or
+            len(summary["variables"]) > SUMMARY_LIMIT):
+        return False
+
+    def text(value, limit):
+        return (type(value) is str and 0 < len(value) <= limit and value.isprintable() and
+                len(value.encode("utf-8")) <= limit)
+
+    def count(value):
+        return type(value) is int and 0 <= value <= SUMMARY_MAX_SAFE_INTEGER
+
+    return all(
+        type(row) is dict and row.keys() == {"name", "type_name", "scalar", "length", "dimensions"}
+        and completion_identifier(row["name"]) and text(row["type_name"], COMPLETION_NAME_BYTES)
+        and (row["scalar"] is None or text(row["scalar"], 384))
+        and (row["length"] is None or count(row["length"]))
+        and (row["dimensions"] is None or (type(row["dimensions"]) is list
+             and len(row["dimensions"]) <= SUMMARY_MAX_DIMENSIONS and all(map(count, row["dimensions"]))))
+        and sum(row[field] is not None for field in ("scalar", "length", "dimensions")) <= 1
+        for row in summary["variables"]
+    )
+
+
 def complete_kernel(command):
     response = {"id": command["id"], "status": "unavailable", "items": []}
     if running.is_set():
@@ -665,7 +826,9 @@ def complete_kernel(command):
 
     target = command.get("target")
     mode = command.get("mode")
-    if mode == "symbol":
+    if mode == "variables":
+        request = {"mode": mode}
+    elif mode == "symbol":
         name = command.get("name")
         if not completion_identifier(name) or (target is not None and not completion_identifier(target)):
             return response
@@ -701,6 +864,11 @@ def complete_kernel(command):
                 break
             if event_type == "comm_msg":
                 data = content.get("data", {})
+                if mode == "variables":
+                    summary = data.get("summary")
+                    if data.get("status") == "completed" and valid_summary(summary):
+                        response.update(status="completed", summary=summary)
+                    break
                 if mode == "symbol" and data.get("status") == "completed":
                     symbol = data.get("symbol")
                     if symbol is None or valid_symbol(symbol, name):

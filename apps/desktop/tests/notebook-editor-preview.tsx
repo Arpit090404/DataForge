@@ -11,9 +11,10 @@ const dense = parameters.has('dense');
 const pythonCompletions = parameters.has('python-completion');
 const languageHelp = parameters.has('language-help');
 const charts = parameters.has('chart');
+const notebookSummary = parameters.has('notebook-summary');
 const sqlChart = charts && parameters.has('clear-chart-output');
 let chartOutput = sqlChart;
-const count = charts ? 2 : pythonCompletions || languageHelp ? 5 : interactions ? 199 : 200;
+const count = charts ? 2 : pythonCompletions || languageHelp || notebookSummary ? 5 : interactions ? 199 : 200;
 const chartExecution = {
   id: 'execution-sales', dataset_id: 'sales', operation_type: 'row_view', parameters: '{}', started_at: timestamp, completed_at: timestamp,
   status: 'succeeded', result_row_count: 3, error_summary: null, duckdb_version: '1.4.5', source_fingerprint: 'sales-content',
@@ -42,15 +43,20 @@ const blocks = Array.from({ length: count }, (_, index) => {
   return { id, notebook_id: 'study', position: index, kind: text && !dense ? 'markdown' : 'code', language: text && !dense ? null : language,
     content: denseSource ?? saved[id] ?? (text ? '## Study notes' : index < 2 ? source : `${source}\n${language === 'python' ? '#' : '--'} Cell ${index + 1}`),
     ...charts && (index === 0 && sqlChart ? { kind: 'code', language: 'sql', content: sql } : { kind: 'result', language: null, content: '' }),
-    execution_id: charts ? index === 0 ? sqlChart ? null : chartExecution.id : 'execution-too-large' : null, created_at: timestamp, updated_at: timestamp };
+    ...notebookSummary && index === 4 && { kind: 'result', language: null, content: '' },
+    execution_id: charts ? index === 0 ? sqlChart ? null : chartExecution.id : 'execution-too-large' :
+      notebookSummary && index === 4 ? chartExecution.id : null, created_at: timestamp, updated_at: timestamp };
 });
 let activeRun: unknown = null;
 let catalogGeneration = 0;
 let delayedSchema: (() => void) | undefined;
 let delayedPython: (() => void) | undefined;
 let delayedSymbol: (() => void) | undefined;
+let delayedSummary: (() => void) | undefined;
+let holdSummary = false;
+let summaryRevision = 0;
 let kernelStatus = pythonCompletions || languageHelp ? 'stopped' : 'idle';
-let kernelGeneration: string | null = null;
+let kernelGeneration: string | null = notebookSummary ? 'summary-first' : null;
 let observedKernelGeneration: string | null = null;
 const catalogProject = 'editor-fixture';
 const salesColumns = () => catalogGeneration === 0
@@ -58,12 +64,17 @@ const salesColumns = () => catalogGeneration === 0
   : [{ name: 'customer_id', data_type: 'BIGINT' }, { name: 'gross_revenue', data_type: 'DECIMAL(12,2)' }, { name: 'order "total"', data_type: 'DOUBLE' }];
 const title = 'Notebook editor verification';
 const summary = { id: 'study', title, updated_at: timestamp, block_count: blocks.length };
+const otherSummary = { id: 'other-study', title: 'Other notebook', updated_at: timestamp, block_count: 1 };
 const fixture = {
   calls, blocks, initialCount: count, finishSql: undefined as (() => void) | undefined,
+  finishPython: undefined as (() => void) | undefined,
   schemaPending: () => Boolean(delayedSchema),
   pythonPending: () => Boolean(delayedPython),
   symbolPending: () => Boolean(delayedSymbol),
   releaseSymbol: () => { delayedSymbol?.(); delayedSymbol = undefined; },
+  summaryPending: () => Boolean(delayedSummary),
+  holdNextSummary: () => { holdSummary = true; },
+  releaseSummary: () => { delayedSummary?.(); delayedSummary = undefined; },
   observedKernelGeneration: () => observedKernelGeneration,
   releasePython: () => { delayedPython?.(); delayedPython = undefined; },
   setKernel: (status: string, generation: string | null) => { kernelStatus = status; kernelGeneration = generation; },
@@ -74,14 +85,16 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
   async invoke(command: string, args?: Record<string, unknown>) {
     if (command !== 'notebook_python_status' && command !== 'active_execution') calls.push({ command, args });
     switch (command) {
-      case 'list_notebooks': return [summary];
-      case 'get_notebook': return structuredClone({ ...summary, created_at: timestamp, blocks });
+      case 'list_notebooks': return notebookSummary ? [summary, otherSummary] : [summary];
+      case 'get_notebook': return structuredClone(notebookSummary && args?.id === otherSummary.id ?
+        { ...otherSummary, created_at: timestamp, blocks: [{ ...blocks[2], id: 'other-cell', notebook_id: otherSummary.id, position: 0 }] } :
+        { ...summary, created_at: timestamp, blocks });
       case 'close_notebook_python': return;
       case 'notebook_output_usage': return { total_bytes: 0, reclaimable_bytes: 0, reclaimable_blobs: 0 };
       case 'list_executions': return charts ? [
         sqlChart ? { ...chartExecution, operation_type: 'sql', parameters: JSON.stringify({ code_block_id: 'cell-1', sql }) } : chartExecution,
         { ...chartExecution, id: 'execution-too-large', result_row_count: 81 },
-      ] : [];
+      ] : notebookSummary ? [chartExecution] : [];
       case 'list_audits_for_notebook_v1': return [];
       case 'get_notebook_code_outputs': return chartOutput ? [{
         block_id: 'cell-1', execution_id: chartExecution.id, kind: 'sql', code: sql, status: 'succeeded',
@@ -109,6 +122,7 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
             current: sqlChart ? chartOutput : !parameters.has('stale'), source_fingerprint: 'sales-content' } });
       case 'python_environments': return [{ path: 'fixture-python', version: '3.13' }];
       case 'notebook_python_status':
+        if (notebookSummary && args?.notebookId === otherSummary.id) return { status: 'stopped', python: null, environment: null, generation: null };
         observedKernelGeneration = kernelGeneration;
         return { status: kernelStatus, python: '3.13', environment: 'fixture-python', generation: kernelGeneration };
       case 'restart_notebook_python': kernelGeneration = 'second'; return;
@@ -143,6 +157,40 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
           ],
           documentation: args.name === 'fit' ? 'Fit the fixture model using the supplied features.' : 'Obsolete fixture documentation.',
         } };
+      }
+      case 'notebook_python_variables_v1': {
+        if (!notebookSummary || args?.projectId !== catalogProject || args.notebookId !== 'study' || args.python !== 'fixture-python') {
+          throw new Error('Unexpected Python variable scope');
+        }
+        const generation = kernelGeneration;
+        if (kernelStatus !== 'idle' || args.generation !== generation) return { generation: null, variables: [], truncated: false };
+        const waiting = holdSummary;
+        const revision = summaryRevision;
+        if (waiting) {
+          holdSummary = false;
+          await new Promise<void>(resolve => { delayedSummary = resolve; });
+        }
+        const first = waiting ? 'obsolete_summary' : generation === 'summary-second' ? 'new_generation' : revision ? 'after_execution' : 'before_execution';
+        const variables = [
+          { name: first, type_name: 'int', scalar: '42', length: null, dimensions: null },
+          { name: 'pinned_frame', type_name: 'DataFrame', scalar: null, length: null, dimensions: [12, 4] },
+          { name: 'safe_list', type_name: 'list', scalar: null, length: 7, dimensions: null },
+          ...Array.from({ length: 37 }, (_, index) => ({
+            name: 'fixture_var_' + index, type_name: 'str', scalar: '<script>literal</script>', length: null, dimensions: null,
+          })),
+        ];
+        return { generation, variables, truncated: true };
+      }
+      case 'run_notebook_python': {
+        if (!notebookSummary || args?.notebookId !== 'study') throw new Error('Unexpected fixture Python execution');
+        activeRun = args.executionId;
+        kernelStatus = 'running';
+        await new Promise<void>(resolve => { fixture.finishPython = resolve; });
+        fixture.finishPython = undefined;
+        activeRun = null;
+        summaryRevision++;
+        kernelStatus = 'idle';
+        return { execution_id: args.executionId, status: 'succeeded', count: 1, outputs: [{ kind: 'stdout', text: 'Fixture output' }], duration_ms: 2, python: '3.13' };
       }
       case 'active_execution': return activeRun;
       case 'sql_completion_catalog_v1':
