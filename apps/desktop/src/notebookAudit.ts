@@ -60,7 +60,7 @@ export function groupAuditFindings(findings: AuditFinding[]): Record<AuditOutcom
   for (const finding of findings) groups[finding.outcome].push(finding);
   return groups;
 }
-export type AuditBlock = { id: string; kind: 'code' | 'markdown' | 'result'; content: string };
+export type AuditBlock = { id: string; kind: 'code' | 'markdown' | 'result' | 'chart'; content: string };
 
 export function toggleAuditMark(ids: string[], id: string): string[] {
   return ids.includes(id) ? ids.filter(item => item !== id) : [...ids, id];

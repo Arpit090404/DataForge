@@ -1,4 +1,18 @@
-﻿# DataForge progress
+# DataForge progress
+
+## Phase 10 Notebook visualization blocks (2026-12-17)
+
+Add chart creates an adjacent Notebook cell from an eligible Result or saved SQL output. The cell uses the shared analytical renderer for bar, line, area, scatter, and donut. In-cell settings choose axes, up to five numeric series, labels, title, and legend. The Table view displays the same pinned rows and preserves their original text.
+
+Project schema 35 stores the source cell, execution, fingerprint, capture method, snapshot hash, and versioned configuration. The pin retains its identity when the source cell changes or is removed. Reopening reads the pinned bytes and checks their integrity. Where a typed result has to be replayed for explicit chart creation, the pin records that origin. A complete result must fit within 80 rows and 128 KiB. Donut charts allow up to 12 rows. Empty, partial, oversized, missing, and incompatible inputs have explicit outcomes. The visual mapping neither aggregates nor resamples the data.
+
+From `apps/desktop`, `npm.cmd run build -- --configLoader runner` passed. The Notebook Node suites for analysis, audit, filter forms, home, keys, provenance, result paging, execution sequence, Session Results, and SQL all passed. `node tests/notebook-visualization.cjs` covered supported chart mappings, repeated column names, numeric bounds, and incomplete results. `node tests/notebook-editor.cjs --chart-only` passed at 900 × 600 with multi-series SVG marks, theme changes, table access, oversize rejection, and configuration recovery after reopening. `node tests/chat-components.cjs` passed with `CHAT_FIXTURE_MODE=chart-result` and `chart-time`.
+
+From `apps/desktop/src-tauri`, `cargo test --locked --offline --lib notebook_chart::tests -- --test-threads=1` passed four tests. They covered v34 migration, saved and replayed inputs, project and Notebook binding, payload integrity and retention, rejection of partial or oversized results, and configuration validation and persistence. `cargo test --locked --offline --lib notebook::tests -- --test-threads=1` passed seven storage tests.
+
+The normal Windows release rendered real SQL-backed Notebook charts in WebView2 159 at 1440 × 900 and 900 × 600. Verification covered the bound execution, three complete rows, two scatter series and six marks, original table values, a live palette override, unchanged pinned data after editing the source, and the configuration after reopening. Empty and 81-row results were rejected before adding a chart cell. The chart actions created no additional SQL executions. The browser regression rendered marks for all five chart types. The final WebView2 smoke also verified that clearing SQL output refreshes the stale-source notice without reopening, and checked semantic tick color and display-switch spacing at both window sizes.
+
+The combined host regression `cargo test --locked --offline --lib -- --test-threads=1 migrat chart::tests notebook::tests version_one_ version_two_ version_four_` passed all 32 selected tests, including existing Chat chart validation.
 
 ## Notebook completion idle timeout (2026-12-16)
 

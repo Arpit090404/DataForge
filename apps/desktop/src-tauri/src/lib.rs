@@ -10,6 +10,8 @@ mod named_results;
 mod sql_completion;
 pub fn run_sql_worker() -> i32 { analytics::sql_worker_main() }
 mod notebook;
+mod notebook_chart;
+mod chart_validation;
 mod python_kernel;
 mod code_outputs;
 mod investigation;
@@ -19,7 +21,7 @@ mod conversation;
 #[cfg(test)]
 mod conversation_rpc;
 
-const SCHEMA_VERSION: i64 = 34;
+const SCHEMA_VERSION: i64 = 35;
 const MAX_SCAN_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_SCAN_ROWS: usize = 20_000;
 const MAX_COLUMNS: usize = 128;
@@ -100,7 +102,7 @@ fn db(project: &Path) -> Result<Connection> {
     let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))
         .map_err(|_| error("invalid_project", "Project metadata is damaged or unreadable."))?;
     if (1..SCHEMA_VERSION).contains(&version) {
-        if (24..28).contains(&version) {
+        if version < 35 {
             conn.pragma_update(None,"foreign_keys",false).map_err(|_| storage_error())?;
         }
         conn.execute_batch("BEGIN IMMEDIATE").map_err(|_| storage_error())?;
@@ -138,14 +140,18 @@ fn db(project: &Path) -> Result<Connection> {
         if current < 32 { conversation::grants::create_tables(&conn)?; }
         if current < 33 { conversation::create_lifecycle_columns(&conn)?; }
         if current < 34 { conversation::trace::create_column(&conn)?; }
-        if (24..28).contains(&current) {
+        if current < 35 {
+            notebook::migrate_v34_to_v35(&conn)?;
+            notebook_chart::create_tables(&conn)?;
+        }
+        if (24..28).contains(&current) || current == 34 {
             let damaged: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM pragma_foreign_key_check)",[],|r|r.get(0))
                 .map_err(|_| storage_error())?;
             if damaged { return Err(error("invalid_project", "The upgraded project has inconsistent references.")); }
         }
         conn.pragma_update(None, "user_version", SCHEMA_VERSION).map_err(|_| storage_error())?;
         conn.execute_batch("COMMIT").map_err(|_| storage_error())?;
-        if (24..28).contains(&current) {
+        if version < 35 {
             conn.pragma_update(None,"foreign_keys",true).map_err(|_| storage_error())?;
         }
     } else if version != SCHEMA_VERSION {
@@ -191,7 +197,9 @@ fn create_project_inner(name: &str, location: &str) -> Result<ProjectState> {
             registered_at TEXT NOT NULL, status TEXT NOT NULL);").map_err(|_| storage_error())?;
     create_analytics_tables(&conn)?;
     notebook::create_tables(&conn)?;
+    notebook::migrate_v34_to_v35(&conn)?;
     code_outputs::create_tables(&conn)?;
+    notebook_chart::create_tables(&conn)?;
     named_results::create_tables(&conn)?;
     investigation::create_tables(&conn)?;
     investigation::migrate_v8_to_v9(&conn)?;
@@ -677,6 +685,26 @@ async fn delete_block(id: String, state: State<'_, ActiveProject>) -> Result<()>
 async fn move_block(id: String, direction: String, state: State<'_, ActiveProject>) -> Result<Vec<notebook::NotebookBlock>> {
     let project = active(&state)?;
     tauri::async_runtime::spawn_blocking(move || notebook::move_block_inner(&project, &id, &direction)).await.map_err(|_| storage_error())?
+}
+#[tauri::command]
+async fn add_notebook_chart_v1(notebook_id: String, source_block_id: String, execution_id: String,
+    state: State<'_, ActiveProject>, control: State<'_, analytics::AnalyticsControl>) -> Result<notebook::NotebookBlock> {
+    let project = active(&state)?;
+    let control = control.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || notebook_chart::add(&project, &notebook_id, &source_block_id, &execution_id, &control))
+        .await.map_err(|_| storage_error())?
+}
+#[tauri::command]
+async fn get_notebook_chart_v1(notebook_id: String, block_id: String, state: State<'_, ActiveProject>) -> Result<notebook_chart::Chart> {
+    let project = active(&state)?;
+    tauri::async_runtime::spawn_blocking(move || notebook_chart::get(&project, &notebook_id, &block_id)).await.map_err(|_| storage_error())?
+}
+#[tauri::command]
+async fn save_notebook_chart_v1(notebook_id: String, block_id: String, config: notebook_chart::ChartConfig,
+    state: State<'_, ActiveProject>) -> Result<notebook_chart::Chart> {
+    let project = active(&state)?;
+    tauri::async_runtime::spawn_blocking(move || notebook_chart::save(&project, &notebook_id, &block_id, config))
+        .await.map_err(|_| storage_error())?
 }
 #[tauri::command]
 async fn get_execution_result(execution_id: String, page: Option<analytics::ResultPage>, state: State<'_, ActiveProject>, control: State<'_, analytics::AnalyticsControl>) -> Result<analytics::AnalyticsResult> {
@@ -1275,6 +1303,7 @@ pub fn run() {
             list_executions, cancel_execution, active_execution, export_result,
             list_notebooks, get_notebook, get_notebook_code_outputs, clear_notebook_code_outputs, notebook_output_usage, cleanup_notebook_outputs, create_notebook, rename_notebook, delete_notebook,
             add_block, update_block, update_result_block, delete_block, move_block, get_execution_result,
+            add_notebook_chart_v1, get_notebook_chart_v1, save_notebook_chart_v1,
             list_conversations_v1, create_conversation_v1, open_conversation_v1,
             list_conversation_proposals_v1, get_analytical_chart_v1, save_analytical_chart_v1,
             decide_conversation_proposal_v1,
@@ -1419,7 +1448,7 @@ mod tests {
         let root = fixture(); let project = create_project_inner("Legacy", root.to_str().unwrap()).unwrap();
         let conn = db(Path::new(&project.project.path)).unwrap();
         remove_investigation_v8(&conn);
-        conn.execute_batch("DROP TABLE code_execution_outputs; DROP TABLE code_output_blobs; DROP TABLE notebook_blocks; DROP TABLE notebooks; DROP TABLE representations; DROP TABLE executions; PRAGMA user_version = 1;").unwrap();
+        conn.execute_batch("DROP TABLE notebook_charts; DROP TABLE code_execution_outputs; DROP TABLE code_output_blobs; DROP TABLE notebook_blocks; DROP TABLE notebooks; DROP TABLE representations; DROP TABLE executions; PRAGMA user_version = 1;").unwrap();
         drop(conn);
         let reopened = open_project_inner(&project.project.path).unwrap();
         assert_eq!(reopened.project.id, project.project.id);
@@ -1433,7 +1462,7 @@ mod tests {
         let root = fixture(); let project = create_project_inner("Legacy2", root.to_str().unwrap()).unwrap();
         let conn = db(Path::new(&project.project.path)).unwrap();
         remove_investigation_v8(&conn);
-        conn.execute_batch("DROP TABLE code_execution_outputs; DROP TABLE code_output_blobs; DROP TABLE notebook_blocks; DROP TABLE notebooks; PRAGMA user_version = 2;").unwrap();
+        conn.execute_batch("DROP TABLE notebook_charts; DROP TABLE code_execution_outputs; DROP TABLE code_output_blobs; DROP TABLE notebook_blocks; DROP TABLE notebooks; PRAGMA user_version = 2;").unwrap();
         drop(conn);
         assert!(notebook::create_notebook_inner(Path::new(&project.project.path), "Notes").is_ok());
         let conn = db(Path::new(&project.project.path)).unwrap();
@@ -1445,7 +1474,7 @@ mod tests {
         let root=fixture(); let project=create_project_inner("Legacy4",root.to_str().unwrap()).unwrap();
         let path=Path::new(&project.project.path); let conn=db(path).unwrap();
         remove_investigation_v8(&conn);
-        conn.execute_batch("DROP TABLE code_execution_outputs; DROP TABLE code_output_blobs; PRAGMA user_version=4;").unwrap();
+        conn.execute_batch("DROP TABLE notebook_charts; DROP TABLE code_execution_outputs; DROP TABLE code_output_blobs; PRAGMA user_version=4;").unwrap();
         drop(conn);
         open_project_inner(&project.project.path).unwrap();
         let conn=db(path).unwrap();
@@ -1459,7 +1488,7 @@ mod tests {
         let path=Path::new(&project.project.path);
         let conn=db(path).unwrap();
         remove_investigation_v8(&conn);
-        conn.execute_batch("DROP TABLE code_execution_outputs; DROP TABLE code_output_blobs; DROP TABLE notebook_blocks;
+        conn.execute_batch("DROP TABLE notebook_charts; DROP TABLE code_execution_outputs; DROP TABLE code_output_blobs; DROP TABLE notebook_blocks;
             CREATE TABLE notebook_blocks (
                 id TEXT PRIMARY KEY, notebook_id TEXT NOT NULL REFERENCES notebooks(id) ON DELETE CASCADE,
                 position INTEGER NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('markdown','result')),

@@ -33,6 +33,7 @@ import { runCodeSequence, selectedCodeRange } from './notebookRun';
 import type { CodeRunStatus } from './notebookRun';
 import { filterNotebooks, sortNotebooks } from './notebookHome';
 import { describeNotebookExecution, notebookExecutionLabel, registeredSourceName } from './notebookProvenance';
+import { NotebookChartBlock } from './NotebookChartBlock';
 import { NotebookAnalysisForm } from './NotebookAnalysisForm';
 import { buildNotebookRequest, configurationFromExecution, defaultConfiguration } from './notebookAnalysis';
 import type { Column, Configuration } from './notebookAnalysis';
@@ -42,7 +43,7 @@ import { BookOpen, BookmarkCheck, Check, ChevronDown, CircleCheck, CircleX, Cloc
 
 type Execution = { id: string; dataset_id: string; operation_type: string; parameters: string; started_at: string; completed_at: string | null; status: string; result_row_count: number | null; error_summary: string | null; duckdb_version: string | null; source_fingerprint: string };
 type Result = { execution: Execution; columns: { name: string; data_type: string }[]; rows: (string | null)[][]; total_rows: number | null; has_more: boolean; restored?: boolean };
-type Block = { id: string; notebook_id: string; position: number; kind: 'markdown' | 'code' | 'result'; content: string; language: 'python' | 'sql' | null; execution_id: string | null; created_at: string; updated_at: string };
+type Block = { id: string; notebook_id: string; position: number; kind: 'markdown' | 'code' | 'result' | 'chart'; content: string; language: 'python' | 'sql' | null; execution_id: string | null; created_at: string; updated_at: string };
 type Notebook = { id: string; title: string; created_at: string; updated_at: string; blocks: Block[] };
 type Summary = { id: string; title: string; updated_at: string; block_count: number };
 const eagerCodePreviewLimit = 64 * 1024;
@@ -116,6 +117,8 @@ export function CodeGutter({ number, state, marked = false, disabled, onRun, onS
     {marked && <span className="notebook-audit-gutter-mark" role="img" aria-label="Marked for audit"><BookmarkCheck aria-hidden="true"/></span>}
   </div>;
 }
+
+const isEditableCell = (block: Block) => block.kind === 'code' || block.kind === 'markdown';
 
 function message(error: unknown) {
   if (error && typeof error === 'object' && 'message' in error && typeof error.message === 'string') return error.message;
@@ -219,6 +222,8 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
   const [analysisNotice, setAnalysisNotice] = useState('');
   const [analysisError, setAnalysisError] = useState('');
   const [analysisResult, setAnalysisResult] = useState<Result | null>(null);
+  const [chartOutputRevision, setChartOutputRevision] = useState(0);
+  const [chartFailure, setChartFailure] = useState<{ blockId: string; executionId: string; message: string } | null>(null);
   const [sqlExecutions, setSqlExecutions] = useState<Execution[]>([]);
   const [sqlResults, setSqlResults] = useState<Record<string, Result>>({});
   const [sqlResultNames, setSqlResultNames] = useState<Record<string, string>>({});
@@ -569,6 +574,7 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
   async function clearOutputs(blockId?: string) {
     if (!notebook || executionLock.current) return;
     await invoke('clear_notebook_code_outputs', { id: notebook.id, blockId: blockId ?? null });
+    setChartOutputRevision(revision => revision + 1);
     const keep = <T,>(current: Record<string, T>) => blockId ? Object.fromEntries(Object.entries(current).filter(([id]) => id !== blockId)) : {};
     setSqlResults(keep); setSqlErrors(keep); setPythonResults(keep); setPythonErrors(keep); setCellRuns(keep);
     await refreshOutputUsage();
@@ -671,7 +677,7 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
   function clearDelete() { if (deleteTimer.current) clearTimeout(deleteTimer.current); deleteTimer.current = null; setDeleteArmed(null); }
   async function saveCell(id: string) {
     const block = notebook?.blocks.find(item => item.id === id);
-    if (!block || block.kind === 'result') return;
+    if (!block || !isEditableCell(block)) return;
     const draft = drafts[id] ?? block.content;
     const language = block.kind === 'code' ? languages[id] ?? block.language : null;
     if (draft === block.content && language === block.language) return;
@@ -813,7 +819,7 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
       return;
     }
     if (!selected) return;
-    if (command === 'edit') { if (selected.kind !== 'result') setEditingId(selected.id); return; }
+    if (command === 'edit') { if (isEditableCell(selected)) setEditingId(selected.id); return; }
     if (command === 'prev' || command === 'next') { const next = notebook.blocks[index + (command === 'prev' ? -1 : 1)]; if (next) { select(next.id); focusCell(next.id); } return; }
     if (command === 'above' || command === 'below') { void action(() => insert('markdown', selected.id, command === 'above' ? 'before' : 'after')); return; }
     if (command === 'delete') armDelete(selected.id, event.repeat);
@@ -821,7 +827,7 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
   function onCellClick(event: MouseEvent<HTMLElement>, id: string) {
     select(id);
     const target = event.target as HTMLElement;
-    if (target.closest('button,input,select,textarea,summary,a,[data-code-editor]')) return;
+    if (target.closest('button,input,select,textarea,summary,a,label,[data-code-editor],.recharts-wrapper')) return;
     const preview = target.closest('.notebook-code-preview');
     if (preview) {
       const selection = window.getSelection();
@@ -838,6 +844,23 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
   const codeLength = notebook?.blocks.reduce((total, block) =>
     block.kind === 'code' ? total + (drafts[block.id] ?? block.content).length : total, 0) ?? 0;
   const deferCodeHighlight = codeLength > eagerCodePreviewLimit;
+  const chartSourceRevision = notebook?.blocks.filter(block => block.kind !== 'chart')
+    .map(block => block.id + ':' + block.updated_at).join('|') + ':' + (sqlExecutions[0]?.id ?? '') + ':' + chartOutputRevision;
+
+  async function addChart(sourceBlockId: string, pinExecutionId: string) {
+    if (!notebook) return;
+    setChartFailure(null);
+    let block: Block;
+    try {
+      block = await invoke<Block>('add_notebook_chart_v1', { notebookId: notebook.id, sourceBlockId, executionId: pinExecutionId });
+    } catch (failure) {
+      setChartFailure({ blockId: sourceBlockId, executionId: pinExecutionId, message: message(failure) });
+      return;
+    }
+    await reload(notebook.id);
+    select(block.id);
+    focusCell(block.id);
+  }
   return <><div ref={notebook ? undefined : notebookViewport} hidden={auditReportOpen} className={`notebook-workspace ${notebook ? 'notebook-editor' : 'notebook-home'}`} onKeyDown={onKeyDown}>
     {!notebook ? <>
       <div className="notebook-heading"><span className="eyebrow">{projectName ?? 'Current project'}</span><div className="notebook-heading-title"><h1>Notebooks</h1><Button variant="secondary" size="small" disabled={busy || listStatus !== 'ready'} onClick={() => void action(async () => { await saveHomeRename(); const next = await invoke<Notebook>('create_notebook', { title: 'Untitled Notebook' }); setNotebook(next); setTitle(next.title); setSelectedId(null); setEditingId(null); setAuditDraft(null); setAuditMarkedIds([]); setAuditContext([]); setAuditObjective(''); setTargetResultId(null); setAnalysisSourceId(''); setAnalysisResult(null); setConfiguration(defaultConfiguration()); await refresh(); })}><Plus size={16}/> New Notebook</Button></div><p>Keep notes, code, and saved analytical results together.</p></div>
@@ -957,18 +980,21 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
         const changed = draft !== block.content || language !== block.language; const selected = selectedId === block.id; const editing = editingId === block.id;
         const savedStatus = language === 'python' ? pythonResults[block.id]?.status : sqlResults[block.id] || sqlErrors[block.id] ? codeExecutionForBlock(sqlExecutions, block.id)?.status : undefined;
         const runState = cellRuns[block.id] ?? (savedStatus === 'succeeded' ? 'completed' : savedStatus === 'interrupted' || savedStatus === 'cancelled' ? 'cancelled' : savedStatus ? 'failed' : undefined);
-        const label = block.kind === 'markdown' ? 'Text' : block.kind === 'code' ? 'Code' : 'Result';
+        const label = block.kind === 'markdown' ? 'Text' : block.kind === 'code' ? 'Code' : block.kind === 'chart' ? 'Chart' : 'Result';
+        const chartExecution = block.kind === 'result' ? executions.find(item => item.id === block.execution_id)
+          : block.kind === 'code' && language === 'sql' && !changed ? sqlResults[block.id]?.execution : undefined;
+        const canAddChart = chartExecution?.status === 'succeeded';
           const sqlPanel = <SqlCodePanel sqlText={draft} sources={sources} result={sqlResults[block.id]} execution={codeExecutionForBlock(sqlExecutions, block.id)} error={sqlErrors[block.id]} running={sqlRunningBlock === block.id} disabled={busy || !!analysisRunId} canCancel={sqlCanCancel} resultName={sqlResultNames[block.id]} onResultNameChange={name => setSqlResultNames(current => ({ ...current, [block.id]: name }))} onRun={() => void executeCells([block])} onCancel={() => void cancelSql()}/>;
           const pythonPanel = <PythonCodePanel selected={readyPythonPath} result={pythonResults[block.id]} error={pythonErrors[block.id]} running={pythonRunningBlock === block.id} code={draft}/>;
         const cellActions = (Item: typeof DropdownMenuItem, Separator: typeof DropdownMenuSeparator) => <>
-              {block.kind !== 'result' && <><Item onClick={() => { setSelectedId(block.id); editing ? commandMode() : setEditingId(block.id); }}>{editing ? 'Preview' : 'Edit'}</Item><Separator /></>}
+              {isEditableCell(block) && <><Item onClick={() => { setSelectedId(block.id); editing ? commandMode() : setEditingId(block.id); }}>{editing ? 'Preview' : 'Edit'}</Item><Separator /></>}
               <Item disabled={busy} onClick={() => void action(() => insert('code', block.id, 'before'))}>Insert Code above</Item>
               <Item disabled={busy} onClick={() => void action(() => insert('markdown', block.id, 'before'))}>Insert Text above</Item>
               <Item disabled={busy} onClick={() => void action(() => insert('code', block.id, 'after'))}>Insert Code below</Item>
               <Item disabled={busy} onClick={() => void action(() => insert('markdown', block.id, 'after'))}>Insert Text below</Item>
               <Separator />
-              <Item disabled={busy || auditBusy} onClick={() => toggleAuditCell(block.id)}>{auditMarkedIds.includes(block.id) ? 'Unmark for Audit' : 'Mark for Audit'}</Item>
-              <Separator />
+              {block.kind !== 'chart' && <><Item disabled={busy || auditBusy} onClick={() => toggleAuditCell(block.id)}>{auditMarkedIds.includes(block.id) ? 'Unmark for Audit' : 'Mark for Audit'}</Item><Separator /></>}
+              {canAddChart && <><Item disabled={busy || !!analysisRunId} onClick={() => void action(() => addChart(block.id, chartExecution.id))}>Add chart</Item><Separator /></>}
               <Item disabled={busy || index === 0} onClick={() => void action(() => move(block.id, 'up'))}>Move up</Item>
               <Item disabled={busy || index === notebook.blocks.length - 1} onClick={() => void action(() => move(block.id, 'down'))}>Move down</Item>
               <Separator />
@@ -994,13 +1020,18 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
                 <ComboboxList>{(choice: string) => <ComboboxItem key={choice} value={choice}>{choice}</ComboboxItem>}</ComboboxList>
               </ComboboxContent>
             </Combobox>}
-            {selected && !editing && block.kind !== 'result' && <Button variant="ghost" size="small" aria-label={`Edit ${label} cell ${index + 1}`} disabled={busy} onClick={event => { event.stopPropagation(); setEditingId(block.id); }}>Edit {label}</Button>}
+            {selected && !editing && isEditableCell(block) && <Button variant="ghost" size="small" aria-label={`Edit ${label} cell ${index + 1}`} disabled={busy} onClick={event => { event.stopPropagation(); setEditingId(block.id); }}>Edit {label}</Button>}
             {block.kind === 'result' && block.execution_id && executions.find(item => item.id === block.execution_id) && <Button variant="ghost" size="small" disabled={busy || !!analysisRunId} onClick={event => { event.stopPropagation(); editResult(block, executions.find(item => item.id === block.execution_id)!); }}>Edit analysis</Button>}
+            {canAddChart && <Button variant="ghost" size="small" disabled={busy || !!analysisRunId} onClick={event => {
+              event.stopPropagation();
+              void action(() => addChart(block.id, chartExecution.id));
+            }}>Add chart</Button>}
             <DropdownMenu><DropdownMenuTrigger render={<Button variant="icon" aria-label={`Actions for cell ${index + 1}`} title="Cell actions" disabled={busy} />} onClick={() => select(block.id)}><Ellipsis aria-hidden="true"/></DropdownMenuTrigger><DropdownMenuContent>
               {cellActions(DropdownMenuItem, DropdownMenuSeparator)}
             </DropdownMenuContent></DropdownMenu></div>
           {block.kind === 'code' ? <CodeGutter number={index + 1} state={runState} marked={auditMarkedIds.includes(block.id)} disabled={busy || !!analysisRunId} onRun={() => void executeCells([block])} onStop={() => void (language === 'sql' ? cancelSql() : interruptPython())}/> : auditMarkedIds.includes(block.id) && <span className="notebook-audit-gutter-mark notebook-audit-gutter-mark--standalone" role="img" aria-label="Marked for audit"><BookmarkCheck aria-hidden="true"/></span>}
-          {block.kind === 'result' ? block.execution_id ? <ResultBlock key={block.execution_id} executionId={block.execution_id} execution={executions.find(item => item.id === block.execution_id)} sources={sources} initialResult={analysisResult?.execution.id === block.execution_id ? analysisResult : undefined}/> : <p>Execution reference unavailable.</p>
+          {block.kind === 'chart' ? <NotebookChartBlock notebookId={notebook.id} blockId={block.id} revision={chartSourceRevision}/>
+              : block.kind === 'result' ? block.execution_id ? <ResultBlock key={block.execution_id} executionId={block.execution_id} execution={executions.find(item => item.id === block.execution_id)} sources={sources} initialResult={analysisResult?.execution.id === block.execution_id ? analysisResult : undefined}/> : <p>Execution reference unavailable.</p>
               : editing ? block.kind === 'code' ? <div className="notebook-code-frame">
                 <CodeEditor ref={codeEditorRef} source={draft} language={language === 'sql' ? 'sql' : 'python'}
                   label={`${label} cell ${index + 1} editor`} readOnly={busy}
@@ -1024,6 +1055,8 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
                   </div>
                   <div className="notebook-code-output">{language === 'sql' ? sqlPanel : pythonPanel}</div>
                 </div>}
+          {chartFailure?.blockId === block.id && chartFailure.executionId === chartExecution?.id &&
+            <p className="inline-error" role="alert">{chartFailure.message}</p>}
         </ContextMenuTrigger><ContextMenuContent>{cellActions(ContextMenuItem, ContextMenuSeparator)}</ContextMenuContent></ContextMenu></Fragment>;
       })}<InsertionSlot disabled={busy} location={notebook.blocks.length ? `after cell ${notebook.blocks.length}` : 'in the empty notebook'} insert={kind => void action(() => insert(kind, notebook.blocks.at(-1)?.id, notebook.blocks.length ? 'after' : undefined))}/>{!notebook.blocks.length && <Empty className="notebook-empty-hint"><EmptyHeader><EmptyDescription>Add a cell to begin this notebook.</EmptyDescription></EmptyHeader><EmptyContent><Button disabled={busy} onClick={() => void action(() => insert('code'))}>+ Code</Button><Button disabled={busy} onClick={() => void action(() => insert('markdown'))}>+ Text</Button></EmptyContent></Empty>}</div>
       <NotebookAnalysisForm sources={sources} sourceId={analysisSourceId} onSourceChange={id => { setAnalysisSourceId(id); setConfiguration(defaultConfiguration()); setTargetResultId(null); setAnalysisError(''); }} columns={columns} schemaLoading={schemaLoading} schemaError={schemaError} config={configuration} onConfigChange={setConfiguration} targetResultId={targetResultId} onNewResult={() => { setTargetResultId(null); setAnalysisNotice("The next run will add a new result cell."); }} running={!!analysisRunId} canCancel={analysisCanCancel} notice={analysisNotice} error={analysisError} onRun={() => void runAnalysis()} onCancel={() => void cancelAnalysis()}/>

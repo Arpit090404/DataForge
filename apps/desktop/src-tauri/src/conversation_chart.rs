@@ -66,7 +66,7 @@ fn validate(config: &ChartSpec, preview: &Preview) -> Result<()> {
         return Err(invalid("Donut charts require a categorical label column."));
     }
     let max_rows = if config.kind == ChartKind::Donut { 12 } else { 80 };
-    if preview.rows.is_empty() || preview.rows.len() > max_rows ||
+    if !crate::chart_validation::bounded_rows(preview.rows.len(), max_rows) ||
         (matches!(config.kind, ChartKind::Line | ChartKind::Area) && preview.rows.len() < 2) {
         return Err(invalid("The pinned result has an incompatible number of chart rows."));
     }
@@ -78,11 +78,11 @@ fn validate(config: &ChartSpec, preview: &Preview) -> Result<()> {
             .ok_or_else(|| invalid("The chart category contains a missing value."))?;
         if !categories.insert(label) { return Err(invalid("Chart categories must be distinct in the pinned result.")); }
         if matches!(config.kind, ChartKind::Line | ChartKind::Area) && numeric(&preview.columns[category].data_type) &&
-            !label.parse::<f64>().is_ok_and(f64::is_finite) {
+            crate::chart_validation::finite_number(Some(label)).is_none() {
             return Err(invalid("The ordered chart category contains an invalid number."));
         }
-        let number = row[value].as_deref().and_then(|cell| cell.parse::<f64>().ok())
-            .filter(|number| number.is_finite()).ok_or_else(|| invalid("The chart value contains a missing or invalid number."))?;
+        let number = crate::chart_validation::finite_number(row[value].as_deref())
+            .ok_or_else(|| invalid("The chart value contains a missing or invalid number."))?;
         if config.kind == ChartKind::Donut {
             if number < 0.0 { return Err(invalid("Donut chart values cannot be negative.")); }
             positive |= number > 0.0;
