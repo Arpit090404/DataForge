@@ -123,6 +123,39 @@ async function inspect() {
     console.log('Notebook SQL completion, theme, refresh, stale response and keyboard checks passed.');
   };
   if (sqlCompletionOnly) return sqlFixture();
+  if (process.argv.includes('--toolbar-only')) {
+    const { verifyNotebookToolbar } = require('./notebook-toolbar-assertions.cjs');
+    for (const [width, height] of [[1440, 900], [900, 600], [760, 520]]) {
+      await call('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+      await loadDocument('Page.navigate', { url: fixture + '?notebook-summary&toolbar-width=' + width });
+      await openNotebook();
+      await verifyNotebookToolbar({ evaluate, press, frames, waitFor });
+    }
+    const menuItem = name => 'Array.from(document.querySelectorAll("[role=menuitem]")).find(node => node.textContent.trim() === ' + JSON.stringify(name) + ')';
+    const openToolbarMenu = aria => evaluate('document.querySelector(' + JSON.stringify('.notebook-toolbar-actions button[aria-label="' + aria + '"]') + ').click()');
+    await selectCell(1);
+    await frames();
+    await selectEnd();
+    await insertText(' -- toolbar save fixture');
+    await openToolbarMenu('More notebook options');
+    await waitFor(() => evaluate('(' + menuItem('Save notebook') + ')?.getAttribute("aria-disabled") === null'), 'Manual Save should become enabled after editing');
+    await evaluate('(' + menuItem('Save notebook') + ').click()');
+    await waitFor(() => evaluate('notebookEditorFixture.blocks[1].content.endsWith(" -- toolbar save fixture")'), 'Manual overflow Save did not persist the SQL draft');
+    await waitFor(() => evaluate('document.querySelector(".notebook-toolbar-save-status")?.textContent === "Saved"'), 'Toolbar should report the saved state after manual Save');
+    await openToolbarMenu('More run options');
+    await waitFor(() => evaluate('!!(' + menuItem('Run selected cell') + ')'), 'Selected cell run missing from the split menu');
+    await evaluate('(' + menuItem('Run selected cell') + ').click()');
+    await waitFor(() => evaluate('!!notebookEditorFixture.finishSql'), 'Selected SQL cell did not run');
+    assert.deepEqual(await evaluate('notebookEditorFixture.calls.filter(call => call.command === "run_notebook_sql").map(call => call.args.blockId)'), ['cell-2']);
+    await evaluate('notebookEditorFixture.finishSql()');
+    await waitFor(() => evaluate('!document.querySelector(".notebook-toolbar-actions button[aria-label=\\"Run all code cells\\"]").disabled'), 'Execution controls did not recover after the selected run');
+    await openToolbarMenu('More notebook options');
+    await waitFor(() => evaluate('!!(' + menuItem('Audit history') + ')'), 'Audit history missing from the overflow');
+    await evaluate('(' + menuItem('Audit history') + ').click()');
+    await waitFor(() => evaluate('!!document.querySelector(".audit-report")'), 'Audit history did not open from overflow');
+    console.log('Notebook toolbar layout, menu keyboard focus, Summary, theme, manual Save, selected Run, and Audit history checks passed.');
+    return;
+  }
   if (process.argv.includes('--summary-only')) {
     await call('Emulation.setDeviceMetricsOverride', { width: 900, height: 600, deviceScaleFactor: 1, mobile: false });
     await call('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] });
@@ -395,6 +428,8 @@ async function verifyNotebookSummary({ evaluate, call, press, frames }) {
   assert.doesNotMatch(await evaluate(control + '.textContent'), /ready|idle/i);
   assert.equal(await evaluate('getComputedStyle(' + control + '.querySelector(".notebook-kernel-indicator")).width'), '16px');
   await evaluate('(' + trigger + ').focus()');
+  await press('Tab', 9);
+  assert.equal(await evaluate('document.activeElement.getAttribute("aria-label")'), 'More notebook options');
   await press('Tab', 9);
   assert.ok(await evaluate('document.activeElement === ' + control), 'Tab did not focus the kernel status');
   const statusPoint = await evaluate('(() => { const bounds = ' + control + '.getBoundingClientRect(); return { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 }; })()');
@@ -1073,6 +1108,8 @@ async function verifyEditor({ evaluate, press, insertText, selectEnd, getText, f
 
   await press('a', 65);
   await pauseFor('document.querySelectorAll(".notebook-block").length === 200', 'Command A did not insert a text cell');
+  await pauseFor('document.activeElement.matches(".notebook-block.selected.editing textarea:not([readonly])")',
+    'The inserted text cell did not finish loading into edit mode');
   await press('Escape', 27);
   await frames();
   await press('d', 68);

@@ -6,7 +6,6 @@ import { invoke } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-dialog';
 import { Button, IconButton } from './components/ui/button';
 import { ButtonGroup } from './components/ui/button-group';
-import { ToggleGroup, ToggleGroupItem } from './components/ui/toggle-group';
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from './components/ui/context-menu';
 import { Combobox, ComboboxContent, ComboboxItem, ComboboxList, ComboboxTrigger } from './components/ui/combobox';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from './components/ui/dropdown-menu';
@@ -15,7 +14,7 @@ import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTi
 import { Input } from './components/ui/input';
 import { InputGroupInput, SearchInputGroup } from './components/ui/input-group';
 import { Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator } from './components/ui/breadcrumb';
-import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from './components/ui/popover';
+import { Popover, PopoverContent, PopoverTitle } from './components/ui/popover';
 import { ChoiceSelect, Select } from './components/ui/select';
 import { Textarea } from './components/ui/textarea';
 import { CodeEditor, CodePreview } from './components/CodeEditor';
@@ -41,7 +40,7 @@ import { buildNotebookRequest, configurationFromExecution, defaultConfiguration 
 import type { Column, Configuration } from './notebookAnalysis';
 import { nextResultPage, previousResultPage, resultRowRange, savedResultPage } from './notebookResultPage';
 import type { ResultPage } from './notebookResultPage';
-import { BookOpen, BookmarkCheck, Check, ChevronDown, CircleX, Clock3, Code2, Ellipsis, ListVideo, LoaderCircle, Play, Plus, Square, Type } from 'lucide-react';
+import { BookOpen, BookmarkCheck, Check, ChevronDown, CircleX, Clock3, Code2, Ellipsis, LoaderCircle, Play, Plus, Square, Type } from 'lucide-react';
 
 type Execution = { id: string; dataset_id: string; operation_type: string; parameters: string; started_at: string; completed_at: string | null; status: string; result_row_count: number | null; error_summary: string | null; duckdb_version: string | null; source_fingerprint: string };
 type Result = { execution: Execution; columns: { name: string; data_type: string }[]; rows: (string | null)[][]; total_rows: number | null; has_more: boolean; restored?: boolean };
@@ -207,7 +206,9 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
   const [auditNotice, setAuditNotice] = useState('');
   const [confirmedAudit, setConfirmedAudit] = useState<AuditRun | null>(null);
   const notebookViewport = useRef<HTMLDivElement>(null);
-  const auditHistoryButton = useRef<HTMLButtonElement>(null);
+  const notebookOverflowButton = useRef<HTMLButtonElement>(null);
+  const openSettingsAfterMenu = useRef(false);
+  const [notebookSettingsOpen, setNotebookSettingsOpen] = useState(false);
   const notebookScroll = useRef(0);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [executions, setExecutions] = useState<Execution[]>([]);
@@ -819,7 +820,7 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
         cellRefs.current[cellId]?.focus({ preventScroll: true });
       } else {
         if (notebookViewport.current) notebookViewport.current.scrollTop = notebookScroll.current;
-        auditHistoryButton.current?.focus({ preventScroll: true });
+        notebookOverflowButton.current?.focus({ preventScroll: true });
       }
     });
   }
@@ -873,7 +874,9 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
   }
   const succeeded = executions.find(item => item.id === executionId);
   const visibleNotebooks = sortNotebooks(filterNotebooks(notebooks, search), sort);
-  const saveStatus = savingNotebook ? 'Saving…' : dirty ? 'Unsaved changes' : 'Saved';
+  const saveStatus = savingNotebook ? 'Saving…' : dirty ? 'Unsaved' : 'Saved';
+  const selectedCode = notebook?.blocks.find(cell => cell.id === selectedId && cell.kind === 'code');
+  const runDisabled = busy || !!analysisRunId;
   const codeLength = notebook?.blocks.reduce((total, block) =>
     block.kind === 'code' ? total + (drafts[block.id] ?? block.content).length : total, 0) ?? 0;
   const deferCodeHighlight = codeLength > eagerCodePreviewLimit;
@@ -952,39 +955,74 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
               <Input id="notebook-title" maxLength={120} disabled={busy} value={title} onChange={event => setTitle(event.target.value)}/>
             </BreadcrumbPage></BreadcrumbItem>
           </BreadcrumbList></Breadcrumb>
-          <div className="notebook-toolbar-actions" aria-label="Execution controls">
-            <div className="notebook-run-controls">
-              <ToggleGroup value={[]} aria-label="Run notebook code">
-                <ToggleGroupItem value="cell" aria-label="Run selected cell" title="Run selected cell" disabled={busy || !!analysisRunId || notebook.blocks.find(cell => cell.id === selectedId)?.kind !== 'code'} onClick={() => { const cell = notebook.blocks.find(item => item.id === selectedId); if (cell) void executeCells([cell]); }}><Play aria-hidden="true"/></ToggleGroupItem>
-                <ToggleGroupItem value="all" aria-label="Run all code cells" title="Run all code cells" disabled={busy || !!analysisRunId || !notebook.blocks.some(cell => cell.kind === 'code')} onClick={() => void executeCells(notebook.blocks.filter(cell => cell.kind === 'code'), true)}><ListVideo aria-hidden="true"/></ToggleGroupItem>
-              </ToggleGroup>
-              <DropdownMenu><DropdownMenuTrigger render={<Button variant="secondary" size="small" className="notebook-run-more" aria-label="More run options" disabled={busy || !!analysisRunId || notebook.blocks.find(cell => cell.id === selectedId)?.kind !== 'code'} />}><ChevronDown aria-hidden="true"/></DropdownMenuTrigger><DropdownMenuContent align="start">
-                <DropdownMenuItem onClick={() => void executeCells(selectedCodeRange(notebook.blocks, selectedId, 'below'), true)}>Run selected and below</DropdownMenuItem>
-                <DropdownMenuItem onClick={() => void executeCells(selectedCodeRange(notebook.blocks, selectedId, 'above'), true)}>Run selected and above</DropdownMenuItem>
-              </DropdownMenuContent></DropdownMenu>
-            </div>
-            {runAllProgress && <Button variant="secondary" size="small" aria-label="Stop running cells" onClick={() => void stopExecution()}><Square aria-hidden="true"/> Stop</Button>}
-            {runAllProgress && <span className="notebook-save-status" role="status">Running {runAllProgress.current} of {runAllProgress.total}</span>}
-          <Button variant="primary" size="small" aria-label={`Configure audit, ${auditMarkedIds.length} marked cells`} disabled={busy || auditBusy || (!auditMarkedIds.length && !auditDraft)} onClick={() => { setAuditError(''); setAuditDialogOpen(true); }}><BookmarkCheck aria-hidden="true"/> Audit {auditMarkedIds.length}</Button>
-            <Button ref={auditHistoryButton} variant="ghost" size="small" onClick={showAudits}>Audit history</Button>
-            {auditNotice && <span className="notebook-save-status" role="status">{auditNotice}</span>}
-            <span className="notebook-save-status" role="status">{saveStatus}</span>
-            <ButtonGroup aria-label="Edit notebook">
-              <Button variant="secondary" size="small" disabled={busy || !dirty} onClick={() => void action(saveNotebook)}>Save</Button>
+          <div className="notebook-toolbar-actions" role="group" aria-label="Notebook controls">
+            <div className="notebook-toolbar-group">
+              <ButtonGroup aria-label="Run Notebook code">
+                <Button variant="secondary" size="small" aria-label="Run all code cells"
+                  disabled={runDisabled || !notebook.blocks.some(cell => cell.kind === 'code')}
+                  onClick={() => void executeCells(notebook.blocks.filter(cell => cell.kind === 'code'), true)}>
+                  <Play aria-hidden="true"/> Run all
+                </Button>
+                <DropdownMenu>
+                  <DropdownMenuTrigger disabled={runDisabled || !selectedCode}
+                    render={<Button variant="secondary" size="small" className="notebook-run-more" aria-label="More run options" title="More run options"/>}>
+                    <ChevronDown aria-hidden="true"/>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="start" className="notebook-toolbar-menu">
+                    <DropdownMenuItem disabled={runDisabled || !selectedCode} onClick={() => { if (selectedCode) void executeCells([selectedCode]); }}>Run selected cell</DropdownMenuItem>
+                    <DropdownMenuItem disabled={runDisabled || !selectedCode} onClick={() => void executeCells(selectedCodeRange(notebook.blocks, selectedId, 'below'), true)}>Run selected and below</DropdownMenuItem>
+                    <DropdownMenuItem disabled={runDisabled || !selectedCode} onClick={() => void executeCells(selectedCodeRange(notebook.blocks, selectedId, 'above'), true)}>Run selected and above</DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              </ButtonGroup>
+              {runAllProgress && <Button variant="secondary" size="small" aria-label="Stop running cells" onClick={() => void stopExecution()}><Square aria-hidden="true"/> Stop</Button>}
               <DropdownMenu>
-              <DropdownMenuTrigger disabled={busy} render={<Button variant="secondary" size="small" />}>
-                <Plus aria-hidden="true"/> Add cell
-              </DropdownMenuTrigger>
-              <DropdownMenuContent>
-                <DropdownMenuItem disabled={busy} onClick={() => void action(() => insert('code'))}>Add Code cell</DropdownMenuItem>
-                <DropdownMenuItem disabled={busy} onClick={() => void action(() => insert('markdown'))}>Add Text cell</DropdownMenuItem>
-              </DropdownMenuContent>
+                <DropdownMenuTrigger disabled={busy} render={<Button variant="ghost" size="small"/>}>
+                  <Plus aria-hidden="true"/> Add cell <ChevronDown aria-hidden="true"/>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="start" className="notebook-toolbar-menu">
+                  <DropdownMenuItem disabled={busy} onClick={() => void action(() => insert('code'))}>Add Code cell</DropdownMenuItem>
+                  <DropdownMenuItem disabled={busy} onClick={() => void action(() => insert('markdown'))}>Add Text cell</DropdownMenuItem>
+                </DropdownMenuContent>
               </DropdownMenu>
-              <Popover>
-              <PopoverTrigger render={<Button variant="icon" aria-label="More notebook options" title="More notebook options" />}>
-                <Ellipsis aria-hidden="true"/>
-              </PopoverTrigger>
-              <PopoverContent>
+            </div>
+            <div className="notebook-toolbar-group">
+              <Button variant="ghost" size="small" aria-label={auditMarkedIds.length ? `Configure audit, ${auditMarkedIds.length} marked cells` : 'Configure audit'}
+                disabled={busy || auditBusy || (!auditMarkedIds.length && !auditDraft)}
+                onClick={() => { setAuditError(''); setAuditDialogOpen(true); }}>
+                <BookmarkCheck aria-hidden="true"/> Audit{auditMarkedIds.length > 0 && ' ' + auditMarkedIds.length}
+              </Button>
+              {active && !auditReportOpen && <NotebookSummary key={projectId + ':' + notebook.id}
+                blocks={notebook.blocks}
+                outputCellCount={notebook.blocks.filter(block => block.kind === 'code' &&
+                  (sqlResults[block.id] || pythonResults[block.id]?.outputs.length)).length}
+                kernelStatus={summaryKernelStatus} pythonVersion={summaryRuntime?.python ?? null}
+                scope={summaryKernelStatus === 'idle' ? pythonScope : null}
+                executionRevision={summaryExecutionRevision}/>}
+            </div>
+            <div className="notebook-toolbar-group">
+              <span className="notebook-toolbar-save-status" role="status" data-dirty={dirty || undefined}>{saveStatus}</span>
+              <Tooltip>
+                <DropdownMenu onOpenChangeComplete={open => {
+                  if (!open && openSettingsAfterMenu.current) {
+                    openSettingsAfterMenu.current = false;
+                    setNotebookSettingsOpen(true);
+                  }
+                }}>
+                  <DropdownMenuTrigger ref={notebookOverflowButton} render={
+                    <TooltipTrigger render={<Button variant="ghost" size="small" className="notebook-toolbar-overflow" aria-label="More notebook options"/>}/>
+                  }><Ellipsis aria-hidden="true"/></DropdownMenuTrigger>
+                  <DropdownMenuContent className="notebook-toolbar-menu">
+                    <DropdownMenuItem disabled={busy || !dirty} onClick={() => void action(saveNotebook)}>Save notebook</DropdownMenuItem>
+                    <DropdownMenuItem onClick={showAudits}>Audit history</DropdownMenuItem>
+                    <DropdownMenuSeparator/>
+                    <DropdownMenuItem onClick={() => { openSettingsAfterMenu.current = true; }}>Notebook shortcuts and settings</DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+                <TooltipContent>More notebook options</TooltipContent>
+              </Tooltip>
+              <Popover open={notebookSettingsOpen} onOpenChange={setNotebookSettingsOpen}>
+                <PopoverContent anchor={notebookOverflowButton} finalFocus={notebookOverflowButton}>
                 <PopoverTitle className="sr-only">Notebook shortcuts and information</PopoverTitle>
                 <div className="notebook-shortcuts">
                   <section><h3>Command mode</h3><dl><div><dt>↑ / ↓</dt><dd>Select cell</dd></div><div><dt>Enter</dt><dd>Edit Code or Text</dd></div><div><dt>A / B</dt><dd>Insert Text above / below</dd></div><div><dt>D, D</dt><dd>Delete selected cell</dd></div></dl></section>
@@ -994,16 +1032,9 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
                   <section><h3>Saved output storage</h3><p>{outputUsage ? `${(outputUsage.total_bytes / 1024).toFixed(1)} KiB saved · ${(outputUsage.reclaimable_bytes / 1024).toFixed(1)} KiB reclaimable` : 'Loading usage…'}</p><p>Clearing output keeps execution history. Cleanup permanently removes unused snapshots and images.</p><div><Button variant="ghost" size="small" disabled={busy || !!analysisRunId || !notebook.blocks.some(cell => cell.kind === 'code')} onClick={() => setPendingOutputAction('clear-all')}>Clear All Outputs</Button><Button variant="ghost" size="small" disabled={busy || !!analysisRunId || !outputUsage?.reclaimable_blobs} onClick={() => setPendingOutputAction('cleanup')}>Clean up storage</Button></div></section>
                   <section><h3>Python environment</h3><p>Compatible Python is selected automatically. Override it with an existing ipykernel environment.</p><Select aria-label="Python environment override" value={pythonPath} disabled={busy || !!analysisRunId} onChange={event => { setPythonPath(event.target.value); if (event.target.value) localStorage.setItem(pythonPreferenceKey, event.target.value); else localStorage.removeItem(pythonPreferenceKey); }}><option value="">No compatible Python</option>{pythonPath && !readyPythonPath && <option value={pythonPath}>Unavailable: {pythonPath}</option>}{pythonEnvironments.map(env => <option key={env.path} value={env.path}>{env.version} · {env.path}</option>)}</Select><Button variant="ghost" size="small" disabled={busy || !!analysisRunId} onClick={() => void browsePython()}>Choose executable</Button></section>
                 </div>
-              </PopoverContent>
+                </PopoverContent>
               </Popover>
-            </ButtonGroup>
-            {active && !auditReportOpen && <NotebookSummary key={projectId + ':' + notebook.id}
-              blocks={notebook.blocks}
-              outputCellCount={notebook.blocks.filter(block => block.kind === 'code' &&
-                (sqlResults[block.id] || pythonResults[block.id]?.outputs.length)).length}
-              kernelStatus={summaryKernelStatus} pythonVersion={summaryRuntime?.python ?? null}
-              scope={summaryKernelStatus === 'idle' ? pythonScope : null}
-              executionRevision={summaryExecutionRevision}/>}
+            </div>
             <NotebookKernelControl status={summaryRuntime?.status ?? 'stopped'}
               version={summaryRuntime?.python ?? pythonEnvironments.find(environment => environment.path === readyPythonPath)?.version ?? null}
               pendingRun={!!pythonRunningBlock} restarting={pythonRestarting}
@@ -1011,6 +1042,10 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
               otherEnvironment={!!summaryRuntime?.environment && !!pythonPath && summaryRuntime.environment !== pythonPath}
               canRestart={summaryRuntime?.status === 'idle' && !pythonRestarting && !busy && !analysisRunId}
               onRestart={() => void restartPython()}/>
+            {(runAllProgress || auditNotice) && <div className="notebook-toolbar-feedback">
+              {runAllProgress && <span role="status">Running {runAllProgress.current} of {runAllProgress.total}</span>}
+              {auditNotice && <span role="status">{auditNotice}</span>}
+            </div>}
           </div>
         </div>
       </header>
