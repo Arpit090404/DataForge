@@ -1,5 +1,11 @@
 # DataForge progress
 
+## Notebook kernel status control (2026-12-17)
+
+The toolbar shows the Python mark, available version, 16 px kernel indicator, and existing Restart action. Status-specific tooltips and accessible announcements replace the visible status words. The indicator distinguishes Ready, Running, Starting, Restarting, Stopped, and Error using the scoped host status and pending Notebook operations. Kernel start and restart errors surface through the indicator. An error in a Python cell remains a cell outcome when the kernel is still available.
+
+The shared Spinner uses the warning role for execution and the informational accent role for startup and restart. Reduced motion disables rotation. The `node apps/desktop/tests/notebook-editor.cjs --summary-only` browser fixture verified all six visuals with semantic colors, tooltips, keyboard focus, restart gating, motion settings, and Notebook isolation. `npm.cmd run build -- --configLoader runner` passed the desktop checks and production frontend build.
+
 ## Phase 10 Notebook Summary (2026-12-17)
 
 The Notebook toolbar opens a read-only Summary over the existing workspace. Notebook statistics, Python kernel, Results, and Variables collapse independently and scroll within the anchored popover. Counts come from the open Notebook and its saved or current Code outputs. The surface uses the shared Base UI Popover and Collapsible and supports dismissal, keyboard focus restoration, and reduced motion.

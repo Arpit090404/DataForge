@@ -350,8 +350,11 @@ async function verifyNotebookSummary({ evaluate, call, press, frames }) {
   assert.equal(await evaluate('document.activeElement === (' + trigger + ')'), true, 'Escape did not restore the Summary trigger focus');
 
   // Place the same anchor at a viewport corner to exercise the floating collision middleware.
-  await evaluate('Object.assign((' + trigger + ').style, { position: "fixed", right: "1px", bottom: "1px" })');
-  const anchor = await evaluate('(() => { const box = (' + trigger + ').getBoundingClientRect(); return { x: box.x + box.width / 2, y: box.y + box.height / 2 }; })()');
+  await evaluate('Object.assign((' + trigger + ').style, { position: "fixed", right: "12px", bottom: "12px", zIndex: "60" })');
+  await frames();
+  const anchor = await evaluate('(() => { const node = (' + trigger + '); const box = node.getBoundingClientRect(); const x = box.x + box.width / 2; const y = box.y + box.height / 2; return { x, y, hit: node.contains(document.elementFromPoint(x, y)) }; })()');
+  assert.ok(anchor.hit, 'The bottom-edge Summary trigger must be reachable');
+  delete anchor.hit;
   await call('Input.dispatchMouseEvent', { type: 'mousePressed', ...anchor, button: 'left', clickCount: 1 });
   await call('Input.dispatchMouseEvent', { type: 'mouseReleased', ...anchor, button: 'left', clickCount: 1 });
   await waitFor(() => evaluate(popup + '?.getAttribute("data-side") === "top"'), 'Summary did not flip above the bottom-edge anchor');
@@ -370,9 +373,61 @@ async function verifyNotebookSummary({ evaluate, call, press, frames }) {
   await call('Input.dispatchMouseEvent', { type: 'mouseReleased', x: 2, y: 36, button: 'left', clickCount: 1 });
   await close();
 
+  const control = 'document.querySelector(".notebook-kernel-status")';
+  const kernelColors = { ready: 'success', running: 'warning', starting: 'accent', restarting: 'accent', stopped: 'text-muted', error: 'error' };
+  async function waitKernel(state) {
+    await waitFor(() => evaluate(control + '?.dataset.state === ' + JSON.stringify(state)), 'Expected kernel control state ' + state);
+    await frames();
+    const [actual, expected, mark] = await evaluate(`(() => {
+      const indicator = ${control}.querySelector(".notebook-kernel-indicator");
+      const probe = document.body.appendChild(document.createElement("span"));
+      probe.style.color = "var(--color-${kernelColors[state]})";
+      const pair = [getComputedStyle(indicator).color, getComputedStyle(probe).color, indicator.outerHTML];
+      probe.remove();
+      return pair;
+    })()`);
+    assert.equal(actual, expected, state + ' should use the semantic status color ' + mark);
+  }
+  const hasIcon = icon => evaluate('!!' + control + '.querySelector(' + JSON.stringify('.lucide-' + icon) + ')');
+  await waitKernel('ready');
+  assert.ok(await hasIcon('circle-check'));
+  assert.match(await evaluate(control + '.getAttribute("aria-label")'), /Python kernel ready/);
+  assert.doesNotMatch(await evaluate(control + '.textContent'), /ready|idle/i);
+  assert.equal(await evaluate('getComputedStyle(' + control + '.querySelector(".notebook-kernel-indicator")).width'), '16px');
+  await evaluate('(' + trigger + ').focus()');
+  await press('Tab', 9);
+  assert.ok(await evaluate('document.activeElement === ' + control), 'Tab did not focus the kernel status');
+  const statusPoint = await evaluate('(() => { const bounds = ' + control + '.getBoundingClientRect(); return { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 }; })()');
+  await call('Input.dispatchMouseEvent', { type: 'mouseMoved', ...statusPoint });
+  await waitFor(() => evaluate('Array.from(document.querySelectorAll(".ui-tooltip-popup")).some(node => node.textContent.includes("Python kernel ready"))'), 'Missing ready tooltip');
+  await press('Escape', 27);
+  await evaluate('notebookEditorFixture.setKernel("unavailable", null)');
+  await waitKernel('error');
+  assert.ok(await hasIcon('circle-alert'));
+  await evaluate('notebookEditorFixture.setKernel("idle", "summary-first")');
+  await waitKernel('ready');
+  const restart = 'document.querySelector("[aria-label=\\"Restart Python kernel\\"]")';
+  await evaluate(restart + '.click()');
+  await waitKernel('restarting');
+  assert.ok(await evaluate(restart + '.disabled'));
+  assert.ok(await hasIcon('loader'));
+  await evaluate('notebookEditorFixture.finishRestart()');
+  await waitKernel('ready');
+  await evaluate('notebookEditorFixture.setKernel("stopped", null)');
+  await waitKernel('stopped');
+  assert.ok(await hasIcon('circle-stop'));
+
   const beforeRun = (await calls()).length;
   await evaluate('document.querySelector(".notebook-code-gutter button").click()');
   await waitFor(() => evaluate('!!notebookEditorFixture.finishPython'), 'Fixture Python execution did not start');
+  await waitKernel('starting');
+  assert.ok(await hasIcon('loader'));
+  assert.equal(await evaluate('getComputedStyle(' + control + '.querySelector(".notebook-kernel-indicator")).animationName'), 'none');
+  await call('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] });
+  assert.equal(await evaluate('getComputedStyle(' + control + '.querySelector(".notebook-kernel-indicator")).animationTimingFunction'), 'linear');
+  await evaluate('notebookEditorFixture.setKernel("running", "summary-first")');
+  await waitKernel('running');
+  assert.ok(await hasIcon('loader'));
   await open();
   await waitFor(visible, 'Summary should be accessible while Python runs');
   await waitFor(() => evaluate('document.querySelector(".notebook-kernel-status")?.dataset.status === "running"'), 'Kernel did not reach busy state');
