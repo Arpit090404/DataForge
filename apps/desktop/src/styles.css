@@ -846,9 +846,15 @@ input[type="checkbox"]{accent-color:var(--color-accent)}
 .notebook-run-more.ui-button{width:var(--control-height-small);padding:0;margin-left:-1px;border-radius:0 var(--radius-default) var(--radius-default) 0}
 .notebook-kernel-actions{display:flex;align-items:center;gap:var(--space-1);margin-left:auto}
 .notebook-kernel-status{display:inline-flex;align-items:center;gap:var(--space-1)}
-.notebook-kernel-status svg{width:var(--icon-size-small);height:var(--icon-size-small);stroke-width:var(--icon-stroke)}
-.notebook-kernel-status[data-status="idle"] svg:nth-of-type(2){color:var(--color-success)}
-.notebook-kernel-status[data-status="unavailable"] svg:nth-of-type(2){color:var(--color-error)}
+.notebook-kernel-status svg{width:var(--icon-size-default);height:var(--icon-size-default);flex:none}
+.notebook-kernel-status .notebook-kernel-indicator{stroke-width:var(--icon-stroke)}
+.notebook-kernel-status[data-state="stopped"] .notebook-kernel-indicator{color:var(--color-text-muted)}
+.notebook-kernel-status[data-state="ready"] .notebook-kernel-indicator{color:var(--color-success)}
+.notebook-kernel-status[data-state="running"] .notebook-kernel-indicator{color:var(--color-warning)}
+.notebook-kernel-status[data-state="starting"] .notebook-kernel-indicator,
+.notebook-kernel-status[data-state="restarting"] .notebook-kernel-indicator{color:var(--color-accent)}
+.notebook-kernel-status[data-state="error"] .notebook-kernel-indicator{color:var(--color-error)}
+@media(prefers-reduced-motion:reduce){.notebook-kernel-indicator{animation:none}}
 
 /* Typeset-style prose rhythm uses the established desktop type scale. */
 .notebook-markdown{--typeset-size:var(--font-size-component);--typeset-leading:1.65;--typeset-flow:var(--space-2);font:var(--typeset-size)/var(--typeset-leading) var(--font-family-ui)}

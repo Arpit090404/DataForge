@@ -68,6 +68,7 @@ const otherSummary = { id: 'other-study', title: 'Other notebook', updated_at: t
 const fixture = {
   calls, blocks, initialCount: count, finishSql: undefined as (() => void) | undefined,
   finishPython: undefined as (() => void) | undefined,
+  finishRestart: undefined as (() => void) | undefined,
   schemaPending: () => Boolean(delayedSchema),
   pythonPending: () => Boolean(delayedPython),
   symbolPending: () => Boolean(delayedSymbol),
@@ -125,7 +126,13 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
         if (notebookSummary && args?.notebookId === otherSummary.id) return { status: 'stopped', python: null, environment: null, generation: null };
         observedKernelGeneration = kernelGeneration;
         return { status: kernelStatus, python: '3.13', environment: 'fixture-python', generation: kernelGeneration };
-      case 'restart_notebook_python': kernelGeneration = 'second'; return;
+      case 'restart_notebook_python':
+        if (notebookSummary) {
+          await new Promise<void>(resolve => { fixture.finishRestart = resolve; });
+          fixture.finishRestart = undefined;
+        }
+        kernelGeneration = 'second';
+        return;
       case 'notebook_python_completion_v1': {
         if (!(pythonCompletions || languageHelp) || args?.projectId !== catalogProject || args.notebookId !== 'study' || args.python !== 'fixture-python') {
           throw new Error('Unexpected Python completion scope');
@@ -184,7 +191,6 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
       case 'run_notebook_python': {
         if (!notebookSummary || args?.notebookId !== 'study') throw new Error('Unexpected fixture Python execution');
         activeRun = args.executionId;
-        kernelStatus = 'running';
         await new Promise<void>(resolve => { fixture.finishPython = resolve; });
         fixture.finishPython = undefined;
         activeRun = null;
