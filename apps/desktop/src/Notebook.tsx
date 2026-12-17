@@ -34,6 +34,7 @@ import type { CodeRunStatus } from './notebookRun';
 import { filterNotebooks, sortNotebooks } from './notebookHome';
 import { describeNotebookExecution, notebookExecutionLabel, registeredSourceName } from './notebookProvenance';
 import { NotebookChartBlock } from './NotebookChartBlock';
+import { NotebookSummary } from './NotebookSummary';
 import { NotebookAnalysisForm } from './NotebookAnalysisForm';
 import { buildNotebookRequest, configurationFromExecution, defaultConfiguration } from './notebookAnalysis';
 import type { Column, Configuration } from './notebookAnalysis';
@@ -240,6 +241,7 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
   const [pythonRunningBlock, setPythonRunningBlock] = useState<string | null>(null);
   const [pythonRuntime, setPythonRuntime] = useState<PythonRuntime>({ status: 'stopped', python: null, environment: null });
   const [pythonRestarting, setPythonRestarting] = useState(false);
+  const [summaryExecutionRevision, setSummaryExecutionRevision] = useState(0);
   const [cellRuns, setCellRuns] = useState<Record<string, CodeRunStatus>>({});
   const [outputUsage, setOutputUsage] = useState<OutputUsage | null>(null);
   const [pendingOutputAction, setPendingOutputAction] = useState<'clear-all' | 'cleanup' | null>(null);
@@ -281,6 +283,10 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
   const pythonCompletion = useMemo(() => pythonScope
     ? createNotebookPythonCompletion(pythonScope) : staticPythonCompletion, [pythonScope]);
   const pythonHelp = useMemo(() => pythonScope ? createNotebookPythonHelp(pythonScope) : undefined, [pythonScope]);
+  const summaryRuntime = pythonRuntime.notebookId === notebookId || pythonRuntime.status === 'unavailable' ? pythonRuntime : null;
+  const summaryKernelStatus = pythonRestarting ? 'restarting' : pythonRunningBlock ? 'running'
+    : summaryRuntime?.environment && summaryRuntime.environment !== readyPythonPath ? 'other environment'
+      : summaryRuntime?.status ?? 'stopped';
   useEffect(() => {
     if (editingSql) void sqlCompletion.prefetch();
   }, [editingSql, sqlCompletion]);
@@ -459,6 +465,7 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
     } finally {
       executionLock.current = false;
       pendingAnalysis.current = null;
+      setSummaryExecutionRevision(revision => revision + 1);
       setAnalysisRunId(null);
       setAnalysisCanCancel(false);
     }
@@ -496,6 +503,7 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
       return hasErrorCode(failure, 'cancelled') ? 'cancelled' : 'failed';
     } finally {
       pendingSql.current = null; setSqlRunId(null); setSqlRunningBlock(null); setSqlCanCancel(false);
+      setSummaryExecutionRevision(revision => revision + 1);
     }
   }
   async function cancelSql() {
@@ -529,7 +537,12 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
       if (result.status === 'succeeded') onResultsChange();
       return result.status === 'succeeded' ? 'completed' : result.status === 'interrupted' ? 'cancelled' : 'failed';
     } catch (failure) { setPythonErrors(current => ({ ...current, [block.id]: message(failure) })); return 'failed'; }
-    finally { pythonInvokeStarted.current = false; pendingPython.current = false; setPythonRunningBlock(null); }
+    finally {
+      pythonInvokeStarted.current = false;
+      pendingPython.current = false;
+      setPythonRunningBlock(null);
+      setSummaryExecutionRevision(revision => revision + 1);
+    }
   }
   async function interruptPython() { if (!notebook) return; try { await invoke('interrupt_notebook_python', { notebookId: notebook.id }); } catch (failure) { setError(message(failure)); } }
   async function restartPython() {
@@ -964,6 +977,13 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
               </PopoverContent>
               </Popover>
             </ButtonGroup>
+            {active && !auditReportOpen && <NotebookSummary key={projectId + ':' + notebook.id}
+              blocks={notebook.blocks}
+              outputCellCount={notebook.blocks.filter(block => block.kind === 'code' &&
+                (sqlResults[block.id] || pythonResults[block.id]?.outputs.length)).length}
+              kernelStatus={summaryKernelStatus} pythonVersion={summaryRuntime?.python ?? null}
+              scope={summaryKernelStatus === 'idle' ? pythonScope : null}
+              executionRevision={summaryExecutionRevision}/>}
             <div className="notebook-kernel-actions">
               <span className="notebook-save-status notebook-kernel-status" role="status" data-status={pythonRuntime.status} title={(pythonRuntime.environment ?? pythonPath) || undefined}><Cpu aria-hidden="true"/>{pythonRuntime.python ? `Python ${pythonRuntime.python}` : 'Python kernel'}{pythonRuntime.status === 'idle' ? <CircleCheck aria-hidden="true"/> : pythonRuntime.status === 'running' ? <LoaderCircle aria-hidden="true" className="kernel-running"/> : pythonRuntime.status === 'unavailable' ? <CircleX aria-hidden="true"/> : <Square aria-hidden="true"/>}<span>{pythonRuntime.status}{pythonRuntime.environment && pythonPath && pythonRuntime.environment !== pythonPath ? ' · other environment active' : ''}</span></span>
               <IconButton label="Restart Python kernel" disabled={pythonRuntime.status !== 'idle' || pythonRestarting || busy || !!analysisRunId} onClick={() => void restartPython()}><RotateCcw aria-hidden="true"/></IconButton>

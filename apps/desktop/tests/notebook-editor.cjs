@@ -123,6 +123,15 @@ async function inspect() {
     console.log('Notebook SQL completion, theme, refresh, stale response and keyboard checks passed.');
   };
   if (sqlCompletionOnly) return sqlFixture();
+  if (process.argv.includes('--summary-only')) {
+    await call('Emulation.setDeviceMetricsOverride', { width: 900, height: 600, deviceScaleFactor: 1, mobile: false });
+    await call('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] });
+    await loadDocument('Page.navigate', { url: fixture + '?notebook-summary' });
+    await openNotebook();
+    await verifyNotebookSummary({ evaluate, call, press, frames });
+    console.log('Notebook Summary anchoring, focus, keyboard, motion, refresh, bounds and notebook isolation passed.');
+    return;
+  }
   if (process.argv.includes('--chart-only')) {
     await call('Emulation.setDeviceMetricsOverride', { width: 900, height: 600, deviceScaleFactor: 1, mobile: false });
     await loadDocument('Page.navigate', { url: fixture + '?chart&stale' });
@@ -291,6 +300,118 @@ async function inspect() {
   assert.equal(await evaluate('document.querySelector("#standalone-preview pre").textContent'), 'SELECT (\n  ');
   console.log('Notebook editor and standalone browser checks passed.');
   if (!process.argv.includes('--interactions-only')) await sqlFixture();
+}
+
+async function verifyNotebookSummary({ evaluate, call, press, frames }) {
+  const popup = 'document.querySelector(".notebook-summary-popover")';
+  const trigger = 'Array.from(document.querySelectorAll(".notebook-toolbar-actions button")).find(node => node.getAttribute("aria-label") === "Summary" || node.textContent.trim() === "Summary")';
+  const triggerExists = () => evaluate('!!(' + trigger + ')');
+  const visible = () => evaluate('!!' + popup);
+  const contains = text => evaluate('(' + popup + '?.textContent || "").includes(' + JSON.stringify(text) + ')');
+  const calls = () => evaluate('notebookEditorFixture.calls.filter(call => call.command === "notebook_python_variables_v1")');
+  const close = () => waitFor(async () => !await visible(), 'Summary did not close');
+  const open = () => evaluate('(' + trigger + ').click()');
+  const editorBounds = () => evaluate('(() => { const { x, y, width, height } = document.querySelector(".notebook-editor-content").getBoundingClientRect(); return [x, y, width, height]; })()');
+  const section = caption => '(' + popup + ' && Array.from(' + popup + '.querySelectorAll("button")).find(button => button.textContent.trim() === ' + JSON.stringify(caption) + '))';
+  const facts = () => evaluate('Object.fromEntries(Array.from(' + popup + '.querySelectorAll("dt"), node => [node.textContent, node.nextElementSibling.textContent]))');
+  await waitFor(triggerExists, 'Missing Summary trigger');
+  assert.deepEqual(await calls(), [], 'Closed Summary should never request variables');
+  const bounds = await editorBounds();
+  await evaluate('(' + trigger + ').focus()');
+  assert.equal(await evaluate('document.activeElement === (' + trigger + ')'), true);
+  await press('Enter', 13, 0, '\r');
+  await waitFor(visible, 'Enter did not open a focused Summary trigger');
+  await waitFor(() => contains('before_execution'), 'Opening Summary did not fetch variables');
+  assert.deepEqual(await editorBounds(), bounds, 'Popover must not resize Notebook editor');
+  assert.equal(await evaluate('(' + trigger + ').getAttribute("aria-expanded")'), 'true');
+  for (const caption of ['Notebook statistics', 'Python kernel', 'Results', 'Variables']) {
+    assert.equal(await evaluate(section(caption) + '?.getAttribute("aria-expanded")'), 'true', caption + ' should be an expanded collapsible section');
+  }
+  assert.deepEqual(await facts(), {
+    Cells: '5', Code: '3', Text: '1', Status: 'Idle', Version: '3.13',
+    'Result cells': '1', 'Chart cells': '0', 'Code cells with output': '0',
+  });
+  assert.ok(await contains('DataFrame'));
+  assert.ok(await contains('safe_list'));
+  assert.ok(await contains('<script>literal</script>'), 'Safe scalar must be rendered as text');
+  assert.equal(await evaluate('!!' + popup + '.querySelector("script")'), false);
+  assert.deepEqual((await calls())[0].args, { projectId: 'editor-fixture', notebookId: 'study', python: 'fixture-python', generation: 'summary-first' });
+  assert.ok(await evaluate('(() => { const box = ' + popup + '.getBoundingClientRect(); return box.left >= -1 && box.top >= -1 && box.right <= innerWidth + 1 && box.bottom <= innerHeight + 1; })()'), 'Popup should fit the narrow viewport');
+  await evaluate('document.documentElement.style.setProperty("--color-surface-elevated", "#eff2f8")');
+  assert.equal(await evaluate('getComputedStyle(' + popup + ').backgroundColor'), 'rgb(239, 242, 248)', 'Popover surface should follow the active palette');
+  assert.ok(await evaluate('(() => { const container = ' + popup + '; return [container, ...container.querySelectorAll("*")].some(node => node.scrollHeight > node.clientHeight + 8 && ["auto", "scroll"].includes(getComputedStyle(node).overflowY)); })()'), 'The bounded variable list should scroll vertically');
+  await evaluate(section('Variables') + '.focus()');
+  await press('Enter', 13, 0, '\r');
+  await waitFor(() => evaluate(section('Variables') + '?.getAttribute("aria-expanded") === "false"'), 'Keyboard did not collapse variable section');
+  await press(' ', 32);
+  await waitFor(() => evaluate(section('Variables') + '?.getAttribute("aria-expanded") === "true"'), 'Keyboard did not reopen variable section');
+  await press('Escape', 27);
+  await close();
+  assert.equal(await evaluate('document.activeElement === (' + trigger + ')'), true, 'Escape did not restore the Summary trigger focus');
+
+  // Place the same anchor at a viewport corner to exercise the floating collision middleware.
+  await evaluate('Object.assign((' + trigger + ').style, { position: "fixed", right: "1px", bottom: "1px" })');
+  const anchor = await evaluate('(() => { const box = (' + trigger + ').getBoundingClientRect(); return { x: box.x + box.width / 2, y: box.y + box.height / 2 }; })()');
+  await call('Input.dispatchMouseEvent', { type: 'mousePressed', ...anchor, button: 'left', clickCount: 1 });
+  await call('Input.dispatchMouseEvent', { type: 'mouseReleased', ...anchor, button: 'left', clickCount: 1 });
+  await waitFor(() => evaluate(popup + '?.getAttribute("data-side") === "top"'), 'Summary did not flip above the bottom-edge anchor');
+  assert.ok(await evaluate('getComputedStyle(' + popup + ').transitionDuration.split(",").some(part => parseFloat(part) > 0)'), 'Pointer activation should use a subtle transition when motion is allowed');
+  assert.ok(await evaluate('(() => { const box = ' + popup + '.getBoundingClientRect(); return box.left >= -1 && box.right <= innerWidth + 1; })()'), 'Summary should shift away from the right edge');
+  await press('Escape', 27);
+  await close();
+  await evaluate('(' + trigger + ').removeAttribute("style")');
+
+  await call('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+  await open();
+  await waitFor(visible, 'Could not reopen Summary in reduced motion');
+  await frames();
+  assert.ok(await evaluate('(() => { const style = getComputedStyle(' + popup + '); return [style.animationDuration, style.transitionDuration].every(value => value.split(",").every(part => parseFloat(part) === 0)); })()'), 'Reduced motion should suppress popup transitions');
+  await call('Input.dispatchMouseEvent', { type: 'mousePressed', x: 2, y: 36, button: 'left', clickCount: 1 });
+  await call('Input.dispatchMouseEvent', { type: 'mouseReleased', x: 2, y: 36, button: 'left', clickCount: 1 });
+  await close();
+
+  const beforeRun = (await calls()).length;
+  await evaluate('document.querySelector(".notebook-code-gutter button").click()');
+  await waitFor(() => evaluate('!!notebookEditorFixture.finishPython'), 'Fixture Python execution did not start');
+  await open();
+  await waitFor(visible, 'Summary should be accessible while Python runs');
+  await waitFor(() => evaluate('document.querySelector(".notebook-kernel-status")?.dataset.status === "running"'), 'Kernel did not reach busy state');
+  assert.equal(await contains('before_execution'), false, 'Busy kernel should not display stale variable metadata after reopening');
+  assert.equal((await calls()).length, beforeRun, 'Summary should not inspect a busy kernel');
+  await evaluate('notebookEditorFixture.finishPython()');
+  await waitFor(() => contains('after_execution'), 'Visible Summary did not refresh after completed execution');
+  assert.equal((await facts())['Code cells with output'], '1');
+  await press('Escape', 27);
+  await close();
+
+  await evaluate('notebookEditorFixture.holdNextSummary()');
+  await open();
+  await waitFor(() => evaluate('notebookEditorFixture.summaryPending()'), 'Could not hold a pending Summary request');
+  await evaluate('notebookEditorFixture.setKernel("idle", "summary-second")');
+  await waitFor(() => contains('new_generation'), 'Replaced kernel did not refresh Summary');
+  await evaluate('notebookEditorFixture.releaseSummary()');
+  await frames();
+  assert.equal(await contains('obsolete_summary'), false, 'A late old-generation response replaced current variables');
+  assert.ok(await contains('new_generation'));
+  await press('Escape', 27);
+  await close();
+
+  // Switch notebooks with an in-flight request, then release it from the old notebook.
+  await evaluate('notebookEditorFixture.holdNextSummary()');
+  await open();
+  await waitFor(() => evaluate('notebookEditorFixture.summaryPending()'), 'Could not hold old notebook Summary request');
+  await evaluate('Array.from(document.querySelectorAll(\'[aria-label="Breadcrumb"] button, [aria-label="Breadcrumb"] a\')).find(node => node.textContent.trim() === "Notebooks").click()');
+  await waitFor(() => evaluate('!!document.querySelector(\'.notebook-home-open[title="Other notebook"]\')'), 'Could not return to Notebook home');
+  await close();
+  await evaluate('document.querySelector(\'.notebook-home-open[title="Other notebook"]\').click()');
+  await waitFor(triggerExists, 'Second notebook did not open');
+  await evaluate('notebookEditorFixture.releaseSummary()');
+  await open();
+  await waitFor(visible, 'Second notebook Summary did not open');
+  await waitFor(() => evaluate('document.querySelector(".notebook-kernel-status")?.dataset.status === "stopped"'), 'Second notebook did not report stopped kernel');
+  assert.equal(await contains('obsolete_summary'), false);
+  assert.equal(await contains('new_generation'), false);
+  assert.ok((await calls()).every(call => call.args.notebookId === 'study'));
 }
 
 async function verifySqlCompletion({ evaluate, press, insertText, getText, frames, editor }) {

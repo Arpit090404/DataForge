@@ -1,5 +1,17 @@
 # DataForge progress
 
+## Phase 10 Notebook Summary (2026-12-17)
+
+The Notebook toolbar opens a read-only Summary over the existing workspace. Notebook statistics, Python kernel, Results, and Variables collapse independently and scroll within the anchored popover. Counts come from the open Notebook and its saved or current Code outputs. The surface uses the shared Base UI Popover and Collapsible and supports dismissal, keyboard focus restoration, and reduced motion.
+
+Variables are requested only while Summary is open. Opening and completed executions request a fresh snapshot of the current idle kernel. Interpreter, Notebook, and generation changes invalidate old replies. The renderer displays plain metadata text and stores no variable snapshot in the Notebook. The read-only bridge inspects supported scalar, collection, DataFrame, and array metadata without executing draft code.
+
+`npm.cmd run build -- --configLoader runner` passed in the desktop workspace. `node apps/desktop/tests/notebook-editor.cjs --summary-only` passed at 900 × 600. It covered keyboard opening, disclosure, focus restoration, outside press, viewport positioning, unchanged editor geometry, scrolling, reduced motion, literal text rendering, a busy kernel, execution refresh, delayed replies, and Notebook isolation.
+
+`python apps/desktop/tests/python-completion-kernel.py` passed with real IPython, pandas, and NumPy. The test checks scalar and collection bounds, supported array and DataFrame shapes, adversarial access hooks, no automatic import, unchanged execution history, restart, and busy and unsupported states. Twelve warm Summary lookups measured 2.6 ms median and 3.9 ms maximum in the local bridge fixture.
+
+From `apps/desktop/src-tauri`, `cargo test --locked --offline --lib python_kernel::tests -- --test-threads=1` passed all eight tests with the disposable interpreter. The normal Windows release passed a real-kernel WebView2 159 smoke test at 1440 × 900 and 900 × 600. It verified scalar text and shapes, descriptor safety, keyboard dismissal and focus, reduced motion, Notebook isolation, execution refresh, and unchanged editor geometry and execution history.
+
 ## Phase 10 Notebook visualization blocks (2026-12-17)
 
 Add chart creates an adjacent Notebook cell from an eligible Result or saved SQL output. The cell uses the shared analytical renderer for bar, line, area, scatter, and donut. In-cell settings choose axes, up to five numeric series, labels, title, and legend. The Table view displays the same pinned rows and preserves their original text.

@@ -14,6 +14,9 @@ const COMPLETION_REPLY_TIMEOUT: Duration = Duration::from_millis(350);
 const COMPLETION_ID_PREFIX: &str = "completion:";
 const MAX_COMPLETION_NAME_BYTES: usize = 255;
 const MAX_COMPLETION_ITEMS: usize = 100;
+const MAX_SUMMARY_ITEMS: usize = 64;
+const MAX_SUMMARY_DIMENSIONS: usize = 16;
+const MAX_SUMMARY_INTEGER: u64 = 9_007_199_254_740_991;
 type BridgeOutput = Receiver<Result<BridgeReply>>;
 
 #[derive(Clone, Serialize)]
@@ -24,6 +27,7 @@ struct BridgeReply {
     kind: Option<String>, name: Option<String>, publications: Option<Vec<PythonPublication>>,
     items: Option<serde_json::Value>,
     symbol: Option<serde_json::Value>,
+    summary: Option<serde_json::Value>,
 }
 #[derive(Serialize, Deserialize)]
 struct PythonPublication { name: String, columns: Vec<crate::analytics::ResultColumn>, rows: Vec<Vec<Option<String>>> }
@@ -71,6 +75,36 @@ struct PythonSymbol { name: String, parameters: Option<Vec<PythonParameter>>, do
 
 #[derive(Default, Serialize)]
 pub(super) struct PythonSymbolResult { generation: Option<String>, symbol: Option<PythonSymbol> }
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct PythonVariable {
+    name: String, type_name: String, scalar: Option<String>, length: Option<u64>, dimensions: Option<Vec<u64>>,
+}
+
+impl PythonVariable {
+    fn is_valid(&self) -> bool {
+        let text = |value: &str, limit| !value.is_empty() && value.len() <= limit && !value.chars().any(char::is_control);
+        valid_identifier(&self.name) && !self.name.starts_with('_') && text(&self.type_name, MAX_COMPLETION_NAME_BYTES)
+            && self.scalar.as_ref().is_none_or(|scalar| text(scalar, 384))
+            && self.length.is_none_or(|length| length <= MAX_SUMMARY_INTEGER)
+            && self.dimensions.as_ref().is_none_or(|shape| shape.len() <= MAX_SUMMARY_DIMENSIONS
+                && shape.iter().all(|axis| *axis <= MAX_SUMMARY_INTEGER))
+            && [self.scalar.is_some(), self.length.is_some(), self.dimensions.is_some()].into_iter()
+                .filter(|has_value| *has_value).count() <= 1
+    }
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct PythonVariableSummary { variables: Vec<PythonVariable>, truncated: bool }
+
+#[derive(Default, Serialize)]
+pub(super) struct PythonVariables {
+    generation: Option<String>,
+    #[serde(flatten)]
+    summary: PythonVariableSummary,
+}
 
 struct Session {
     notebook: String, project: PathBuf, environment: PythonEnvironment,
@@ -337,6 +371,21 @@ impl PythonKernels {
                 && symbol.documentation.as_ref().is_none_or(|doc| doc.len() <= 2048
                     && !doc.chars().any(char::is_control)));
         PythonSymbolResult { generation: Some(generation.to_string()), symbol }
+    }
+
+    pub(super) fn variables(
+        &self, project: &ProjectSession, notebook: &str, python: &str, generation: Uuid,
+    ) -> PythonVariables {
+        let Some(summary) = self.request_metadata(project, notebook, python, generation, serde_json::json!({
+            "mode": "variables",
+        })).and_then(|reply| reply.summary).and_then(|raw| serde_json::from_value::<PythonVariableSummary>(raw).ok())
+        else { return PythonVariables::default(); };
+        let mut names = HashSet::new();
+        if summary.variables.len() > MAX_SUMMARY_ITEMS ||
+            !summary.variables.iter().all(|variable| variable.is_valid() && names.insert(&variable.name)) {
+            return PythonVariables::default();
+        }
+        PythonVariables { generation: Some(generation.to_string()), summary }
     }
 
     fn request_metadata(
@@ -852,7 +901,9 @@ frame = pd.DataFrame({"Order total": [1], "quantity": [2]})
             execute(&kernels, path, notebook_id, block_id, source, &python, &Uuid::new_v4().to_string(), None, None, &control).unwrap()
         };
         let query = |generation, mode, target, prefix| kernels.complete(&project, notebook_id, &python, generation, mode, target, prefix);
+        let variables = |generation| kernels.variables(&project, notebook_id, &python, generation);
         assert!(query(Uuid::new_v4(), CompletionMode::Names, None, "").generation.is_none());
+        assert!(variables(Uuid::new_v4()).generation.is_none());
         assert_eq!(kernels.status(notebook_id).status, "stopped");
         assert_eq!(run(code).status, "succeeded");
 
@@ -875,6 +926,15 @@ frame = pd.DataFrame({"Order total": [1], "quantity": [2]})
             "symbol": {"name":"count", "documentation":"Count a probe value.",
                 "parameters":[{"name":"amount", "kind":"positional_or_keyword", "optional":true}]},
         }));
+        let snapshot = variables(old_generation);
+        assert_eq!(snapshot.generation.as_deref(), Some(old_generation.to_string().as_str()));
+        let lookup = |name: &str| snapshot.summary.variables.iter().find(|entry| entry.name == name).unwrap();
+        assert_eq!(lookup("completion_value").scalar.as_deref(), Some("4"));
+        assert_eq!(lookup("hooks").length, Some(0));
+        assert_eq!(lookup("frame").dimensions.as_deref(), Some([1, 2].as_slice()));
+        assert_eq!(lookup("probe").type_name, "Probe");
+        assert_eq!(lookup("probe").scalar, None);
+        assert!(!snapshot.summary.truncated);
         assert!(symbol(old_generation, Some("probe"), "cost").symbol.is_none());
         assert!(symbol(old_generation, Some("probe.count()"), "cost").generation.is_none());
         assert!(query(old_generation, CompletionMode::Members, Some("probe.count()"), "").items.is_empty());
@@ -882,6 +942,9 @@ frame = pd.DataFrame({"Order total": [1], "quantity": [2]})
         assert!(kernels.complete(&project, notebook_id, "other-python", old_generation, CompletionMode::Names, None, "").generation.is_none());
         let foreign = ProjectSession::new(root.join("other"), "other-project".into());
         assert!(kernels.complete(&foreign, notebook_id, &python, old_generation, CompletionMode::Names, None, "").generation.is_none());
+        assert!(kernels.variables(&foreign, notebook_id, &python, old_generation).generation.is_none());
+        assert!(kernels.variables(&project, "other-notebook", &python, old_generation).generation.is_none());
+        assert!(kernels.variables(&project, notebook_id, "other-python", old_generation).generation.is_none());
 
         let check = "assert hooks == []\nimport time\ntime.sleep(2)";
         crate::notebook::update_block_inner(path, block_id, check, Some("python")).unwrap();
@@ -900,6 +963,7 @@ frame = pd.DataFrame({"Order total": [1], "quantity": [2]})
             };
             assert!(query(current, CompletionMode::Names, None, "completion_").generation.is_none());
             assert!(symbol(current, Some("probe"), "count").generation.is_none());
+            assert!(variables(current).generation.is_none());
             assert_eq!(execution.join().unwrap().status, "succeeded");
         });
         assert!(query(old_generation, CompletionMode::Names, None, "").generation.is_none());
@@ -909,9 +973,14 @@ frame = pd.DataFrame({"Order total": [1], "quantity": [2]})
         assert!(query(restarted, CompletionMode::Names, None, "completion_").items.is_empty());
         assert!(symbol(old_generation, Some("probe"), "count").generation.is_none());
         assert!(symbol(restarted, Some("probe"), "count").symbol.is_none());
+        assert!(variables(old_generation).generation.is_none());
+        let fresh = variables(restarted);
+        assert_eq!(fresh.generation.as_deref(), Some(restarted.to_string().as_str()));
+        assert!(fresh.summary.variables.is_empty());
         assert_eq!(db(path).unwrap().query_row("SELECT COUNT(*) FROM executions", [], |row| row.get::<_, i64>(0)).unwrap(), 2);
         project.close().unwrap();
         assert!(query(restarted, CompletionMode::Names, None, "").generation.is_none());
+        assert!(variables(restarted).generation.is_none());
         kernels.close();
         fs::remove_dir_all(root).unwrap();
     }

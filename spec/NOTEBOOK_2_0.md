@@ -1,6 +1,6 @@
 # Phase 10 — Notebook 2.0
 
-**Status:** ADR 0016 accepted. The Code editor foundation, local SQL and Python language assistance, and Notebook Chart blocks are implemented. The variable explorer, execution history view and notebook interchange remain planned. [ADR 0016](DECISIONS/0016-notebook-editor-and-language-assistance.md) records the architectural choices. [Roadmap](../tasks/ROADMAP.md#phase-10--notebook-20) records sequencing and acceptance.
+**Status:** ADR 0016 accepted. The Code editor foundation, local SQL and Python language assistance, and Notebook Chart blocks are implemented. The Notebook Summary replaces the planned variable explorer. The execution history view and notebook interchange remain planned. [ADR 0016](DECISIONS/0016-notebook-editor-and-language-assistance.md) records the architectural choices. [Roadmap](../tasks/ROADMAP.md#phase-10--notebook-20) records sequencing and acceptance.
 
 ## Existing implementation
 
@@ -8,7 +8,7 @@
 | --- | --- |
 | Notebook | [Notebook.tsx](../apps/desktop/src/Notebook.tsx), [notebookKeys.ts](../apps/desktop/src/notebookKeys.ts), and [styles.css](../apps/desktop/src/styles.css) own CodeMirror integration, static Code previews, per-cell language, saves, selection, shortcuts, status gutter and inline outputs. Markdown keeps its native Textarea and Markdown preview. [notebook.rs](../apps/desktop/src-tauri/src/notebook.rs) validates and orders Markdown, Code, Result and Chart records in project SQLite. |
 | SQL and catalog | [analytics.rs](../apps/desktop/src-tauri/src/analytics.rs) validates the saved cell, resolves registered dataset and named-result aliases, builds relations, and runs the trusted Notebook SQL path in a bounded DuckDB worker. Current execution requires one leading SELECT and a registered input. The [dataset catalog](../apps/desktop/src-tauri/src/lib.rs) carries identity, fingerprint and availability. Representation schema metadata, bounded source schema inspection and the [named-result registry](../apps/desktop/src-tauri/src/named_results.rs) already provide pieces of the completion catalog. |
-| Python | [python_kernel.rs](../apps/desktop/src-tauri/src/python_kernel.rs) owns one active project/notebook/interpreter session. The [v3 bridge](../apps/desktop/src-tauri/src/python_kernel.py) uses Jupyter messaging for trusted local execution, interrupt, restart, and bounded data exchange. The bridge has no editor completion or inspection operation. Existing [Code output storage](../apps/desktop/src-tauri/src/code_outputs.rs) pins bounded snapshots to Execution IDs. |
+| Python | [python_kernel.rs](../apps/desktop/src-tauri/src/python_kernel.rs) owns one active project/notebook/interpreter session. The [v3 bridge](../apps/desktop/src-tauri/src/python_kernel.py) uses Jupyter messaging for trusted local execution, interrupt, restart, and bounded data exchange. The bridge also serves bounded editor completion and inspection metadata. Existing [Code output storage](../apps/desktop/src-tauri/src/code_outputs.rs) pins bounded snapshots to Execution IDs. |
 | Visualization | [AnalyticalChart.tsx](../apps/desktop/src/AnalyticalChart.tsx) renders bar, line, area and donut through shadcn Chart and Recharts using [versioned chart specs](../apps/desktop/src/analyticalCharts.ts). [ChatResultDelivery.tsx](../apps/desktop/src/ChatResultDelivery.tsx) supplies the preview type and its own configuration UI. [conversation_chart.rs](../apps/desktop/src-tauri/src/conversation_chart.rs) validates specs and binds them to Chat evidence, fingerprints and preview hashes. Notebook Result blocks can replay pinned typed operations and page the output, which is distinct from a stored preview. |
 
 ## Editor and interaction
@@ -49,9 +49,13 @@ Both languages share the native CodeMirror completion info and tooltip infrastru
 
 ## Notebook tools and artifacts
 
-### Variable explorer
+### Notebook Summary
 
-An optional Variables inspector reads the same bounded, in-memory namespace metadata as Python completion. Refresh when the inspector is open after eligible activity or on explicit request. Show names, kinds/types, and supported DataFrame shapes and columns. Report idle, busy, no kernel, and stale/unavailable metadata with text. No value rendering through object repr, mutation, retained rows, saved workspace state, or namespace restoration after restart. Named results stay in Session Results with their existing durability and provenance rules.
+Summary is a read-only toolbar popover with collapsible Notebook statistics, Python kernel status, Result and Chart counts, and variables. Notebook state supplies cell and output counts. The anchored Base UI surface scrolls within the available viewport and preserves the editor width. It closes on outside press or Escape, restores keyboard focus, and removes enter and exit movement under reduced motion.
+
+The existing versioned Jupyter comm provides bounded variable metadata from the current idle Notebook kernel. Report up to 64 public names and types, bounded scalar text, built-in collection lengths and supported DataFrame or array dimensions. Use a type-only row for objects with unsupported storage, including custom subclasses or extension-backed axes. Limit metadata to the live namespace and render values as plain text. Inspect exact supported types using safe core descriptors and raw metadata. Keep draft evaluation, user descriptors, user formatting, automatic imports, row values, and persistence outside the lookup path. Named results stay in Session Results.
+
+Request fresh metadata on open and after completed executions while the popover is visible. Scope requests to the current project, Notebook, interpreter and kernel generation. Hide obsolete data on lifecycle changes and discard late replies after dismissing, switching or restarting. Report busy, restarting, stopped, unavailable and empty states in text.
 
 ### Execution history
 

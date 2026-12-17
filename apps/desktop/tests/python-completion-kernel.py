@@ -49,21 +49,31 @@ def run():
             result = expect(send("complete_v1", mode="symbol", target=target, name=name), status)
             return result.get("symbol")
 
+        def summary(status="completed"):
+            result = expect(send("complete_v1", mode="variables"), status)
+            if status != "completed":
+                assert "summary" not in result, result
+                return {}, False
+            data = result["summary"]
+            return {row["name"]: row for row in data["variables"]}, data["truncated"]
+
         try:
             expect("ready", "ready", timeout=25)
             assert complete("columns", "unbound") == {}
-            cold = execute("import sys; print(int('pandas' in sys.modules))")
+            assert summary() == ({}, False)
+            cold = execute("import sys; print(int('pandas' in sys.modules or 'numpy' in sys.modules))")
             assert cold["count"] == 1 and cold["outputs"][0]["text"].strip() == "0", cold
 
             bindings = execute('''
 import math
 import pandas as pd
+import numpy as np
 import types
 
 calls = []
 class ProbeMeta(type):
     def __getattribute__(self, name):
-        if name in ("__dict__", "__mro__"):
+        if name in ("__dict__", "__mro__", "__name__"):
             calls.append("metaclass")
         return super().__getattribute__(name)
 
@@ -124,6 +134,45 @@ class FrameSubclass(pd.DataFrame):
         calls.append("subclass columns")
         return super().columns
 subframe = FrameSubclass(frame)
+string_frame = pd.DataFrame({"left": [1, 2], "right": [3, 4]}, index=["zone", "area"])
+time_frame = pd.DataFrame({"left": [1, 2]}, index=pd.date_range("2026-01-01", periods=2))
+poisoned_frame = pd.DataFrame({"left": [1, 2]})
+object.__setattr__(poisoned_frame, "_mgr", probe)
+
+class SneakyText(str):
+    def __str__(self):
+        calls.append("string subclass")
+    def __len__(self):
+        calls.append("string length")
+    @property
+    def __dict__(self):
+        calls.append("string dictionary")
+
+class SneakyList(list):
+    def __len__(self):
+        calls.append("list subclass")
+
+class SneakyArray(np.ndarray):
+    @property
+    def shape(self):
+        calls.append("array subclass")
+        return ()
+
+scalar_unicode = "🧪" * 150
+scalar_escape = "row" + chr(10) + "value"
+scalar_empty = ""
+scalar_bool = True
+scalar_float = 2.5
+scalar_complex = 2 + 3j
+scalar_none = None
+scalar_huge = 10 ** 300
+collection = [Label(), probe, "value"]
+huge_range = range(10 ** 100)
+sneaky_text = SneakyText("value")
+sneaky_list = SneakyList(collection)
+sneaky_array = np.zeros(1).view(SneakyArray)
+array = np.zeros((2, 3, 4))
+scalar_array = np.array(1)
 
 class Key:
     def __hash__(self):
@@ -180,29 +229,68 @@ calls.clear()
             assert symbol("not_exported", "trap_module") is None
             assert symbol("declared_method", "probe()", status="unavailable") is None
 
+            entries, truncated = summary()
+            assert not truncated, entries
+            assert entries["loaded_value"]["scalar"] == "42", entries
+            assert entries["scalar_bool"]["scalar"] == "True"
+            assert entries["scalar_float"]["scalar"] == "2.5"
+            assert entries["scalar_complex"]["scalar"] == "(2+3j)"
+            assert entries["scalar_none"]["scalar"] == "None"
+            assert entries["scalar_huge"]["scalar"] is None
+            assert entries["scalar_empty"]["scalar"] == '""'
+            assert entries["scalar_escape"]["scalar"] == '"row\\u000avalue"'
+            assert entries["scalar_unicode"]["scalar"].endswith('…"')
+            assert len(entries["scalar_unicode"]["scalar"].encode()) <= 384
+            assert entries["collection"]["length"] == 3
+            assert entries["huge_range"]["length"] is None
+            assert entries["probe"] == {
+                "name": "probe", "type_name": "Probe", "scalar": None, "length": None, "dimensions": None,
+            }
+            for name in ("subframe", "poisoned_frame", "sneaky_array", "sneaky_text", "sneaky_list"):
+                assert all(entries[name][field] is None for field in ("scalar", "length", "dimensions")), entries[name]
+            assert entries["frame"]["dimensions"] == [1, 4], entries["frame"]
+            assert entries["string_frame"]["dimensions"] == [2, 2], entries["string_frame"]
+            assert entries["time_frame"]["dimensions"] == [2, 1], entries["time_frame"]
+            assert entries["array"]["dimensions"] == [2, 3, 4]
+            assert entries["scalar_array"]["dimensions"] == []
+            assert len(entries) <= 64 and not {"dataforge", "In", "Out"} & entries.keys()
+
+            summary_timings = []
             timings = []
             for _ in range(12):
                 start = perf_counter()
                 assert symbol("supported") == help_data
                 timings.append((perf_counter() - start) * 1000)
+                start = perf_counter()
+                assert summary() == (entries, False)
+                summary_timings.append((perf_counter() - start) * 1000)
             inspected = execute("del list, set, type, Exception; print(calls)")
             assert inspected["count"] == 3 and inspected["outputs"][0]["text"].strip() == "[]", inspected
+
+            execute("globals().update({'many_' + str(i): i for i in range(70)})")
+            bounded, capped = summary()
+            assert len(bounded) == 64 and capped, (len(bounded), capped)
 
             busy = send("execute", workdir=scratch, inputs=[], code="import time; time.sleep(0.5)")
             pending = send("complete_v1", mode="names", target=None, prefix="")
             expect(pending, "busy")
             assert symbol("supported", status="busy") is None
+            assert summary(status="busy") == ({}, False)
             expect(busy, "succeeded")
 
             execute("get_ipython().kernel.comm_manager.targets.pop('dataforge_completion_v1', None);")
             assert complete("names", status="unavailable") == {}
+            assert summary(status="unavailable") == ({}, False)
             expect(send("restart"), "restarted", timeout=25)
             assert complete("names", prefix="loaded") == {}
+            assert summary() == ({}, False)
             assert symbol("supported") is None
             refreshed = execute("new_binding = True")
             assert refreshed["count"] == 1, refreshed
             assert complete("names", prefix="new_") == {"new_binding": "variable"}
-            print("Python kernel completion and signature inspection passed accuracy, hook isolation, busy, unsupported, restart, and history checks")
+            assert summary()[0]["new_binding"]["scalar"] == "True"
+            print("Python kernel completion, signature inspection and variable summary passed accuracy, hook isolation, busy, unsupported, restart, and history checks")
+            print(f"Warm variable summary latency over {len(summary_timings)} requests was {median(summary_timings):.1f} ms median and {max(summary_timings):.1f} ms maximum.")
             print(f"Warm signature inspection latency over {len(timings)} requests was {median(timings):.1f} ms median and {max(timings):.1f} ms maximum.")
         finally:
             send("shutdown")
