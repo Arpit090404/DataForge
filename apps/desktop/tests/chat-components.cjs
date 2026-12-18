@@ -124,6 +124,28 @@ async function inspect() {
         if (!result.result?.result?.value) throw Error('Backspace did not remove @ and close the menu while retaining composer focus');
       }
     }
+    if (mode === 'mentions&caret' || mode === 'mentions') {
+      if (mode === 'mentions') {
+        // Run the caret check on its own draft to avoid changing the send fixture above.
+        await call('Page.navigate', { url: url.replace('?mentions&verify', '?mentions&caret&verify') });
+        for (let attempt = 0; attempt < 150; attempt++) {
+          await pause(100);
+          const loaded = await call('Runtime.evaluate', {
+            expression: 'new URLSearchParams(location.search).has("caret") && document.documentElement.dataset.verification === "passed"',
+            returnByValue: true,
+          });
+          if (loaded.result?.result?.value) break;
+          if (attempt === 149) throw Error('Caret fixture did not restore two mentions');
+        }
+      }
+      const { verifyChatCaret } = require('./chat-caret-assertions.cjs');
+      await verifyChatCaret(async (method, parameters) => {
+        const response = await call(method, parameters);
+        if (response.error) throw Error(response.error.message);
+        return response.result;
+      });
+      await call('Emulation.setDeviceMetricsOverride', { width: 900, height: 600, deviceScaleFactor: 1, mobile: false });
+    }
     if (mode === 'persistent-context&sources-menu') {
       const capture = await call('Page.captureScreenshot', { format: 'png' });
       fs.writeFileSync(path.join(os.tmpdir(), 'dataforge-chat-sources-menu.png'), Buffer.from(capture.result.data, 'base64'));

@@ -6,16 +6,16 @@ use serde::Serialize;
 use crate::{db, error, now, AppError, Result};
 
 const MAX_NOTEBOOKS: i64 = 50;
-const MAX_BLOCKS: i64 = 200;
-const MAX_CONTENT_BYTES: usize = 20_000;
+pub(super) const MAX_BLOCKS: i64 = 200;
+pub(super) const MAX_CONTENT_BYTES: usize = 20_000;
 
 #[derive(Debug, Serialize)]
 pub(super) struct NotebookSummary { id: String, title: String, created_at: String, updated_at: String, block_count: i64 }
 #[derive(Debug, Serialize)]
-pub(super) struct Notebook { id: String, title: String, created_at: String, updated_at: String, blocks: Vec<NotebookBlock> }
+pub(super) struct Notebook { id: String, pub(super) title: String, created_at: String, updated_at: String, pub(super) blocks: Vec<NotebookBlock> }
 #[derive(Debug, Serialize)]
-pub(super) struct NotebookBlock { pub(super) id: String, notebook_id: String, position: i64, kind: String, content: String,
-    execution_id: Option<String>, language: Option<String>, created_at: String, updated_at: String }
+pub(super) struct NotebookBlock { pub(super) id: String, notebook_id: String, position: i64, pub(super) kind: String, pub(super) content: String,
+    execution_id: Option<String>, pub(super) language: Option<String>, created_at: String, updated_at: String }
 
 pub(super) fn create_tables(conn: &Connection) -> Result<()> {
     conn.execute_batch("CREATE TABLE notebooks (
@@ -153,9 +153,11 @@ pub(super) fn list_notebooks_inner(project: &Path) -> Result<Vec<NotebookSummary
     result
 }
 pub(super) fn get_notebook_inner(project: &Path, id: &str) -> Result<Notebook> {
-    let conn=db(project)?;
-    let item=summary(&conn,id)?;
-    Ok(Notebook {id:item.id,title:item.title,created_at:item.created_at,updated_at:item.updated_at,blocks:blocks(&conn,id)?})
+    get_in_connection(&db(project)?, id)
+}
+pub(super) fn get_in_connection(conn: &Connection, id: &str) -> Result<Notebook> {
+    let item=summary(conn,id)?;
+    Ok(Notebook {id:item.id,title:item.title,created_at:item.created_at,updated_at:item.updated_at,blocks:blocks(conn,id)?})
 }
 pub(super) fn create_notebook_inner(project: &Path, value: &str) -> Result<Notebook> {
     let mut conn=db(project)?;

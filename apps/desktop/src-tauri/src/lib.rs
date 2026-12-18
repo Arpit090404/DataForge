@@ -11,6 +11,7 @@ mod sql_completion;
 pub fn run_sql_worker() -> i32 { analytics::sql_worker_main() }
 mod notebook;
 mod notebook_chart;
+mod notebook_ipynb;
 mod chart_validation;
 mod python_kernel;
 mod code_outputs;
@@ -21,7 +22,7 @@ mod conversation;
 #[cfg(test)]
 mod conversation_rpc;
 
-const SCHEMA_VERSION: i64 = 35;
+const SCHEMA_VERSION: i64 = 36;
 const MAX_SCAN_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_SCAN_ROWS: usize = 20_000;
 const MAX_COLUMNS: usize = 128;
@@ -144,6 +145,7 @@ fn db(project: &Path) -> Result<Connection> {
             notebook::migrate_v34_to_v35(&conn)?;
             notebook_chart::create_tables(&conn)?;
         }
+        if current < 36 { notebook_ipynb::create_tables(&conn)?; }
         if (24..28).contains(&current) || current == 34 {
             let damaged: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM pragma_foreign_key_check)",[],|r|r.get(0))
                 .map_err(|_| storage_error())?;
@@ -200,6 +202,7 @@ fn create_project_inner(name: &str, location: &str) -> Result<ProjectState> {
     notebook::migrate_v34_to_v35(&conn)?;
     code_outputs::create_tables(&conn)?;
     notebook_chart::create_tables(&conn)?;
+    notebook_ipynb::create_tables(&conn)?;
     named_results::create_tables(&conn)?;
     investigation::create_tables(&conn)?;
     investigation::migrate_v8_to_v9(&conn)?;
@@ -658,6 +661,49 @@ async fn cleanup_notebook_outputs(state: State<'_, ActiveProject>) -> Result<cod
     let project=active(&state)?;
     tauri::async_runtime::spawn_blocking(move || code_outputs::cleanup(&project)).await.map_err(|_|storage_error())?
 }
+fn notebook_file_session(state: &State<'_, ActiveProject>, project_id: &str) -> Result<conversation::grants::ProjectSession> {
+    let session = active_session(state)?;
+    if session.project_id() != project_id {
+        return Err(error("project_changed", "Open the intended project before using Notebook interchange."));
+    }
+    Ok(session)
+}
+
+#[tauri::command]
+async fn import_notebook_ipynb_v1(
+    project_id: String, window: tauri::WebviewWindow, state: State<'_, ActiveProject>,
+) -> Result<Option<notebook_ipynb::ImportReport>> {
+    use tauri_plugin_dialog::DialogExt;
+    let session = notebook_file_session(&state, &project_id)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(file) = window.dialog().file().set_parent(&window).set_title("Import Jupyter Notebook")
+            .add_filter("Jupyter Notebook", &["ipynb"]).blocking_pick_file() else { return Ok(None); };
+        let path = file.into_path().map_err(|_| error("ipynb_read", "Choose a local .ipynb file."))?;
+        let _scope = session.guard()?;
+        notebook_ipynb::import(session.path(), &path).map(Some)
+    }).await.map_err(|_| storage_error())?
+}
+
+#[tauri::command]
+async fn export_notebook_ipynb_v1(
+    project_id: String, notebook_id: String, window: tauri::WebviewWindow, state: State<'_, ActiveProject>,
+) -> Result<Option<notebook_ipynb::ExportReport>> {
+    use tauri_plugin_dialog::DialogExt;
+    let session = notebook_file_session(&state, &project_id)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let export = {
+            let _scope = session.guard()?;
+            notebook_ipynb::prepare_export(session.path(), &notebook_id)?
+        };
+        let Some(file) = window.dialog().file().set_parent(&window).set_title("Export Jupyter Notebook")
+            .set_file_name(&export.file_name).add_filter("Jupyter Notebook", &["ipynb"]).blocking_save_file()
+            else { return Ok(None); };
+        let path = file.into_path().map_err(|_| error("ipynb_write", "Choose a local .ipynb destination."))?;
+        let _scope = session.guard()?;
+        notebook_ipynb::write_export(&path, export).map(Some)
+    }).await.map_err(|_| storage_error())?
+}
+
 #[tauri::command]
 async fn create_notebook(title: String, state: State<'_, ActiveProject>) -> Result<notebook::Notebook> {
     let project = active(&state)?;
@@ -1316,6 +1362,7 @@ pub fn run() {
             list_notebooks, get_notebook, get_notebook_code_outputs, clear_notebook_code_outputs, notebook_output_usage, cleanup_notebook_outputs, create_notebook, rename_notebook, delete_notebook,
             add_block, update_block, update_result_block, delete_block, move_block, get_execution_result,
             add_notebook_chart_v1, get_notebook_chart_v1, save_notebook_chart_v1,
+            import_notebook_ipynb_v1, export_notebook_ipynb_v1,
             list_conversations_v1, create_conversation_v1, open_conversation_v1,
             list_conversation_proposals_v1, get_analytical_chart_v1, save_analytical_chart_v1,
             decide_conversation_proposal_v1,
@@ -1460,7 +1507,7 @@ mod tests {
         let root = fixture(); let project = create_project_inner("Legacy", root.to_str().unwrap()).unwrap();
         let conn = db(Path::new(&project.project.path)).unwrap();
         remove_investigation_v8(&conn);
-        conn.execute_batch("DROP TABLE notebook_charts; DROP TABLE code_execution_outputs; DROP TABLE code_output_blobs; DROP TABLE notebook_blocks; DROP TABLE notebooks; DROP TABLE representations; DROP TABLE executions; PRAGMA user_version = 1;").unwrap();
+        conn.execute_batch("DROP TABLE notebook_ipynb_tags; DROP TABLE notebook_charts; DROP TABLE code_execution_outputs; DROP TABLE code_output_blobs; DROP TABLE notebook_blocks; DROP TABLE notebooks; DROP TABLE representations; DROP TABLE executions; PRAGMA user_version = 1;").unwrap();
         drop(conn);
         let reopened = open_project_inner(&project.project.path).unwrap();
         assert_eq!(reopened.project.id, project.project.id);
@@ -1474,7 +1521,7 @@ mod tests {
         let root = fixture(); let project = create_project_inner("Legacy2", root.to_str().unwrap()).unwrap();
         let conn = db(Path::new(&project.project.path)).unwrap();
         remove_investigation_v8(&conn);
-        conn.execute_batch("DROP TABLE notebook_charts; DROP TABLE code_execution_outputs; DROP TABLE code_output_blobs; DROP TABLE notebook_blocks; DROP TABLE notebooks; PRAGMA user_version = 2;").unwrap();
+        conn.execute_batch("DROP TABLE notebook_ipynb_tags; DROP TABLE notebook_charts; DROP TABLE code_execution_outputs; DROP TABLE code_output_blobs; DROP TABLE notebook_blocks; DROP TABLE notebooks; PRAGMA user_version = 2;").unwrap();
         drop(conn);
         assert!(notebook::create_notebook_inner(Path::new(&project.project.path), "Notes").is_ok());
         let conn = db(Path::new(&project.project.path)).unwrap();
@@ -1486,7 +1533,7 @@ mod tests {
         let root=fixture(); let project=create_project_inner("Legacy4",root.to_str().unwrap()).unwrap();
         let path=Path::new(&project.project.path); let conn=db(path).unwrap();
         remove_investigation_v8(&conn);
-        conn.execute_batch("DROP TABLE notebook_charts; DROP TABLE code_execution_outputs; DROP TABLE code_output_blobs; PRAGMA user_version=4;").unwrap();
+        conn.execute_batch("DROP TABLE notebook_ipynb_tags; DROP TABLE notebook_charts; DROP TABLE code_execution_outputs; DROP TABLE code_output_blobs; PRAGMA user_version=4;").unwrap();
         drop(conn);
         open_project_inner(&project.project.path).unwrap();
         let conn=db(path).unwrap();
@@ -1500,7 +1547,7 @@ mod tests {
         let path=Path::new(&project.project.path);
         let conn=db(path).unwrap();
         remove_investigation_v8(&conn);
-        conn.execute_batch("DROP TABLE notebook_charts; DROP TABLE code_execution_outputs; DROP TABLE code_output_blobs; DROP TABLE notebook_blocks;
+        conn.execute_batch("DROP TABLE notebook_ipynb_tags; DROP TABLE notebook_charts; DROP TABLE code_execution_outputs; DROP TABLE code_output_blobs; DROP TABLE notebook_blocks;
             CREATE TABLE notebook_blocks (
                 id TEXT PRIMARY KEY, notebook_id TEXT NOT NULL REFERENCES notebooks(id) ON DELETE CASCADE,
                 position INTEGER NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('markdown','result')),

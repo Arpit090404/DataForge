@@ -47,6 +47,8 @@ type Result = { execution: Execution; columns: { name: string; data_type: string
 type Block = { id: string; notebook_id: string; position: number; kind: 'markdown' | 'code' | 'result' | 'chart'; content: string; language: 'python' | 'sql' | null; execution_id: string | null; created_at: string; updated_at: string };
 type Notebook = { id: string; title: string; created_at: string; updated_at: string; blocks: Block[] };
 type Summary = { id: string; title: string; updated_at: string; block_count: number };
+type ImportReport = { notebook_id: string; imported_cells: number; omissions: string[] };
+type ExportReport = { exported_cells: number; omissions: string[] };
 const eagerCodePreviewLimit = 64 * 1024;
 type Source = { id: string; name: string; status: string };
 type PythonEnvironment = { path: string; version: string };
@@ -189,6 +191,7 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
   const [listStatus, setListStatus] = useState<'loading' | 'retrying' | 'ready' | 'error'>('loading');
   const [listError, setListError] = useState('');
   const [notebook, setNotebook] = useState<Notebook | null>(null);
+  const [interchangeNotice, setInterchangeNotice] = useState<{ notebookId: string | null; text: string; omissions: string[] } | null>(null);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [languages, setLanguages] = useState<Record<string, 'python' | 'sql'>>({});
   const [search, setSearch] = useState('');
@@ -738,7 +741,15 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
   useEffect(() => { failedAutoSave.current = false; }, [notebook?.id, title, drafts, languages]);
   useEffect(() => {
     if (!notebook || !dirty || busy || failedAutoSave.current) return;
-    const timer = setTimeout(() => { void action(async () => { try { await saveNotebook(); } catch (e) { failedAutoSave.current = true; throw e; } }); }, 1200);
+    function autosave() {
+      // A save briefly makes the editor read-only, which closes CodeMirror's menu.
+      if (codeEditorRef.current?.hasCompletion()) {
+        timer = setTimeout(autosave, 200);
+        return;
+      }
+      void action(async () => { try { await saveNotebook(); } catch (e) { failedAutoSave.current = true; throw e; } });
+    }
+    let timer = setTimeout(autosave, 1200);
     return () => clearTimeout(timer);
   }, [notebook?.id, dirty, title, drafts, languages, busy]);
   async function insert(kind: 'markdown' | 'code', relativeTo?: string, placement?: 'before' | 'after') {
@@ -883,6 +894,40 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
   const chartSourceRevision = notebook?.blocks.filter(block => block.kind !== 'chart')
     .map(block => block.id + ':' + block.updated_at).join('|') + ':' + (sqlExecutions[0]?.id ?? '') + ':' + chartOutputRevision;
 
+  async function importIpynb() {
+    if (dirty) return;
+    const report = await invoke<ImportReport | null>('import_notebook_ipynb_v1', { projectId });
+    if (!report) return;
+    try {
+      await load(report.notebook_id);
+    } catch (failure) {
+      throw new Error('The notebook was imported. Open it from Notebook Home. ' + message(failure));
+    }
+    setInterchangeNotice({
+      notebookId: report.notebook_id,
+      text: `Imported ${report.imported_cells} source ${report.imported_cells === 1 ? 'cell' : 'cells'} into a new Notebook.`,
+      omissions: report.omissions,
+    });
+  }
+
+  async function exportIpynb(id: string) {
+    if (notebook?.id === id && dirty) await saveNotebook();
+    const report = await invoke<ExportReport | null>('export_notebook_ipynb_v1', { projectId, notebookId: id });
+    if (!report) return;
+    setInterchangeNotice({
+      notebookId: notebook?.id ?? null,
+      text: `Exported ${report.exported_cells} source ${report.exported_cells === 1 ? 'cell' : 'cells'}.`,
+      omissions: report.omissions,
+    });
+  }
+
+  const interchangeStatus = interchangeNotice && interchangeNotice.notebookId === (notebook?.id ?? null)
+    ? <div className="notebook-interchange-report" role="status" aria-label="Jupyter interchange report">
+      <strong>{interchangeNotice.text}</strong>
+      {interchangeNotice.omissions.length > 0 && <ul>{interchangeNotice.omissions.map((omission, index) =>
+        <li key={index}>{omission}</li>)}</ul>}
+    </div> : null;
+
   async function addChart(sourceBlockId: string, pinExecutionId: string) {
     if (!notebook) return;
     setChartFailure(null);
@@ -899,8 +944,19 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
   }
   return <><div ref={notebook ? undefined : notebookViewport} hidden={auditReportOpen} className={`notebook-workspace ${notebook ? 'notebook-editor' : 'notebook-home'}`} onKeyDown={onKeyDown}>
     {!notebook ? <>
-      <div className="notebook-heading"><span className="eyebrow">{projectName ?? 'Current project'}</span><div className="notebook-heading-title"><h1>Notebooks</h1><Button variant="secondary" size="small" disabled={busy || listStatus !== 'ready'} onClick={() => void action(async () => { await saveHomeRename(); const next = await invoke<Notebook>('create_notebook', { title: 'Untitled Notebook' }); setNotebook(next); setTitle(next.title); setSelectedId(null); setEditingId(null); setAuditDraft(null); setAuditMarkedIds([]); setAuditContext([]); setAuditObjective(''); setTargetResultId(null); setAnalysisSourceId(''); setAnalysisResult(null); setConfiguration(defaultConfiguration()); await refresh(); })}><Plus size={16}/> New Notebook</Button></div><p>Keep notes, code, and saved analytical results together.</p></div>
+      <div className="notebook-heading"><span className="eyebrow">{projectName ?? 'Current project'}</span><div className="notebook-heading-title"><h1>Notebooks</h1><ButtonGroup aria-label="Create notebook"><Button variant="secondary" size="small" disabled={busy || listStatus !== 'ready'} onClick={() => void action(async () => { await saveHomeRename(); const next = await invoke<Notebook>('create_notebook', { title: 'Untitled Notebook' }); setNotebook(next); setTitle(next.title); setSelectedId(null); setEditingId(null); setAuditDraft(null); setAuditMarkedIds([]); setAuditContext([]); setAuditObjective(''); setTargetResultId(null); setAnalysisSourceId(''); setAnalysisResult(null); setConfiguration(defaultConfiguration()); await refresh(); })}><Plus size={16}/> New Notebook</Button>
+        <DropdownMenu>
+          <DropdownMenuTrigger disabled={busy || listStatus !== 'ready' || !!renamingId}
+            render={<Button variant="secondary" size="small" className="notebook-home-new-more" aria-label="More notebook creation options"/>}>
+            <ChevronDown aria-hidden="true"/>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent>
+            <DropdownMenuItem onClick={() => void action(importIpynb)}>Import Jupyter notebook…</DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </ButtonGroup></div><p>Keep notes, code, and saved analytical results together.</p></div>
       {error && <div className="inline-error" role="alert">{error}</div>}
+      {interchangeStatus}
       <div className="notebook-home-controls">
         <SearchInputGroup className="notebook-search">
           <InputGroupInput aria-label="Search notebooks" disabled={listStatus !== 'ready'} value={search}
@@ -922,12 +978,14 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
           : <><Button variant="ghost" className="notebook-home-open" title={item.title} disabled={busy} onClick={openNotebook}><BookOpen size={16}/><strong>{item.title}</strong></Button><span className="notebook-home-meta"><span className="notebook-home-date">{new Date(item.updated_at).toLocaleString()}</span><span className="notebook-home-count"><span className="sr-only">Cells: </span>{item.block_count}<span className="notebook-home-count-unit" aria-hidden="true"> cells</span></span></span></>}
         <DropdownMenu><DropdownMenuTrigger render={<Button variant="icon" className="notebook-home-actions" aria-label={`Actions for ${item.title}`} title="Notebook actions" disabled={busy} />}><Ellipsis size={16}/></DropdownMenuTrigger><DropdownMenuContent>
           <DropdownMenuItem disabled={busy || renamingId === item.id} onClick={renameNotebook}>Rename</DropdownMenuItem>
+          <DropdownMenuItem disabled={busy || renamingId === item.id} onClick={() => void action(() => exportIpynb(item.id))}>Export Jupyter source…</DropdownMenuItem>
           <DropdownMenuSeparator />
           <DropdownMenuItem destructive disabled={busy} onClick={deleteNotebook}>Delete</DropdownMenuItem>
         </DropdownMenuContent></DropdownMenu>
         </ContextMenuTrigger><ContextMenuContent>
           <ContextMenuItem disabled={busy} onClick={openNotebook}>Open notebook</ContextMenuItem>
           <ContextMenuItem disabled={busy || renamingId === item.id} onClick={renameNotebook}>Rename</ContextMenuItem>
+          <ContextMenuItem disabled={busy || renamingId === item.id} onClick={() => void action(() => exportIpynb(item.id))}>Export Jupyter source…</ContextMenuItem>
           <ContextMenuSeparator/>
           <ContextMenuItem destructive disabled={busy} onClick={deleteNotebook}>Delete</ContextMenuItem>
         </ContextMenuContent></ContextMenu>;
@@ -1016,6 +1074,9 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
                     <DropdownMenuItem disabled={busy || !dirty} onClick={() => void action(saveNotebook)}>Save notebook</DropdownMenuItem>
                     <DropdownMenuItem onClick={showAudits}>Audit history</DropdownMenuItem>
                     <DropdownMenuSeparator/>
+                    <DropdownMenuItem disabled={busy || dirty || !!analysisRunId} onClick={() => void action(importIpynb)}>Import Jupyter notebook…</DropdownMenuItem>
+                    <DropdownMenuItem disabled={busy || !!analysisRunId} onClick={() => void action(() => exportIpynb(notebook.id))}>Export Jupyter source…</DropdownMenuItem>
+                    <DropdownMenuSeparator/>
                     <DropdownMenuItem onClick={() => { openSettingsAfterMenu.current = true; }}>Notebook shortcuts and settings</DropdownMenuItem>
                   </DropdownMenuContent>
                 </DropdownMenu>
@@ -1053,6 +1114,7 @@ export default function NotebookWorkspace({ active, onDirtyChange, onResultsChan
         if (active && !auditReportOpen) notebookScroll.current = event.currentTarget.scrollTop;
       }}>
       {error && <div className="inline-error" role="alert">{error}</div>}
+      {interchangeStatus}
       <div className="notebook-blocks">{notebook.blocks.map((block, index) => {
         const draft = drafts[block.id] ?? block.content; const language = languages[block.id] ?? block.language;
         const changed = draft !== block.content || language !== block.language; const selected = selectedId === block.id; const editing = editingId === block.id;

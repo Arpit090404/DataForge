@@ -15,6 +15,7 @@ export type CodeSelection = [anchor: number, head: number];
 export interface CodeEditorHandle {
   focus(selection?: CodeSelection): void;
   getSelection(): CodeSelection;
+  hasCompletion(): boolean;
 }
 
 interface CodeEditorProps {
@@ -372,6 +373,7 @@ export function CodeEditor(props: CodeEditorProps) {
       editor.focus();
     },
     getSelection: () => view.current ? readSelection(view.current) : [0, 0],
+    hasCompletion: () => !!view.current && completionStatus(view.current.state) !== null,
   }), []);
 
   return <div className={className} data-code-editor="" ref={host}/>;

@@ -1,5 +1,31 @@
 # DataForge progress
 
+## Chat composer caret alignment (2026-12-18)
+
+The composer uses a native textarea for input and an overlay for visible mention highlighting. The layers previously used different font sizes and line heights, and the overlay gave mentions a heavier font weight. Those differences accumulated across the line. The overlay also kept its full width when a textarea scrollbar appeared.
+
+The layers now share one typography, spacing, and wrapping rule. The overlay uses the textarea's measured content width and scroll position, including at fractional widths. Composer mentions keep their semantic color and missing-source treatment without changing text metrics. The textarea still owns the caret, selection, input, and clipboard behavior.
+
+The new caret regression uses the browser's native textarea hit-testing against visible character bounds. The previous Windows release failed between two mentions at a visible offset of 20 and an editable offset of 17. The rebuilt release passed native WebView2 at 1440 × 900 with 100%, 900 × 600 with 125%, and 1100 × 720 with 150% emulated device scaling. Coverage includes mention insertion and autocomplete, mid-sentence insertion and deletion, drag selection, the Ctrl+C selection event, wrapping, and scrolling. The `mentions&caret`, `mentions&mentions-menu`, and `mentions` modes of `node apps/desktop/tests/chat-components.cjs` also passed.
+
+## Notebook completion and autosave (2026-12-18)
+
+Autosave now waits for the active CodeMirror completion request or menu to settle. Previously, autosave briefly made the editor read-only and closed suggestions before the shared five-second idle timer elapsed. The menu still dismisses when accepted, cancelled, or invalidated. Draft persistence resumes automatically when it closes.
+
+The `--python-completion-only` browser test verified automatic opening, the five-second idle timeout after keyboard navigation, and autosave resuming after dismissal. The `--sql-completion-only` browser test also passed. The optimized Windows release passed a native WebView2 smoke test at 900 × 600. The menu closed after 5,013 ms of idle time and autosave committed the draft to SQLite.
+
+## Source-only Jupyter Notebook interchange (2026-12-18)
+
+Notebook Home offers Import Jupyter notebook from the existing creation action. The editor overflow also offers import when the current edits are saved. Export Jupyter source lives in the editor overflow and Notebook Home row menus. Both operations open native file dialogs. The Notebook workspace reports transferred cells and omitted material in plain text.
+
+The v4 adapter preserves Python and Markdown source, cell order, supported title and tags, and DataForge SQL through an inert raw-cell marker. Import creates a separate Notebook in one transaction and restores no outputs, attachments, or execution state. Result and Chart blocks are reported as omissions on source export.
+
+From the desktop workspace, `npm.cmd run build -- --configLoader runner` passed. From the repository root, the `--ipynb-only` and `--toolbar-only` variants of `node apps/desktop/tests/notebook-editor.cjs` and `node apps/desktop/tests/notebook-home.cjs` passed. Browser coverage includes cancellation, malformed-file feedback, project-scoped import and export commands, omitted material, and opening a separate Notebook without executing its source.
+
+From `apps/desktop/src-tauri`, `cargo test --locked --offline --lib notebook_ipynb::tests -- --test-threads=1` passed three tests for Unicode and multiline fidelity, SQL and tag round trips, SQLite persistence, malformed and oversized files, unsupported content, and safe export failure. The combined Notebook, Chart, and migration suite passed 32 tests.
+
+The normal Windows release passed a WebView2 smoke test with the actual Open and Save dialogs. It exercised cancellation, malformed-file feedback, a new SQLite Notebook with exact Unicode and multiline source, and source export with preserved tags, unique IDs, and the inert SQL marker. The test accepted the native overwrite confirmation and verified the destination changed. The exported file passed the published v4.5 schema definitions using PowerShell `Test-Json` with the schema's dialect declaration adapted for the installed validator.
+
 ## Notebook toolbar refinement (2026-12-17)
 
 The toolbar uses a Run all split button with selected-cell and range commands, a separate Add cell dropdown, and aligned Audit and Summary ghost actions. Audit shows its count when cells are marked. The compact save status is read-only. Its independent overflow contains Save notebook, Audit history, and a link to the existing shortcuts and settings popover. The kernel control keeps its existing implementation.
