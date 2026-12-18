@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::{db, error, list_datasets_inner, now, source_info, AppError, Result};
 
 const MATERIALIZER_VERSION: &str = "csv-text-v1";
-const MAX_SOURCE_BYTES: u64 = 64 * 1024 * 1024;
+pub(super) const MAX_SOURCE_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_SQL_SOURCE_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_SOURCE_ROWS: usize = 250_000;
 const MAX_COLUMNS: usize = 128;

@@ -1,5 +1,13 @@
 # DataForge progress
 
+## Chat source verification (2026-12-18)
+
+The affected CSV was 56,318,864 bytes. Read-only checks confirmed its registered size, modification time, and SHA-256 matched the file. Data Explorer verified the complete file, while Chat marked it Unverifiable before hashing because its independent limit was 8 MiB. Re-selecting the source repeated the same check.
+
+Chat now uses the existing 64 MiB analytical source limit and still compares the complete SHA-256 against the registration. Valid selections, including legacy registrations with matching fingerprints, become usable without reimporting or rewriting their IDs or revisions. Modified, missing, oversized, or unverifiable sources still fail the current-source checks. Provider admission still re-verifies the disclosed context and requires exact consent.
+
+From `apps/desktop/src-tauri`, `cargo test --locked --offline --lib -- --test-threads=1 context::persistent::tests large_registered_csv` passed six tests. Coverage includes a saved selection from the old resolver, missing fingerprint metadata, a content change with the original size and timestamp, migration, and consent and claim checks. Native WebView2 159 reproduced the failure on the old release with a disposable 10.18 MiB CSV, then reopened the same SQLite project in the rebuilt release. The saved ID, fingerprint, and revision matched, and Analyze reached the offline provider gate. Modified and missing files were blocked, and no provider was called or consent renewed.
+
 ## Chat composer caret alignment (2026-12-18)
 
 The composer uses a native textarea for input and an overlay for visible mention highlighting. The layers previously used different font sizes and line heights, and the overlay gave mentions a heavier font weight. Those differences accumulated across the line. The overlay also kept its full width when a textarea scrollbar appeared.

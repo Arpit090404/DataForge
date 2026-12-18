@@ -2868,6 +2868,49 @@ mod tests {
     }
 
     #[test]
+    fn large_registered_csv_disclosure_requires_consent_and_rechecks_the_persistent_source() {
+        use std::io::Write;
+
+        let (root, mut grant) = setup();
+        let source = root.join("Products.csv");
+        let mut file = fs::File::create(&source).unwrap();
+        file.write_all(b"category,amount\n").unwrap();
+        let batch = b"A,18\n".repeat(20_000);
+        for _ in 0..90 { file.write_all(&batch).unwrap(); }
+        drop(file);
+        let dataset = crate::register_csv_inner(&grant.project, source.to_str().unwrap()).unwrap();
+        assert!(dataset.size_bytes > 8 * 1024 * 1024);
+        let selection = context::Selection::Dataset { id: dataset.id };
+        context::persistent::add(&grant.project, &grant.project_id, &grant.conversation_id, selection, 0).unwrap();
+        let conn = connected(&grant.project, &grant.project_id).unwrap();
+        (grant.markdown, _, grant.evidence) = conversation_markdown(
+            &conn, &grant.project_id, &grant.conversation_id, &grant.text, false).unwrap();
+        let disclosure = serde_json::to_value(&grant.evidence.pins).unwrap();
+        assert_eq!(disclosure[0]["snapshot"]["status"], "current");
+        assert_eq!(disclosure[0]["snapshot"]["source_fingerprint"], dataset.fingerprint);
+        assert!(!grant.markdown.contains(&dataset.path));
+
+        let (project, project_id, conversation_id, token) = (grant.project.clone(), grant.project_id.clone(),
+            grant.conversation_id.clone(), grant.token.to_string());
+        let control = Mutex::new(Control { grant: Some(grant), ..Control::default() });
+        assert!(consume(&control, &project, &project_id, &conversation_id, &token, false, true).is_err());
+        let (mut grant, _, _active) = consume(&control, &project, &project_id, &conversation_id, &token, true, true).unwrap();
+        claim(&grant).unwrap();
+        finish(&grant, Ok("Synthetic answer, no provider was called.".into())).unwrap();
+
+        grant.token = Uuid::new_v4();
+        (grant.markdown, _, grant.evidence) = conversation_markdown(
+            &conn, &project_id, &conversation_id, &grant.text, false).unwrap();
+        fs::OpenOptions::new().append(true).open(&source).unwrap().write_all(b"B,22\n").unwrap();
+        assert_eq!(claim(&grant).unwrap_err().code, "conversation_consent_required");
+        fs::remove_file(&source).unwrap();
+        assert_eq!(claim(&grant).unwrap_err().code, "conversation_consent_required");
+        assert_eq!(open(&project, &project_id, &conversation_id).unwrap().turns.len(), 1);
+        drop(conn);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn analytical_context_rejects_changed_records_and_pins_the_approved_revision() {
         let (root, mut grant) = setup();
         let file = root.join("Selected.csv");

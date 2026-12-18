@@ -5,11 +5,10 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use super::Selection;
-use crate::{evidence, storage_error, Dataset, Result};
+use crate::{analytics::MAX_SOURCE_BYTES, evidence, storage_error, Dataset, Result};
 
 const RECORD_BYTES: usize = 16 * 1024;
 const OUTPUT_BYTES: usize = 32 * 1024;
-const SOURCE_HASH_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_INPUTS: usize = 8;
 const PREVIEW_ROWS: usize = 12;
 
@@ -28,7 +27,7 @@ fn source_file_status(path: &Path, size: u64, modified: &str, fingerprint: &str)
     let Ok(before) = fs::metadata(path) else { return "missing" };
     if !before.is_file() { return "missing" }
     if !matches_registration(&before) { return "changed" }
-    if size > SOURCE_HASH_BYTES { return "unverified" }
+    if size > MAX_SOURCE_BYTES { return "unverified" }
     let Ok(file) = fs::File::open(path) else { return "missing" };
     let mut reader = BufReader::new(file).take(size + 1);
     let mut hash = Sha256::new();

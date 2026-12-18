@@ -227,6 +227,61 @@ mod tests {
     }
 
     #[test]
+    fn persistent_large_csv_recovers_without_repinning_and_fails_closed_on_file_changes() {
+        use std::io::{Seek, SeekFrom, Write};
+
+        let fixture = Fixture::new();
+        let csv = fixture.root.join("large.csv");
+        let mut file = fs::File::create(&csv).unwrap();
+        file.write_all(b"category,amount\n").unwrap();
+        let batch = b"A,18\n".repeat(20_000);
+        for _ in 0..90 { file.write_all(&batch).unwrap(); }
+        drop(file);
+        let dataset = crate::register_csv_inner(&fixture.path, csv.to_str().unwrap()).unwrap();
+        assert!(dataset.size_bytes > 8 * 1024 * 1024);
+        let selection = Selection::Dataset { id: dataset.id.clone() };
+        let saved = {
+            let conn = crate::db(&fixture.path).unwrap();
+            // Reproduce a selection persisted when the old resolver skipped the full hash.
+            let snapshot = json!({"status":"unverifiable","source_fingerprint":dataset.fingerprint,
+                "limitations":["source_fingerprint_not_reverified_size_limit"]});
+            let revision = source_revision(&selection, &snapshot).unwrap();
+            write(&conn, &fixture.conversation_id, 0,
+                &[Entry { selection: selection.clone(), source_revision: revision.clone() }]).unwrap();
+            revision
+        };
+        assert_eq!(crate::inspect_csv_inner(&fixture.path, &dataset.id, 1).unwrap().rows.len(), 1);
+        let recovered = list(&fixture.path, &fixture.project_id, &fixture.conversation_id).unwrap();
+        assert_eq!(recovered.revision, 1);
+        assert_eq!(recovered.selected[0].source_revision, saved);
+        assert_eq!(recovered.selected[0].selection, selection);
+        assert_eq!(recovered.selected[0].current_status, "current");
+        let resolved = resolve(&fixture.path, &fixture.project_id, &fixture.conversation_id, selection.clone()).unwrap();
+        assert_eq!(resolved.snapshot["source_fingerprint"], dataset.fingerprint);
+
+        let conn = crate::db(&fixture.path).unwrap();
+        conn.execute("UPDATE datasets SET fingerprint='' WHERE id=?1", [&dataset.id]).unwrap();
+        let bad = resolve(&fixture.path, &fixture.project_id, &fixture.conversation_id, selection.clone()).unwrap();
+        assert_ne!(bad.item.current_status, "current", "a missing registration digest cannot establish provenance");
+        conn.execute("UPDATE datasets SET fingerprint=?1 WHERE id=?2", params![dataset.fingerprint,dataset.id]).unwrap();
+        drop(conn);
+
+        let original = fs::metadata(&csv).unwrap();
+        let mut file = fs::OpenOptions::new().write(true).open(&csv).unwrap();
+        file.seek(SeekFrom::Start(original.len() - 5)).unwrap();
+        file.write_all(b"B,22\n").unwrap();
+        file.sync_all().unwrap();
+        file.set_modified(original.modified().unwrap()).unwrap();
+        drop(file);
+        let changed = fs::metadata(&csv).unwrap();
+        assert_eq!(changed.len(), original.len());
+        assert_eq!(changed.modified().unwrap(), original.modified().unwrap());
+        assert_eq!(resolve(&fixture.path, &fixture.project_id, &fixture.conversation_id, selection.clone()).unwrap().item.current_status, "stale");
+        fs::remove_file(&csv).unwrap();
+        assert_eq!(resolve(&fixture.path, &fixture.project_id, &fixture.conversation_id, selection).unwrap().item.current_status, "missing");
+    }
+
+    #[test]
     fn persistent_selection_survives_local_turn_reopen_and_source_changes_without_disclosure() {
         let fixture = Fixture::new();
         let (selection, csv) = fixture.dataset();
