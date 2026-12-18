@@ -1,5 +1,15 @@
 # DataForge progress
 
+## Chat authorization popover (2026-12-19)
+
+The composer shield opens a compact, scrollable authorization popover with Codex and account-route status, expandable disclosure, and radio choices for a single request or a conversation grant. Active grants show their scope, expiry, remaining requests, and revocation. Recovery copy covers expired, changed, unverifiable, exhausted, revoked, and blocked states.
+
+Both review paths use the same host preparation, acknowledgement, and dispatch commands. The popover keeps the exact outbound payload available and asks for the exposure and credit-reload confirmations. An empty draft can arm exact disclosure for the next Send. Plan actions use the existing review dialog when the composer is out of view. Model and effort remain composer preferences, and the composer row centers label and icon content.
+
+`node apps/desktop/tests/chat-components.cjs` passed 79 scenarios plus shared UI checks. Coverage includes host denial, source changes, renewal, exact disclosure, model switching, and a delayed host authorization whose dismissed review must leave the draft unsent.
+
+The optimized Windows build passed TypeScript, Vite, and the bundled frontend checks. On the final executable, native WebView2 159 verified seven authorization states, both acknowledgements, keyboard radio navigation, Escape focus restoration, revocation, disclosure scrolling, centered composer controls, and temporary light and custom palettes. The isolated smoke test used synthetic provider responses at 1440 × 900, 900 × 600, and 780 × 520 with 100%, 125%, and 150% device scale respectively.
+
 ## Chat composer and per-turn Codex settings (2026-12-18)
 
 The Chat composer now uses a compact, bordered surface with circular actions, a filled mode pill, an outlined Sources control, and two independent radio menus in one model and effort pill. The controls wrap within the existing Chat column. Latest sits along the transcript edge, with clearance beneath the final message.

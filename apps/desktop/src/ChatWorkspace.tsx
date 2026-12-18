@@ -16,7 +16,7 @@ import { conversationError, conversationErrorCode, type TurnDisclosure } from '.
 import type { Conversations, ConversationMessage, ConversationSummary, ConversationTurn } from './conversations';
 import { ConversationDisclosureDialog, type DisclosureMode } from './ConversationDisclosureDialog';
 import { ConversationScopeDialog, ConversationScopeIndicator, type ScopeStatus } from './ConversationScope';
-import { chatModels, DEFAULT_CHAT_EFFORT, effortLabel, storeChatConfiguration, storedAuditModel, storedChatConfiguration,
+import { admissionMessage, chatModels, DEFAULT_CHAT_EFFORT, effortLabel, storeChatConfiguration, storedAuditModel, storedChatConfiguration,
   type ChatConfiguration, type ChatModel, type CodexDiagnostic } from './aiProvidersStatus';
 import { Button, IconButton } from './components/ui/button';
 import { ConfirmationDialog, Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader, DialogTitle } from './components/ui/dialog';
@@ -281,7 +281,8 @@ export function useChatInvestigation(active: Conversations['active']) {
 }
 
 export function ChatWorkspace({ chat, investigation, target, onTargetShown, planAction, onPlanRequestState, datasets, onAddSource, onNavigateEvidence, onNotebookResult,
-  onOpenSessionResult, onSessionResultPublished }: { chat: ChatActions; investigation: ReturnType<typeof useChatInvestigation>; target?: PlanTarget; onTargetShown?: () => void; datasets: { id: string; name: string }[];
+  onOpenSessionResult, onSessionResultPublished, authorizationAnchorVisible = true }: { chat: ChatActions; investigation: ReturnType<typeof useChatInvestigation>; target?: PlanTarget; onTargetShown?: () => void; datasets: { id: string; name: string }[];
+  authorizationAnchorVisible?: boolean;
   planAction?: PlanToolAction; onPlanRequestState?: (serial: number, state?: PlanRequestState) => void;
   onAddSource?: () => void; onNavigateEvidence: NavigateEvidence;
   onNotebookResult: (notebookId: string, blockId: string) => void;
@@ -310,7 +311,14 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
   const [contextError, setContextError] = useState<string>();
   const [disclosure, setDisclosure] = useState<OutboundRequest | null>(null);
   const [consentRequest, setConsentRequest] = useState<OutboundRequest | null>(null);
+  const currentConsent = useRef(consentRequest);
+  currentConsent.current = consentRequest;
+  const currentPlanBinding = useRef(planBinding);
+  currentPlanBinding.current = planBinding;
   const [scopeStatus, setScopeStatus] = useState<ScopeStatus | null>(null);
+  const [scopeReadFailed, setScopeReadFailed] = useState(false);
+  const [authorizationOpen, setAuthorizationOpen] = useState(false);
+  const scopeBusy = useRef(false);
   const [exactNext, setExactNext] = useState(false);
   const [preparing, setPreparing] = useState(false);
   const [trackedPlanAction, setTrackedPlanAction] = useState<number>();
@@ -319,6 +327,9 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
   const [mode, setMode] = useState<'ask' | 'analyze' | 'investigate'>('ask');
   const [atBottom, setAtBottom] = useState(true);
   const [models, setModels] = useState<ChatModel[]>([]);
+  const [diagnostic, setDiagnostic] = useState<CodexDiagnostic>();
+  const [diagnosticFailed, setDiagnosticFailed] = useState(false);
+  const [probeRevision, setProbeRevision] = useState(0);
   const [configuration, setConfiguration] = useState(storedChatConfiguration);
   const model = models.find(item => item.model === configuration?.model);
   const configurationReady = !!model && !!configuration && model.supported_efforts.includes(configuration.effort);
@@ -389,24 +400,41 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
   const activeIdentity = useRef(`${active?.project_id}:${active?.id}`);
   activeIdentity.current = `${active?.project_id}:${active?.id}`;
   const identity = activeIdentity.current;
+  const scopeRead = useRef(0);
   async function refreshScope() {
     if (!active) return;
+    const read = ++scopeRead.current;
     const expected = `${active.project_id}:${active.id}`;
     try {
       const status = await invoke<ScopeStatus | null>('get_conversation_scope_v1', { projectId: active.project_id, id: active.id });
-      if (activeIdentity.current === expected) setScopeStatus(status);
+      if (activeIdentity.current === expected && read === scopeRead.current) {
+        setScopeStatus(status); setScopeReadFailed(false);
+      }
     } catch (cause) {
-      if (activeIdentity.current === expected) { setScopeStatus(null); setContextError(conversationError(cause)); }
+      if (activeIdentity.current === expected && read === scopeRead.current) {
+        setScopeReadFailed(true); setContextError(conversationError(cause));
+      }
     }
   }
-  useEffect(() => { setScopeStatus(null); void refreshScope(); }, [identity, persistent.value?.revision, !!reply]);
+  useEffect(() => { setScopeStatus(null); setScopeReadFailed(false); void refreshScope(); }, [identity, persistent.value?.revision, !!reply]);
+  useEffect(() => {
+    if (scopeStatus?.status !== 'active') return;
+    const delay = Date.parse(scopeStatus.expires_at) - Date.now();
+    if (delay <= 0 || !Number.isFinite(delay)) return;
+    const timer = window.setTimeout(() => void refreshScope(), delay);
+    return () => window.clearTimeout(timer);
+  }, [identity, scopeStatus]);
 
-  async function beginRequest(draft: OutboundDraft | OutboundRequest, authorized?: ScopeStatus) {
+  async function beginRequest(draft: OutboundDraft | OutboundRequest, authorized?: ScopeStatus, forceExact = false) {
     const request = 'configuration' in draft ? draft : captureRequest(draft);
     if (!request) return;
     const expected = `${active?.project_id}:${request.id}`;
-    if (!active || activeIdentity.current !== expected || chat.pending || reply || requestPreparation.current) return;
+    if (!active || activeIdentity.current !== expected || chat.pending || reply || requestPreparation.current ||
+      scopeBusy.current && !authorized) return;
     const preparation = Symbol();
+    const planned = request.mode !== 'ask' && request.mode !== 'analyze';
+    const currentPreparation = () => activeIdentity.current === expected && requestPreparation.current === preparation &&
+      (!planned || currentPlanBinding.current === planBinding);
     requestPreparation.current = preparation;
     setPreparing(true);
     try {
@@ -416,11 +444,11 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
         ? activePlan.objective : '');
       const outsideStandingScope = datasetMentions(mentionedText).some(mention =>
         !persistent.value?.selected.some(item => item.selection.kind === 'dataset' && item.selection.id === mention.id));
-      if (context.value?.selected.length || outsideStandingScope || exactNext) {
+      if (context.value?.selected.length || outsideStandingScope || exactNext || forceExact) {
         setExactNext(false); setDisclosure(request); return;
       }
       const standing = authorized ?? await invoke<ScopeStatus | null>('get_conversation_scope_v1', { projectId: active.project_id, id: request.id });
-      if (activeIdentity.current !== expected || requestPreparation.current !== preparation) return;
+      if (!currentPreparation()) return;
       setScopeStatus(standing ?? null);
       if (standing?.status !== 'active' || standing.remaining <= 0 || standing.model !== request.configuration.model ||
         (standing.effort ?? DEFAULT_CHAT_EFFORT) !== request.configuration.effort) {
@@ -432,7 +460,7 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
         replaceThread: false, mode: request.mode, targetStepId: request.targetStepId,
         requestOrigin: request.requestOrigin ?? 'analyst',
       });
-      if (activeIdentity.current !== expected || requestPreparation.current !== preparation) return;
+      if (!currentPreparation()) return;
       if (prepared.model !== request.configuration.model || (prepared.effort ?? DEFAULT_CHAT_EFFORT) !== request.configuration.effort) {
         setContextError('Codex prepared different settings. Review the current model and effort before sending.'); return;
       }
@@ -445,7 +473,7 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
         void refreshScope();
       } else setContextError('The conversation or draft changed. Send again from the current conversation.');
     } catch (cause) {
-      if (activeIdentity.current !== expected || requestPreparation.current !== preparation) return;
+      if (!currentPreparation()) return;
       const code = conversationErrorCode(cause);
       if (code?.startsWith('conversation_grant_')) {
         void refreshScope(); setConsentRequest(request);
@@ -513,6 +541,7 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
     requestPreparation.current = null;
     setPreparing(false);
     setDisclosure(current => current && !current.regenerateFrom ? null : current);
+    setConsentRequest(null);
   }, [mode]);
   useLayoutEffect(() => {
     setDisclosure(current => {
@@ -522,11 +551,13 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
       }
       return current;
     });
+    setConsentRequest(current => current && current.mode !== 'ask' && current.mode !== 'analyze' ? null : current);
   }, [planBinding, plans.mutationRevision]);
   useLayoutEffect(() => {
     requestPreparation.current = null;
     setPreparing(false);
     setDisclosure(null);
+    setConsentRequest(null);
   }, [contextBinding]);
   if (active && seen.current.conversation !== active.id) {
     seen.current = { conversation: active.id, messages: new Set(active.messages.map(message => message.id)),
@@ -600,6 +631,8 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
     let live = true;
     void invoke<CodexDiagnostic>('probe_audit_codex_v1').then(diagnostic => {
       if (!live) return;
+      setDiagnostic(diagnostic);
+      setDiagnosticFailed(false);
       const choices = chatModels(diagnostic);
       setModels(choices);
       setConfiguration(current => {
@@ -610,9 +643,9 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
           low[0] ?? choices.find(choice => choice.is_default) ?? choices[0];
         return initial ? { model: initial.model, effort: DEFAULT_CHAT_EFFORT } : null;
       });
-    }, () => { if (live) setModels([]); });
+    }, () => { if (live) { setDiagnostic(undefined); setDiagnosticFailed(true); } });
     return () => { live = false; };
-  }, []);
+  }, [probeRevision]);
   useLayoutEffect(() => {
     followBottom.current = true;
     setAtBottom(true);
@@ -659,6 +692,7 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
     setDisclosure(null);
     setConsentRequest(null);
     setExactNext(false);
+    setAuthorizationOpen(false);
     setPickerOpen(false);
     setContextError(undefined);
   }, [active?.project_id, active?.id]);
@@ -753,6 +787,68 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
   const planLoadError = plans.error && !plans.error.investigationId ? plans.error.message : null;
   const activePlanExhausted = !!activePlan && (activePlan.model_requests_used >= activePlan.model_requests_limit || activePlan.revisions.length >= activePlan.revisions_limit);
 
+  const authorizationReview = <>
+    {consentRequest?.id === active.id && !disclosure && <ConversationScopeDialog inline={authorizationAnchorVisible}
+      onBusyChange={busy => { scopeBusy.current = busy; }} projectId={active.project_id} id={active.id}
+      investigationId={consentRequest.investigationId ?? activePlan?.investigation_id}
+      context={allContextItems} configuration={consentRequest.configuration} modelLabel={consentRequest.modelLabel}
+      requestPending={!!consentRequest.question.trim()}
+      onClose={() => setConsentRequest(null)}
+      onExact={() => { if (consentRequest.question.trim()) setDisclosure(consentRequest); setConsentRequest(null); }}
+      onAuthorize={status => {
+        if (activeIdentity.current !== identity) return;
+        scopeRead.current++; setScopeReadFailed(false); setScopeStatus(status);
+        if (currentConsent.current !== consentRequest) return;
+        setConsentRequest(null);
+        if (consentRequest.question.trim()) {
+          setAuthorizationOpen(false);
+          void beginRequest(consentRequest, status);
+        }
+      }}/>}
+    {disclosure?.id === active.id && <ConversationDisclosureDialog inline={authorizationAnchorVisible} projectId={active.project_id} id={active.id}
+      investigationId={disclosure.investigationId}
+      requestOrigin={disclosure.requestOrigin}
+      question={disclosure.question} mode={disclosure.mode} targetStepId={disclosure.targetStepId} regeneration={!!disclosure.regenerateFrom}
+      configuration={disclosure.configuration} modelLabel={disclosure.modelLabel}
+      contextItems={allContextItems}
+      onClose={() => setDisclosure(null)}
+      onAuthorize={(grant, reloadOff) => {
+        const isPlanned = disclosure.mode !== 'ask' && disclosure.mode !== 'analyze';
+        if (isPlanned && (!activePlan || disclosure.investigationId !== activePlan.investigation_id)) {
+          setDisclosure(null);
+          setContextError('The active investigation changed. Review a fresh disclosure.');
+          return;
+        }
+        if (chat.startReply(active.id, disclosure.question, grant, reloadOff,
+          (grant.evidence ?? []).map(evidence => allContextItems.find(item => contextKey(item.selection) === contextKey(evidence.selection))?.label ?? evidence.selection.kind),
+          disclosure.originalDraft ?? (disclosure.regenerateFrom ? '' : disclosure.question), context.refresh, false,
+          disclosure.requestOrigin, disclosure.mode)) {
+          if (disclosure.requestOrigin !== 'plan_tool') followBottom.current = true;
+          setHiddenDraftToken(grant.token);
+          setDisclosure(null);
+          setAuthorizationOpen(false);
+        } else {
+          setDisclosure(null);
+          setContextError('The conversation or draft changed. Review a fresh disclosure.');
+        }
+      }}/>}
+  </>;
+  const hasAuthorizationReview = disclosure?.id === active.id || consentRequest?.id === active.id;
+  const canReviewExact = canSend || (mode === 'investigate' && canSave && !!activePlan && configurationReady &&
+    !activePlanExhausted && plans.ready && !plans.busy && !plans.error && context.ready && persistent.ready && !persistent.busy);
+  const route = diagnostic?.route === 'native_chatgpt' ? 'ChatGPT subscription'
+    : diagnostic?.route === 'api_key' ? 'API key'
+    : diagnostic?.route === 'custom' ? 'Custom route' : 'Unavailable';
+  const providerBlock = diagnostic?.blocking_reasons?.find(reason => reason !== 'model_catalog_unavailable' || !models.length);
+  const blocked = providerBlock ? admissionMessage(providerBlock)
+    : diagnosticFailed ? 'Codex could not be verified. Check the installation or account, then try again.'
+    : !configurationReady && models.length ? 'Choose a supported model and reasoning effort in the composer.' : undefined;
+  function closeAuthorization(open: boolean) {
+    if (scopeBusy.current) return;
+    if (open) void refreshScope();
+    else { setConsentRequest(null); setDisclosure(null); }
+    setAuthorizationOpen(open);
+  }
   return <section className="chat-workspace" aria-labelledby="chat-title">
     <header className="chat-header">
       <h1 id="chat-title" title={active.title}>{active.title}</h1>
@@ -982,9 +1078,22 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
                 </DropdownMenuContent>
               </DropdownMenu>
             </div>
-            <ConversationScopeIndicator status={scopeStatus} context={allContextItems} disabled={!!reply || chat.pending}
-              modelLabel={models.find(item => item.model === scopeStatus?.model)?.display_name}
-              exactNext={exactNext} onExact={() => setExactNext(value => !value)}
+            <ConversationScopeIndicator key={identity} status={scopeStatus} disabled={!!reply || chat.pending}
+              accountRoute={route} blocked={blocked}
+              changed={!!scopeStatus && configurationReady && (scopeStatus.model !== configuration?.model ||
+                (scopeStatus.effort ?? DEFAULT_CHAT_EFFORT) !== configuration.effort)}
+              unverifiable={scopeReadFailed || persistentItems.some(item => item.status === 'unverifiable')}
+              open={authorizationAnchorVisible && (authorizationOpen || hasAuthorizationReview)}
+              onOpenChange={closeAuthorization}
+              review={hasAuthorizationReview ? authorizationReview : undefined}
+              exactNext={exactNext} canReviewExact={canReviewExact} onExact={exact => {
+                if (exact && canReviewExact) {
+                  void beginRequest({ id: active.id, question: chat.draft,
+                    investigationId: mode === 'investigate' ? activePlan?.investigation_id : undefined,
+                    mode: mode === 'investigate' ? 'plan' : mode }, undefined, true);
+                } else { setExactNext(exact); setAuthorizationOpen(false); }
+              }}
+              onRefresh={() => { void refreshScope(); persistent.refresh(); setProbeRevision(value => value + 1); }}
               onReview={() => {
                 const request = captureRequest({ id: active.id, question: '', mode: 'ask' });
                 if (request) setConsentRequest(request);
@@ -1008,40 +1117,6 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
       persistentSelections={persistent.value?.selected.map(item => item.selection)}
       error={contextError || context.error} onRetry={context.error ? context.refresh : undefined} onToggle={toggleContext}
       returnFocus={promptActions} onClose={() => setPickerOpen(false)}/>}
-    {consentRequest?.id === active.id && <ConversationScopeDialog projectId={active.project_id} id={active.id}
-      investigationId={consentRequest.investigationId ?? activePlan?.investigation_id}
-      context={allContextItems} configuration={consentRequest.configuration} modelLabel={consentRequest.modelLabel}
-      requestPending={!!consentRequest.question.trim()}
-      onClose={() => setConsentRequest(null)}
-      onExact={() => { if (consentRequest.question.trim()) setDisclosure(consentRequest); setConsentRequest(null); }}
-      onAuthorize={status => { const request = consentRequest; setScopeStatus(status);
-        setConsentRequest(null); if (request && request.question.trim()) void beginRequest(request, status); }}/>
-    }
-    {disclosure?.id === active.id && <ConversationDisclosureDialog projectId={active.project_id} id={active.id}
-      investigationId={disclosure.investigationId}
-      requestOrigin={disclosure.requestOrigin}
-      question={disclosure.question} mode={disclosure.mode} targetStepId={disclosure.targetStepId} regeneration={!!disclosure.regenerateFrom}
-      configuration={disclosure.configuration} modelLabel={disclosure.modelLabel}
-      contextItems={allContextItems}
-      onClose={() => setDisclosure(null)}
-      onAuthorize={(grant, reloadOff) => {
-        const isPlanned = disclosure.mode !== 'ask' && disclosure.mode !== 'analyze';
-        if (isPlanned && (!activePlan || disclosure.investigationId !== activePlan.investigation_id)) {
-          setDisclosure(null);
-          setContextError('The active investigation changed. Review a fresh disclosure.');
-          return;
-        }
-        if (chat.startReply(active.id, disclosure.question, grant, reloadOff,
-          (grant.evidence ?? []).map(evidence => allContextItems.find(item => contextKey(item.selection) === contextKey(evidence.selection))?.label ?? evidence.selection.kind),
-          disclosure.originalDraft ?? (disclosure.regenerateFrom ? '' : disclosure.question), context.refresh, false,
-          disclosure.requestOrigin, disclosure.mode)) {
-          if (disclosure.requestOrigin !== 'plan_tool') followBottom.current = true;
-          setHiddenDraftToken(grant.token);
-          setDisclosure(null);
-        } else {
-          setDisclosure(null);
-          setContextError('The conversation or draft changed. Review a fresh disclosure.');
-        }
-      }}/>}
+    {!authorizationAnchorVisible && authorizationReview}
   </section>;
 }

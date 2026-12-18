@@ -158,6 +158,7 @@ let scopeReviews = 0;
 let scopedPreparations = 0;
 const dispatchedConfigurations: { model?: string; effort?: string }[] = [];
 let scopeExpiredOnce = false;
+let finishScopeReview: (() => void) | undefined;
 let scopedPreparationPending = false;
 let lastMentionEvidenceIds: string[] = [];
 const turnSnapshots = new Map<string, ContextOption[]>();
@@ -360,6 +361,7 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
         return {};
       case 'probe_audit_codex_v1': return {
         installed: true,
+        route: 'native_chatgpt',
         models: [{ model: 'synthetic-model', display_name: 'Synthetic model', is_default: true }],
         ...(modelSelectionMode ? { chat_models: [
           { model: 'synthetic-model', display_name: 'Synthetic model', is_default: true, supported_efforts: ['low', 'medium'] },
@@ -513,9 +515,13 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
       }
       case 'authorize_conversation_scope_v1': {
         if (!scopeReview || args?.token !== scopeReview.token || !args?.accepted || !args?.automaticReloadDisabled) throw Error('Consent missing');
-        scope = { id: `scope-${++callbackId}`, model: scopeReview.model, effort: scopeReview.effort, status: 'active', remaining: 20, claim_limit: 20,
+        const review = scopeReview;
+        if (fixtureMode.has('scope-review-race')) {
+          await new Promise<void>(resolve => { finishScopeReview = resolve; });
+        }
+        scope = { id: `scope-${++callbackId}`, model: review.model, effort: review.effort, status: 'active', remaining: 20, claim_limit: 20,
           expires_at: '2026-12-15T10:00:00Z', purposes: ['ask', 'analyze', 'plan', 'step_proposal', 'progress', 'synthesis'],
-          investigation_id: scopeReview.investigationId, history_policy: 'bounded_conversation',
+          investigation_id: review.investigationId, history_policy: 'bounded_conversation',
           resources: persistentState(id).selected.map(item => ({ selection: item.selection, source_revision: item.source_revision, projection: 'bounded_preview' })) };
         scopeReview = null;
         return scope;
@@ -1123,6 +1129,17 @@ if (fixtureMode.has('verify')) {
         const controls = await waitFor('compact composer', () => document.querySelector<HTMLElement>('.chat-composer-controls'));
         check(controls.scrollWidth <= controls.clientWidth, 'Scope indicator overflowed the narrow composer');
       }
+      if (fixtureMode.has('scope-chat') && !fixtureMode.has('scope-race') && !fixtureMode.has('scope-admission') && !fixtureMode.has('scope-expired')) {
+        (await waitFor('required authorization trigger', () => button('Conversation authorization: Required'))).click();
+        const popup = await waitFor('authorization summary', () => document.querySelector('.chat-scope-popover'));
+        check(popup.textContent?.includes('ChatGPT subscription') && popup.querySelectorAll('[role="radio"]').length === 2,
+          'Authorization did not identify the account route or offer both consent scopes');
+        (await waitFor('full disclosure', () => button('Full disclosure'))).click();
+        await waitFor('expanded disclosure', () => popup.textContent?.includes('Additional charges are still possible'));
+        check(scopeReviews === 0 && dispatches === 0, 'Opening disclosure prepared or dispatched a request');
+        button('Conversation authorization: Required')?.click();
+        await waitFor('authorization summary closed', () => !document.querySelector('.chat-scope-popover'));
+      }
       if (fixtureMode.has('scope-plan')) {
         (await waitFor('open project', () => button('Open project'))).click();
         if (!document.querySelector('[data-slot="plan-tool"]')) {
@@ -1142,6 +1159,17 @@ if (fixtureMode.has('verify')) {
       await new Promise(resolve => setTimeout(resolve, 50));
       check([...document.querySelectorAll<HTMLInputElement>('[role="dialog"] input[type="checkbox"]')].every(box => box.checked), 'Scope checkboxes did not retain consent');
       (await waitFor('scope authorization', () => !button('Authorize and send')?.disabled && button('Authorize and send'))).click();
+      if (fixtureMode.has('scope-review-race')) {
+        const finishReview = await waitFor('pending host authorization', () => finishScopeReview);
+        await chooseMode('Analyze');
+        await waitFor('invalidated review closes', () => !document.querySelector('.chat-scope-popover'));
+        finishReview();
+        await waitFor('completed scope remains visible', () => button('Conversation authorization: Authorized · 20 left'));
+        check(scopedPreparations === 0 && dispatches === 0 &&
+          document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]')?.value === 'Inspect revenue.',
+        'An invalidated review dispatched the previous draft or lost the draft');
+        return;
+      }
       if (fixtureMode.has('scope-expired')) {
         await waitFor('expired scope feedback', () => document.body.textContent?.includes('Authorization expired.'));
         check(dispatches === 0 && document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]')?.value === 'Inspect revenue.',
@@ -1239,6 +1267,10 @@ if (fixtureMode.has('verify')) {
       const restoredComposer = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]')!;
       (await waitFor('exact option indicator', () => !button('Conversation authorization: Authorized · 18 left')?.disabled
         && button('Conversation authorization: Authorized · 18 left'))).click();
+      const authorization = await waitFor('anchored authorization', () => document.querySelector('.chat-scope-popover'));
+      check(authorization.textContent?.includes('18 of 20 requests left') &&
+        !authorization.textContent?.includes('Reasoning effort'), 'Grant status or composer-owned settings are misplaced');
+      (await waitFor('exact request radio', () => authorization.querySelector<HTMLElement>('label:first-child [role="radio"]'))).click();
       (await waitFor('exact next option', () => button('Use exact disclosure next turn'))).click();
       type(restoredComposer, 'Review the exact payload.');
       (await waitFor('exact next send', () => !button('Send to Codex')?.disabled && button('Send to Codex'))).click();
@@ -1249,7 +1281,7 @@ if (fixtureMode.has('verify')) {
       type(restoredComposer, '');
       (await waitFor('authorization indicator', () => !button('Conversation authorization: Authorized · 18 left')?.disabled && button('Conversation authorization: Authorized · 18 left'))).click();
       (await waitFor('revoke action', () => button('Revoke authorization'))).click();
-      await waitFor('revoked status', () => button('Conversation authorization: Review consent'));
+      await waitFor('revoked status', () => button('Conversation authorization: Revoked'));
       type(restoredComposer, 'After revocation.');
       (await waitFor('third send', () => !button('Send to Codex')?.disabled && button('Send to Codex'))).click();
       await waitFor('renewal dialog', () => document.body.textContent?.includes('Authorize this conversation'));
@@ -1839,7 +1871,7 @@ if (fixtureMode.has('verify')) {
       (await waitFor('regenerate action', () => assistant.querySelector<HTMLButtonElement>('button[aria-label="Regenerate as a new turn"]'))).click();
       const outbound = await waitFor('regeneration disclosure', () => document.querySelector<HTMLElement>('pre[aria-label="Message to send"]'));
       check(outbound.textContent === 'Summarize revenue by category.' && dispatches === 0 &&
-        document.body.textContent?.includes('The saved answer and analytical results remain.'),
+        document.querySelector('.chat-scope-popover')?.textContent?.includes('The saved answer and results remain.'),
         'Regenerate bypassed exact disclosure or altered the original answer');
       const boxes = [...document.querySelectorAll<HTMLInputElement>('[role="dialog"] input[type="checkbox"]')];
       check(boxes.length === 2 && button('Authorize and send')?.disabled, 'Regeneration skipped fresh consent');
