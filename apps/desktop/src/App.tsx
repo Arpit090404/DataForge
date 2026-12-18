@@ -436,7 +436,7 @@ export default function App() {
         <div className="workspace-content">
           <TabsContent value="Chat" keepMounted className="workspace-panel">{!project ? welcome : <>
             {selected && <><DatasetWorkspace dataset={selected} inspection={inspection} busy={busy} onRefresh={() => selectDataset(selected.id)} />{inspection && <AnalyticsPanel key={selected.id} dataset={selected} columns={inspection.columns} onSelectExecution={setInspectedExecution} />}</>}
-            <div className={selected ? 'hidden' : 'contents'}><ChatWorkspace key={projectSession} chat={chat} investigation={investigation} target={planTarget} onTargetShown={() => setPlanTarget(undefined)} planAction={planAction}
+            <div className={selected ? 'hidden' : 'contents'}><ChatWorkspace key={projectSession} chat={chat} investigation={investigation} target={planTarget} onTargetShown={() => setPlanTarget(undefined)} planAction={planAction} authorizationAnchorVisible={mode === 'Chat' && !selected}
             onPlanRequestState={(serial, state) => {
               if (planAction?.serial === serial && planActionSerial.current === serial) {
                 setPlanRequest(state && { ...planAction, ...state });

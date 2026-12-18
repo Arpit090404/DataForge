@@ -11,7 +11,7 @@ import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigg
 
 export type DisclosureMode = 'ask' | 'analyze' | 'plan' | 'step_proposal' | 'progress' | 'synthesis';
 
-export function ConversationDisclosureDialog({ projectId, id, investigationId, question, mode, targetStepId, requestOrigin = 'analyst', regeneration, contextItems, configuration, modelLabel, onClose, onAuthorize }: {
+export function ConversationDisclosureDialog({ projectId, id, investigationId, question, mode, targetStepId, requestOrigin = 'analyst', regeneration, contextItems, configuration, modelLabel, inline, onClose, onAuthorize }: {
   projectId: string;
   id: string;
   investigationId?: string;
@@ -23,6 +23,7 @@ export function ConversationDisclosureDialog({ projectId, id, investigationId, q
   contextItems: ContextOption[];
   configuration: ChatConfiguration;
   modelLabel: string;
+  inline?: boolean;
   onClose: () => void;
   onAuthorize: (disclosure: TurnDisclosure, automaticReloadDisabled: boolean) => void;
 }) {
@@ -87,14 +88,11 @@ export function ConversationDisclosureDialog({ projectId, id, investigationId, q
     notices: contextNotices(item),
   }));
 
-  return <Dialog open onOpenChange={open => { if (!open) onClose(); }}>
-    <DialogContent className="audit-disclosure-dialog" initialFocus={close}>
-      <DialogHeader><DialogTitle>Review Codex disclosure</DialogTitle></DialogHeader>
-      <DialogBody>
-        <DialogDescription>{regeneration
+  const body = <>
+        {!inline && <DialogDescription>{regeneration
           ? 'This sends the earlier question as a new turn. The saved answer and analytical results remain. Review the exact context before authorizing.'
-          : 'Review the context and account settings before authorizing a single turn.'}</DialogDescription>
-        <p><strong>Codex model</strong> {modelLabel} · <strong>Reasoning effort</strong> {effortLabel(effort)}</p>
+          : 'Review the context and account settings before authorizing a single turn.'}</DialogDescription>}
+        {!inline && <p><strong>Codex model</strong> {modelLabel} · <strong>Reasoning effort</strong> {effortLabel(effort)}</p>}
         {failure && <p className="inline-error" role="alert">{failure.message}</p>}
         {expired && <p role="status">This preview expired. Refresh it before sending.</p>}
         {preview ? <section className="audit-disclosure-preview" aria-label="Exact outbound context">
@@ -129,25 +127,40 @@ export function ConversationDisclosureDialog({ projectId, id, investigationId, q
             Omit saved messages
           </Button>
         </div>}
-        <Item variant="outline" size="sm" className="chat-disclosure-confirmation">
-          <ItemMedia variant="icon"><Send aria-hidden="true"/></ItemMedia>
-          <ItemContent>
-            <ItemTitle>Authorization for this turn</ItemTitle>
-            <fieldset className="audit-disclosure-consent" aria-label="Confirm disclosure and spending controls" disabled={!grant}>
+  </>;
+  const confirmations = <fieldset className="audit-disclosure-consent" aria-label="Confirm disclosure and spending controls" disabled={!grant}>
               <p>The installed Codex harness runs with your Windows account permissions and may read files beyond this preview.</p>
               <p>DataForge checks ChatGPT subscription allowance and purchased credits before dispatch. Additional charges are still possible.</p>
               <label className="ai-provider-confirm"><input type="checkbox" checked={approved} onChange={event => setApproved(event.target.checked)}/>
                 <span>I approve this disclosure and accept the harness permissions and spending risk.</span></label>
               <label className="ai-provider-confirm"><input type="checkbox" checked={reloadOff} onChange={event => setReloadOff(event.target.checked)}/>
                 <span>I verified that automatic credit reload is off in my ChatGPT account.</span></label>
-            </fieldset>
-          </ItemContent>
-          <ItemActions className="chat-disclosure-actions">
+  </fieldset>;
+  const actions = <>
             <Button type="button" variant="ghost" disabled={!preview && !failure} onClick={refresh}>Refresh preview</Button>
             <Button ref={close} type="button" onClick={onClose}>Cancel</Button>
-            <Button type="button" variant="primary" disabled={!grant || !approved || !reloadOff}
+            <Button type="button" variant="primary" className={inline ? 'chat-authorization-primary' : undefined} disabled={!grant || !approved || !reloadOff}
               onClick={() => { if (grant && approved && reloadOff) onAuthorize(grant, reloadOff); }}>Authorize and send</Button>
-          </ItemActions>
+  </>;
+  if (inline) return <section className="chat-authorization-section">
+    <h3>Authorize this request</h3>
+    {regeneration && <p>This sends the earlier question as a new turn. The saved answer and results remain.</p>}
+    {body}
+    {confirmations}
+    <div className="chat-authorization-actions">{actions}</div>
+  </section>;
+  return <Dialog open onOpenChange={open => { if (!open) onClose(); }}>
+    <DialogContent className="audit-disclosure-dialog" initialFocus={close}>
+      <DialogHeader><DialogTitle>Review Codex disclosure</DialogTitle></DialogHeader>
+      <DialogBody>
+        {body}
+        <Item variant="outline" size="sm" className="chat-disclosure-confirmation">
+          <ItemMedia variant="icon"><Send aria-hidden="true"/></ItemMedia>
+          <ItemContent>
+            <ItemTitle>Authorization for this turn</ItemTitle>
+            {confirmations}
+          </ItemContent>
+          <ItemActions className="chat-disclosure-actions">{actions}</ItemActions>
         </Item>
       </DialogBody>
     </DialogContent>
