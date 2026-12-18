@@ -54,6 +54,7 @@ type Conversation = ConversationSummary & { messages: ConversationMessage[]; tur
 export type TurnDisclosure = {
   token: string;
   model: string;
+  effort?: string;
   text: string;
   recipient: string;
   includes_history: boolean;

@@ -2,17 +2,16 @@ import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { History, MessageSquare, Paperclip, Send } from 'lucide-react';
 import { contextKey, contextKinds, contextNotices, type ContextOption } from './chatContext';
-import { selectedModel, storedAuditModel, type CodexDiagnostic } from './aiProvidersStatus';
+import { DEFAULT_CHAT_EFFORT, effortLabel, type ChatConfiguration } from './aiProvidersStatus';
 import { conversationError, type TurnDisclosure } from './conversations';
 import { Button } from './components/ui/button';
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogHeader, DialogTitle } from './components/ui/dialog';
 import { Item, ItemActions, ItemContent, ItemMedia, ItemTitle } from './components/ui/item';
-import { ChoiceSelect } from './components/ui/select';
 import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceIcon, TraceLine, TraceTitle } from './components/ui/trace';
 
 export type DisclosureMode = 'ask' | 'analyze' | 'plan' | 'step_proposal' | 'progress' | 'synthesis';
 
-export function ConversationDisclosureDialog({ projectId, id, investigationId, question, mode, targetStepId, requestOrigin = 'analyst', regeneration, contextItems, preferredModel, onModelSelected, onClose, onAuthorize }: {
+export function ConversationDisclosureDialog({ projectId, id, investigationId, question, mode, targetStepId, requestOrigin = 'analyst', regeneration, contextItems, configuration, modelLabel, onClose, onAuthorize }: {
   projectId: string;
   id: string;
   investigationId?: string;
@@ -22,15 +21,14 @@ export function ConversationDisclosureDialog({ projectId, id, investigationId, q
   requestOrigin?: 'analyst' | 'plan_tool';
   regeneration?: boolean;
   contextItems: ContextOption[];
-  preferredModel?: string;
-  onModelSelected?: (model: string, label: string) => void;
+  configuration: ChatConfiguration;
+  modelLabel: string;
   onClose: () => void;
   onAuthorize: (disclosure: TurnDisclosure, automaticReloadDisabled: boolean) => void;
 }) {
   const close = useRef<HTMLButtonElement>(null);
   const [revision, setRevision] = useState(0);
-  const [catalog, setCatalog] = useState<CodexDiagnostic['models']>([]);
-  const [model, setModel] = useState('');
+  const { model, effort } = configuration;
   const [replaceThread, setReplaceThread] = useState(false);
   const [preview, setPreview] = useState<TurnDisclosure>();
   const [failure, setFailure] = useState<{ message: string }>();
@@ -39,26 +37,7 @@ export function ConversationDisclosureDialog({ projectId, id, investigationId, q
   const [expired, setExpired] = useState(false);
 
   useEffect(() => {
-    let current = true;
-    invoke<CodexDiagnostic>('probe_audit_codex_v1').then(diagnostic => {
-      if (!current) return;
-      const choice = selectedModel(diagnostic, preferredModel || storedAuditModel());
-      setCatalog(diagnostic.models);
-      setModel(choice);
-      if (choice) onModelSelected?.(choice, diagnostic.models.find(item => item.model === choice)?.display_name ?? choice);
-      if (!choice) setFailure({
-        message: diagnostic.installed ? 'Codex did not report a supported model. Check AI Providers settings and refresh.'
-          : 'Install the Codex CLI, then refresh this preview.',
-      });
-    }, () => {
-      if (current) setFailure({ message: 'Codex status could not be read. Check AI Providers settings and refresh.' });
-    });
-    return () => { current = false; };
-  }, [revision]);
-
-  useEffect(() => {
     resetPreview();
-    if (!model) return;
     const isPlannedMode = mode !== 'ask' && mode !== 'analyze';
     if (isPlannedMode && !investigationId) {
       setFailure({ message: 'Select an active investigation before preparing a planned request.' });
@@ -68,11 +47,15 @@ export function ConversationDisclosureDialog({ projectId, id, investigationId, q
     let expiry: number | undefined;
     const command = isPlannedMode ? 'prepare_conversation_turn_v2' : 'prepare_conversation_turn_v1';
     const args = isPlannedMode
-      ? { projectId, id, investigationId, text: question, model, replaceThread, mode, targetStepId, requestOrigin }
-      : { projectId, id, text: question, model, replaceThread, mode, targetStepId };
+      ? { projectId, id, investigationId, text: question, model, effort, replaceThread, mode, targetStepId, requestOrigin }
+      : { projectId, id, text: question, model, effort, replaceThread, mode, targetStepId };
     invoke<TurnDisclosure>(command, args)
       .then(disclosure => {
         if (!current) return;
+        if (disclosure.model !== model || (disclosure.effort ?? DEFAULT_CHAT_EFFORT) !== effort) {
+          setFailure({ message: 'The prepared model or effort differs from the selected settings.' });
+          return;
+        }
         setPreview(disclosure);
         expiry = window.setTimeout(() => setExpired(true), (disclosure.expires_in_seconds ?? 300) * 1000);
       }, cause => {
@@ -82,7 +65,7 @@ export function ConversationDisclosureDialog({ projectId, id, investigationId, q
       current = false;
       window.clearTimeout(expiry);
     };
-  }, [projectId, id, investigationId, question, model, replaceThread, mode, targetStepId, requestOrigin]);
+  }, [projectId, id, investigationId, question, model, effort, replaceThread, mode, targetStepId, requestOrigin, revision]);
 
   function resetPreview() {
     setPreview(undefined);
@@ -94,12 +77,10 @@ export function ConversationDisclosureDialog({ projectId, id, investigationId, q
 
   function refresh() {
     resetPreview();
-    setModel('');
-    setCatalog([]);
     setRevision(value => value + 1);
   }
 
-  const grant = preview?.model === model && !!preview.token && !expired ? preview : undefined;
+  const grant = preview?.model === model && (preview.effort ?? DEFAULT_CHAT_EFFORT) === effort && !!preview.token && !expired ? preview : undefined;
   const context = (preview?.evidence ?? []).map(item => ({
     key: contextKey(item.selection),
     label: contextItems.find(option => contextKey(option.selection) === contextKey(item.selection))?.label ?? contextKinds[item.selection.kind],
@@ -113,17 +94,7 @@ export function ConversationDisclosureDialog({ projectId, id, investigationId, q
         <DialogDescription>{regeneration
           ? 'This sends the earlier question as a new turn. The saved answer and analytical results remain. Review the exact context before authorizing.'
           : 'Review the context and account settings before authorizing a single turn.'}</DialogDescription>
-        <div className="audit-disclosure-model">
-          <label htmlFor="conversation-provider-model">Codex model</label>
-          <ChoiceSelect id="conversation-provider-model" value={model} disabled={!catalog.length}
-            items={catalog.map(choice => ({ value: choice.model, label: choice.display_name }))}
-            placeholder="Checking Codex…" onValueChange={value => {
-              if (value !== model) {
-                resetPreview(); setModel(value);
-                onModelSelected?.(value, catalog.find(item => item.model === value)?.display_name ?? value);
-              }
-            }}/>
-        </div>
+        <p><strong>Codex model</strong> {modelLabel} · <strong>Reasoning effort</strong> {effortLabel(effort)}</p>
         {failure && <p className="inline-error" role="alert">{failure.message}</p>}
         {expired && <p role="status">This preview expired. Refresh it before sending.</p>}
         {preview ? <section className="audit-disclosure-preview" aria-label="Exact outbound context">

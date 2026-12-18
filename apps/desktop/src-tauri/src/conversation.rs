@@ -111,8 +111,21 @@ struct ConversationTurn {
     updated_at: String,
     request_origin: RequestOrigin,
     purpose: String,
+    provider_model: Option<String>,
+    reasoning_effort: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     trace: Vec<trace::TraceActivity>,
+}
+
+pub(crate) fn create_provider_choice_columns(conn: &Connection) -> Result<()> {
+    let mut statement = conn.prepare("PRAGMA table_info(conversation_turns)").map_err(|_| storage_error())?;
+    let columns = statement.query_map([], |row| row.get::<_, String>(1)).map_err(|_| storage_error())?
+        .collect::<rusqlite::Result<Vec<_>>>().map_err(|_| storage_error())?;
+    if !columns.iter().any(|column| column == "provider_model") {
+        conn.execute_batch("ALTER TABLE conversation_turns ADD COLUMN provider_model TEXT;
+            ALTER TABLE conversation_turns ADD COLUMN reasoning_effort TEXT;").map_err(|_| storage_error())?;
+    }
+    Ok(())
 }
 
 pub(crate) fn create_lifecycle_columns(conn: &Connection) -> Result<()> {
@@ -272,6 +285,8 @@ fn turn_from_row(row: &Row<'_>) -> rusqlite::Result<ConversationTurn> {
         },
         purpose: row.get(8)?,
         trace: trace::decode(&row.get::<_, String>(9)?)?,
+        provider_model: row.get(10)?,
+        reasoning_effort: row.get(11)?,
     })
 }
 
@@ -310,7 +325,7 @@ fn detail(conn: &Connection, summary: ConversationSummary) -> Result<Conversatio
     }
     let mut turns = conn
         .prepare(
-            "SELECT id, conversation_id, sequence, schema_version, status, created_at, updated_at, request_origin, purpose, trace_json
+            "SELECT id, conversation_id, sequence, schema_version, status, created_at, updated_at, request_origin, purpose, trace_json, provider_model, reasoning_effort
              FROM conversation_turns WHERE conversation_id=?1 ORDER BY sequence",
         )
         .map_err(|_| storage_error())?;

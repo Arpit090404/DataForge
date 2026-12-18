@@ -85,6 +85,7 @@ pub(crate) struct Diagnostic {
     blocking_reasons: Vec<BlockReason>,
     usage_windows: Vec<UsageWindow>,
     models: Vec<ModelChoice>,
+    chat_models: Vec<ModelChoice>,
     harness_id: Option<String>,
     #[serde(skip)]
     account_identity: Option<[u8; 32]>,
@@ -110,6 +111,7 @@ pub(crate) struct ModelChoice {
     model: String,
     display_name: String,
     is_default: bool,
+    supported_efforts: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -263,9 +265,14 @@ fn command(binary: &Path, environment: &[(OsString, OsString)], scratch: &Path) 
 }
 
 fn restrictive_config(command: &mut Command) {
+    restrictive_config_with_effort(command, "low");
+}
+
+fn restrictive_config_with_effort(command: &mut Command, effort: &str) {
     for config in BASE_CONFIG {
-        command.args(["--config", config]);
+        if !config.starts_with("model_reasoning_effort=") { command.args(["--config", config]); }
     }
+    command.args(["--config", &format!("model_reasoning_effort=\"{effort}\"")]);
     for name in DISABLED_FEATURES {
         command.args(["--disable", name]);
     }
@@ -401,16 +408,27 @@ fn usage_windows(usage: &Value) -> Vec<UsageWindow> {
 }
 
 fn model_choices(response: &Value) -> Vec<ModelChoice> {
+    chat_model_choices(response).into_iter().filter(|choice| choice.supported_efforts.iter().any(|effort| effort == "low")).collect()
+}
+
+const CHAT_EFFORTS: &[&str] = &["none", "minimal", "low", "medium", "high", "xhigh"];
+
+pub(crate) fn valid_chat_effort(effort: &str) -> bool { CHAT_EFFORTS.contains(&effort) }
+
+fn chat_model_choices(response: &Value) -> Vec<ModelChoice> {
     if !response["nextCursor"].is_null() { return Vec::new(); }
     let Some(data) = response["data"].as_array() else { return Vec::new() };
-    data.iter().filter(|row| row["hidden"] == false && row["supportedReasoningEfforts"].as_array()
-        .is_some_and(|efforts| efforts.iter().any(|effort| effort["reasoningEffort"] == "low")))
+    data.iter().filter(|row| row["hidden"] == false)
         .filter_map(|row| {
             let model = row["model"].as_str()?;
             let display_name = row["displayName"].as_str()?;
-            (model.len() <= 100 && !model.is_empty() && model.bytes().all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+            let supported_efforts: Vec<String> = CHAT_EFFORTS.iter().copied().filter(|effort|
+                row["supportedReasoningEfforts"].as_array().is_some_and(|options|
+                    options.iter().any(|option| option["reasoningEffort"].as_str() == Some(*effort))))
+                .map(str::to_owned).collect();
+            (!supported_efforts.is_empty() && model.len() <= 80 && !model.is_empty() && model.bytes().all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
                 && !display_name.is_empty() && display_name.len() <= 100)
-                .then(|| ModelChoice { model: model.into(), display_name: display_name.into(), is_default: row["isDefault"] == true })
+                .then(|| ModelChoice { model: model.into(), display_name: display_name.into(), is_default: row["isDefault"] == true, supported_efforts })
         }).collect()
 }
 
@@ -719,6 +737,7 @@ pub(super) fn probe() -> Result<Diagnostic> {
         blocking_reasons: Vec::new(),
         usage_windows: Vec::new(),
         models: Vec::new(),
+        chat_models: Vec::new(),
         harness_id: None,
         account_identity: None,
         executable,
@@ -749,6 +768,7 @@ pub(super) fn probe() -> Result<Diagnostic> {
                 diagnostic.usage_safeguards_passed = true;
             }
             if let Some(usage) = usage.as_ref() { diagnostic.usage_windows = usage_windows(usage); }
+            diagnostic.chat_models = models.as_ref().map(chat_model_choices).unwrap_or_default();
             diagnostic.models = models.as_ref().map(model_choices).unwrap_or_default();
             if diagnostic.models.is_empty() { diagnostic.blocking_reasons.push(BlockReason::ModelCatalogUnavailable); }
             let auth_store = &config["config"]["cli_auth_credentials_store"];
@@ -782,17 +802,19 @@ pub(super) fn probe() -> Result<Diagnostic> {
 }
 
 pub(super) fn review_command(diagnostic: &Diagnostic, selected_model: &str, scratch: &Path, schema: &Path) -> Result<Command> {
-    let mut command = guarded_exec_command(diagnostic, selected_model, scratch)?;
+    let mut command = guarded_exec_command(diagnostic, selected_model, "low", scratch)?;
     command.arg("--output-schema").arg(schema).arg("-");
     Ok(command)
 }
 
-pub(crate) fn chat_admission(diagnostic: &Diagnostic, model: &str) -> Result<ConversationIdentity> {
-    if let Some(reason) = diagnostic.admission_block() {
+pub(crate) fn chat_admission(diagnostic: &Diagnostic, model: &str, effort: &str) -> Result<ConversationIdentity> {
+    if let Some(reason) = diagnostic.blocking_reasons.iter().copied().find(|reason|
+        *reason != BlockReason::ModelCatalogUnavailable || diagnostic.chat_models.is_empty()) {
         return Err(error(reason.code(), "Codex subscription or configuration checks blocked this turn."));
     }
-    if !diagnostic.supports_model(model) {
-        return Err(error("conversation_provider_model", "Select an available Codex model."));
+    if !valid_chat_effort(effort) || !diagnostic.chat_models.iter().any(|choice|
+        choice.model == model && choice.supported_efforts.iter().any(|value| value == effort)) {
+        return Err(error("conversation_provider_model", "Select a verified Codex model and reasoning effort."));
     }
     Ok(ConversationIdentity {
         harness: diagnostic.harness_id().ok_or_else(storage_identity_error)?.into(),
@@ -800,8 +822,9 @@ pub(crate) fn chat_admission(diagnostic: &Diagnostic, model: &str) -> Result<Con
     })
 }
 
-pub(crate) fn chat_command(diagnostic: &Diagnostic, selected_model: &str, scratch: &Path) -> Result<Command> {
-    let mut command = guarded_exec_command(diagnostic, selected_model, scratch)?;
+pub(crate) fn chat_command(diagnostic: &Diagnostic, selected_model: &str, effort: &str, scratch: &Path) -> Result<Command> {
+    chat_admission(diagnostic, selected_model, effort)?;
+    let mut command = guarded_exec_command(diagnostic, selected_model, effort, scratch)?;
     command.arg("-");
     Ok(command)
 }
@@ -811,7 +834,7 @@ pub(crate) fn supports_chat_reasoning_summary(diagnostic: &Diagnostic) -> bool {
     diagnostic.version.as_deref() == Some("0.172.0")
 }
 
-fn guarded_exec_command(diagnostic: &Diagnostic, selected_model: &str, scratch: &Path) -> Result<Command> {
+fn guarded_exec_command(diagnostic: &Diagnostic, selected_model: &str, effort: &str, scratch: &Path) -> Result<Command> {
     if may_load_global_instructions(&diagnostic.environment) {
         return Err(error("audit_provider_configuration", "Codex can load global instructions outside the approved audit package."));
     }
@@ -822,7 +845,7 @@ fn guarded_exec_command(diagnostic: &Diagnostic, selected_model: &str, scratch: 
     let mut command = command(executable, &diagnostic.environment, scratch);
     command.args(["exec", "--ignore-user-config", "--ignore-rules", "--ephemeral",
         "--skip-git-repo-check", "--json", "--sandbox", "read-only", "--strict-config"]);
-    restrictive_config(&mut command);
+    restrictive_config_with_effort(&mut command, effort);
     command.args(["--config", r#"model_provider="openai""#,
         "--config", r#"forced_login_method="chatgpt""#,
         "--config", &format!("chatgpt_base_url=\"{CHATGPT_BASE}\""),
@@ -841,7 +864,8 @@ pub(crate) fn synthetic_diagnostic(account: Option<&str>, harness: &str, model: 
         route: Route::NativeChatgpt, restrictive_options_verified: true, global_instructions_present: false,
         usage_safeguards_passed: blocked.is_none(),
         blocking_reasons: blocked.into_iter().collect(), usage_windows: vec![],
-        models: vec![ModelChoice { model: model.into(), display_name: "Synthetic model".into(), is_default: true }],
+        models: vec![ModelChoice { model: model.into(), display_name: "Synthetic model".into(), is_default: true, supported_efforts: vec!["low".into()] }],
+        chat_models: vec![ModelChoice { model: model.into(), display_name: "Synthetic model".into(), is_default: true, supported_efforts: vec!["low".into()] }],
         harness_id: Some(harness.into()),
         account_identity: account.and_then(|email| account_identity(&json!({"account":{"type":"chatgpt","email":email}}), None)),
         executable: None, auth_store: None, environment: vec![],
@@ -1081,6 +1105,31 @@ mod tests {
     }
 
     #[test]
+    fn chat_requires_a_reported_pair_and_sets_exactly_one_effort_argument() {
+        let scratch = ProbeDirectory::create().unwrap();
+        let mut diagnostic = synthetic_diagnostic(Some("fixture@example.test"), "harness", "other", None);
+        diagnostic.executable = Some(PathBuf::from("codex.exe"));
+        diagnostic.environment.push(("CODEX_HOME".into(), scratch.0.as_os_str().into()));
+        diagnostic.chat_models = chat_model_choices(&json!({"data":[{
+            "model":"reasoner", "displayName":"Reasoner", "hidden":false,
+            "supportedReasoningEfforts":[{"reasoningEffort":"xhigh"},{"reasoningEffort":"injected"}]
+        }],"nextCursor":null}));
+        assert_eq!(diagnostic.chat_models[0].supported_efforts, ["xhigh"]);
+        diagnostic.models.clear();
+        diagnostic.blocking_reasons.push(BlockReason::ModelCatalogUnavailable);
+        assert_eq!(diagnostic.admission_block(), Some(BlockReason::ModelCatalogUnavailable));
+        for (model, effort) in [("reasoner","low"), ("reasoner","injected"), ("other","xhigh")] {
+            assert_eq!(chat_command(&diagnostic, model, effort, &scratch.0).unwrap_err().code, "conversation_provider_model");
+        }
+        let command = chat_command(&diagnostic, "reasoner", "xhigh", &scratch.0).unwrap();
+        let args: Vec<_> = command.get_args().map(|arg| arg.to_string_lossy()).collect();
+        assert!(args.windows(2).any(|pair| pair == ["--model","reasoner"]));
+        assert_eq!(args.iter().filter(|arg| arg.starts_with("model_reasoning_effort=")).map(|arg| arg.as_ref()).collect::<Vec<_>>(),
+            [r#"model_reasoning_effort="xhigh""#]);
+        assert!(args.contains(&r#"approval_policy="never""#.into()));
+    }
+
+    #[test]
     fn selected_model_is_passed_to_the_restricted_exec_command() {
         let scratch = ProbeDirectory::create().unwrap();
         let diagnostic = Diagnostic {
@@ -1088,7 +1137,8 @@ mod tests {
             route: Route::NativeChatgpt, restrictive_options_verified: true,
             global_instructions_present: false, usage_safeguards_passed: true,
             blocking_reasons: vec![], usage_windows: vec![],
-            models: vec![ModelChoice { model: "codex-low".into(), display_name: "Codex Low".into(), is_default: true }],
+            models: vec![ModelChoice { model: "codex-low".into(), display_name: "Codex Low".into(), is_default: true, supported_efforts: vec!["low".into()] }],
+            chat_models: Vec::new(),
             harness_id: Some("synthetic-harness".into()), account_identity: None, executable: Some(PathBuf::from("codex.exe")),
             auth_store: None, environment: vec![("CODEX_HOME".into(), scratch.0.as_os_str().into())],
         };

@@ -16,12 +16,14 @@ import { conversationError, conversationErrorCode, type TurnDisclosure } from '.
 import type { Conversations, ConversationMessage, ConversationSummary, ConversationTurn } from './conversations';
 import { ConversationDisclosureDialog, type DisclosureMode } from './ConversationDisclosureDialog';
 import { ConversationScopeDialog, ConversationScopeIndicator, type ScopeStatus } from './ConversationScope';
-import { selectedModel, storedAuditModel, type CodexDiagnostic } from './aiProvidersStatus';
+import { chatModels, DEFAULT_CHAT_EFFORT, effortLabel, storeChatConfiguration, storedAuditModel, storedChatConfiguration,
+  type ChatConfiguration, type ChatModel, type CodexDiagnostic } from './aiProvidersStatus';
 import { Button, IconButton } from './components/ui/button';
 import { ConfirmationDialog, Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader, DialogTitle } from './components/ui/dialog';
 import { Combobox, ComboboxContent, ComboboxItem, ComboboxList, ComboboxTrigger } from './components/ui/combobox';
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from './components/ui/context-menu';
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from './components/ui/dropdown-menu';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuRadioGroup, DropdownMenuRadioItem,
+  DropdownMenuTrigger } from './components/ui/dropdown-menu';
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from './components/ui/empty';
 import { Input } from './components/ui/input';
 import { ChoiceSelect } from './components/ui/select';
@@ -34,8 +36,9 @@ import { SidebarMenuButton, SidebarMenuItem, SidebarMenuSub, SidebarMenuSubItem 
 import { TurnActivityTrace, type SavedRationale } from './ChatTurnTrace';
 
 type ChatActions = Conversations & { start: () => void };
-type OutboundRequest = { id: string; investigationId?: string; question: string; mode: DisclosureMode;
+type OutboundDraft = { id: string; investigationId?: string; question: string; mode: DisclosureMode;
   targetStepId?: string; regenerateFrom?: string; originalDraft?: string; requestOrigin?: 'analyst' | 'plan_tool' };
+type OutboundRequest = OutboundDraft & { configuration: ChatConfiguration; modelLabel: string };
 type Edit = { kind: 'rename' | 'delete'; item: ConversationSummary };
 const chatModes = [
   { value: 'ask', label: 'Ask' },
@@ -315,7 +318,23 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
   const requestPreparation = useRef<symbol | null>(null);
   const [mode, setMode] = useState<'ask' | 'analyze' | 'investigate'>('ask');
   const [atBottom, setAtBottom] = useState(true);
-  const [model, setModel] = useState<{ id: string; label: string }>();
+  const [models, setModels] = useState<ChatModel[]>([]);
+  const [configuration, setConfiguration] = useState(storedChatConfiguration);
+  const model = models.find(item => item.model === configuration?.model);
+  const configurationReady = !!model && !!configuration && model.supported_efforts.includes(configuration.effort);
+
+  function chooseConfiguration(next: ChatConfiguration) {
+    setConfiguration(next);
+    storeChatConfiguration(next);
+  }
+
+  function captureRequest(request: OutboundDraft): OutboundRequest | undefined {
+    if (!configurationReady || !configuration || !model) {
+      setContextError('Choose a supported Codex model and reasoning effort before sending.');
+      return;
+    }
+    return { ...request, configuration, modelLabel: model.display_name };
+  }
   const composer = useRef<HTMLTextAreaElement>(null);
   const prompt = useRef<HTMLDivElement>(null);
   const viewport = useRef<HTMLDivElement>(null);
@@ -382,7 +401,9 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
   }
   useEffect(() => { setScopeStatus(null); void refreshScope(); }, [identity, persistent.value?.revision, !!reply]);
 
-  async function beginRequest(request: OutboundRequest, authorized?: ScopeStatus) {
+  async function beginRequest(draft: OutboundDraft | OutboundRequest, authorized?: ScopeStatus) {
+    const request = 'configuration' in draft ? draft : captureRequest(draft);
+    if (!request) return;
     const expected = `${active?.project_id}:${request.id}`;
     if (!active || activeIdentity.current !== expected || chat.pending || reply || requestPreparation.current) return;
     const preparation = Symbol();
@@ -401,14 +422,20 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
       const standing = authorized ?? await invoke<ScopeStatus | null>('get_conversation_scope_v1', { projectId: active.project_id, id: request.id });
       if (activeIdentity.current !== expected || requestPreparation.current !== preparation) return;
       setScopeStatus(standing ?? null);
-      if (standing?.status !== 'active' || standing.remaining <= 0) { setConsentRequest(request); return; }
+      if (standing?.status !== 'active' || standing.remaining <= 0 || standing.model !== request.configuration.model ||
+        (standing.effort ?? DEFAULT_CHAT_EFFORT) !== request.configuration.effort) {
+        setConsentRequest(request); return;
+      }
       const prepared = await invoke<TurnDisclosure>('prepare_scoped_conversation_turn_v1', {
         projectId: active.project_id, id: request.id, grantId: standing.id,
-        investigationId: request.investigationId, text: request.question, model: standing.model,
+        investigationId: request.investigationId, text: request.question, ...request.configuration,
         replaceThread: false, mode: request.mode, targetStepId: request.targetStepId,
         requestOrigin: request.requestOrigin ?? 'analyst',
       });
       if (activeIdentity.current !== expected || requestPreparation.current !== preparation) return;
+      if (prepared.model !== request.configuration.model || (prepared.effort ?? DEFAULT_CHAT_EFFORT) !== request.configuration.effort) {
+        setContextError('Codex prepared different settings. Review the current model and effort before sending.'); return;
+      }
       if (chat.startReply(request.id, request.question, prepared, false,
         (prepared.evidence ?? []).map(evidence => allContextItems.find(item => contextKey(item.selection) === contextKey(evidence.selection))?.label ?? evidence.selection.kind),
         request.originalDraft ?? (request.regenerateFrom ? '' : request.question), context.refresh, true,
@@ -573,9 +600,17 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
     let live = true;
     void invoke<CodexDiagnostic>('probe_audit_codex_v1').then(diagnostic => {
       if (!live) return;
-      const id = selectedModel(diagnostic, storedAuditModel());
-      setModel(id ? { id, label: diagnostic.models.find(item => item.model === id)?.display_name ?? id } : undefined);
-    }, () => { if (live) setModel(undefined); });
+      const choices = chatModels(diagnostic);
+      setModels(choices);
+      setConfiguration(current => {
+        if (current) return current;
+        const low = choices.filter(choice => choice.supported_efforts.includes(DEFAULT_CHAT_EFFORT));
+        const preferred = storedAuditModel();
+        const initial = low.find(choice => choice.model === preferred) ?? low.find(choice => choice.is_default) ??
+          low[0] ?? choices.find(choice => choice.is_default) ?? choices[0];
+        return initial ? { model: initial.model, effort: DEFAULT_CHAT_EFFORT } : null;
+      });
+    }, () => { if (live) setModels([]); });
     return () => { live = false; };
   }, []);
   useLayoutEffect(() => {
@@ -703,13 +738,14 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
       requestMode === 'step_proposal' && !owner.state.revisions.at(-1)?.steps.some(step => step.step_id === targetStepId))) {
       setContextError('This historical investigation request cannot be regenerated. Use the active Plan tool for a new request.'); return;
     }
-    setDisclosure({ id: active.id, question: source.text, mode: requestMode, investigationId: owner?.state.investigation_id,
-      targetStepId, regenerateFrom: messageId });
+    const request = captureRequest({ id: active.id, question: source.text, mode: requestMode,
+      investigationId: owner?.state.investigation_id, targetStepId, regenerateFrom: messageId });
+    if (request) setDisclosure(request);
   }
 
   const canSave = !chat.pending && !reply && !preparing && !!chat.draft.trim();
   const hasDatasetContext = allContextItems.some(item => item.selection.kind === 'dataset') || datasetMentions(chat.draft).length > 0;
-  const canSend = canSave && context.ready && persistent.ready && !persistent.busy &&
+  const canSend = canSave && configurationReady && context.ready && persistent.ready && !persistent.busy &&
     (mode === 'ask' || mode === 'analyze' && hasDatasetContext);
   const planByInvestigation = new Map(plans.entries.map(entry => [entry.state.investigation_id, entry]));
   const synthesisByTurn = new Map(plans.entries.flatMap(entry =>
@@ -850,7 +886,7 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
       <form className="chat-composer" onSubmit={event => {
         event.preventDefault();
         if (mode === 'investigate' && canSave && plans.ready && !plans.error) {
-          if (activePlan && !activePlanExhausted && context.ready && persistent.ready && !persistent.busy) {
+          if (activePlan && configurationReady && !activePlanExhausted && context.ready && persistent.ready && !persistent.busy) {
             void beginRequest({ id: active.id, investigationId: activePlan.investigation_id, question: chat.draft, mode: 'plan' });
           } else if (!activePlan) {
             followBottom.current = true;
@@ -868,6 +904,9 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
         </p>}
         {mode === 'analyze' && !hasDatasetContext && <p className="chat-mode-hint">Attach or mention a dataset to request analysis.</p>}
         {mode === 'investigate' && activePlanExhausted && <p className="chat-mode-hint">Investigation limit reached. You can still edit the plan.</p>}
+        {models.length > 0 && !configurationReady && <p className="chat-mode-hint">
+          {model ? 'Choose a reasoning effort supported by this model.' : 'Choose an available Codex model.'}
+        </p>}
         <InputGroup ref={prompt} className="chat-prompt">
           {!!draftAttachments.length && <InputGroupAddon align="block-start" className="chat-persistent-context">
             <ChatContextAttachments items={draftAttachments} disabled={!context.ready || chat.pending || !!reply} onRemove={item => {
@@ -879,8 +918,7 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
             value={chat.draft} onChange={chat.setDraft} disabled={chat.pending} inputRef={composer}
             missingIds={datasetMentions(chat.draft).filter(item => !datasets.some(source => source.id === item.id)).map(item => item.id)}
             maxLength={mode === 'investigate' && !activePlan ? 4000 : 16384}
-            placeholder={mode === 'investigate' ? activePlan ? 'Ask for an investigation plan…' : 'Describe your investigation objective…'
-              : mode === 'analyze' ? 'Ask for a typed analysis using selected context…' : 'Ask a question or write a note…'}
+            placeholder="Ask about your data… @ to mention sources"
             onSubmit={() => composer.current?.form?.requestSubmit()} onSave={() => { if (canSave) save(); }}/>
           <InputGroupAddon align="block-end" className="chat-composer-controls">
             <Combobox items={['Attach context', 'Save locally']} value={null} onValueChange={action => {
@@ -891,7 +929,7 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
               }
               if (action === 'Save locally' && canSave) save();
             }}>
-              <ComboboxTrigger aria-label="Prompt actions" render={<InputGroupButton ref={promptActions} size="icon-sm" variant="outline" className="rounded-full" title="Prompt actions" disabled={chat.pending}/> }>
+              <ComboboxTrigger aria-label="Prompt actions" render={<InputGroupButton ref={promptActions} size="icon-sm" variant="outline" className="chat-composer-circle" title="Prompt actions" disabled={chat.pending}/> }>
                 <Plus aria-hidden="true"/>
               </ComboboxTrigger>
               <ComboboxContent align="start" className="chat-prompt-actions">
@@ -909,23 +947,59 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
                 const choice = chatModes.find(item => item.value === value);
                 if (choice) setMode(choice.value);
               }}/>
-            <span className="chat-composer-model" aria-label={model ? `Selected model: ${model.label}` : 'Codex model unavailable'}
-              title={model ? `${model.label} · Low effort. Model can be changed during disclosure review.` : 'Model unavailable'}>
-              {model?.label ?? 'Model unavailable'}
-            </span>
+            <div className="chat-composer-actions-right">
+            <div className="chat-model-effort-group" role="group" aria-label="Codex configuration">
+              <DropdownMenu>
+                <DropdownMenuTrigger disabled={!models.length} render={<Button type="button" variant="ghost" size="small"
+                  className="chat-composer-model chat-model-trigger"
+                  aria-label={model ? `Selected model: ${model.display_name}` : models.length ? 'Choose Codex model' : 'Codex model unavailable'}/>}>
+                  <span className="chat-model-label">{model?.display_name ?? (models.length ? 'Choose model' : 'Model unavailable')}</span>
+                  <ChevronDown aria-hidden="true"/>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent side="top" align="end">
+                  <DropdownMenuRadioGroup value={configuration?.model ?? ''} onValueChange={value => {
+                    if (models.some(item => item.model === value)) chooseConfiguration({ model: value, effort: configuration?.effort ?? DEFAULT_CHAT_EFFORT });
+                  }}>
+                    {models.map(item => <DropdownMenuRadioItem key={item.model} value={item.model} closeOnClick>
+                      {item.display_name}
+                    </DropdownMenuRadioItem>)}
+                  </DropdownMenuRadioGroup>
+                </DropdownMenuContent>
+              </DropdownMenu>
+              <DropdownMenu>
+                <DropdownMenuTrigger disabled={!model || !configuration} render={<Button type="button" variant="ghost" size="small"
+                  className="chat-effort-trigger" aria-label={`Reasoning effort: ${effortLabel(configuration?.effort ?? DEFAULT_CHAT_EFFORT)}`}/>}>
+                  {effortLabel(configuration?.effort ?? DEFAULT_CHAT_EFFORT)}<ChevronDown aria-hidden="true"/>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent side="top" align="end">
+                  <DropdownMenuRadioGroup value={configuration?.effort ?? ''} onValueChange={value => {
+                    if (model?.supported_efforts.includes(value)) chooseConfiguration({ model: model.model, effort: value });
+                  }}>
+                    {model?.supported_efforts.map(effort => <DropdownMenuRadioItem key={effort} value={effort} closeOnClick>
+                      {effortLabel(effort)}
+                    </DropdownMenuRadioItem>)}
+                  </DropdownMenuRadioGroup>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </div>
             <ConversationScopeIndicator status={scopeStatus} context={allContextItems} disabled={!!reply || chat.pending}
+              modelLabel={models.find(item => item.model === scopeStatus?.model)?.display_name}
               exactNext={exactNext} onExact={() => setExactNext(value => !value)}
-              onReview={() => setConsentRequest({ id: active.id, question: '', mode: 'ask' })}
+              onReview={() => {
+                const request = captureRequest({ id: active.id, question: '', mode: 'ask' });
+                if (request) setConsentRequest(request);
+              }}
               onRevoke={() => { if (!scopeStatus) return;
                 void invoke('revoke_conversation_scope_v1', { projectId: active.project_id, id: active.id, grantId: scopeStatus.id })
                   .then(() => void refreshScope(), cause => setContextError(conversationError(cause))); }}/>
-            {reply ? <InputGroupButton ref={stopButton} size="icon-sm" className="rounded-full" variant="default" aria-label={reply.stopping ? 'Stopping…' : 'Stop reply'}
+            {reply ? <InputGroupButton ref={stopButton} size="icon-sm" className="chat-composer-circle" variant="default" aria-label={reply.stopping ? 'Stopping…' : 'Stop reply'}
               title="Stop reply" disabled={!reply.ready || reply.stopping} onClick={() => void chat.stopReply()}>
               <Square aria-hidden="true"/>
-            </InputGroupButton> : <InputGroupButton size="icon-sm" className="rounded-full" type="submit" variant="default" aria-label={mode === 'investigate' ? activePlan ? 'Review plan disclosure' : 'Start investigation' : 'Send to Codex'}
-              title={mode === 'investigate' ? activePlan ? 'Review plan disclosure' : 'Start local investigation' : 'Review and send to Codex'} disabled={mode === 'investigate' ? !canSave || !plans.ready || !!plans.error || plans.busy || activePlanExhausted || !!activePlan && (!context.ready || !persistent.ready || persistent.busy) : !canSend}>
+            </InputGroupButton> : <InputGroupButton size="icon-sm" className="chat-composer-circle" type="submit" variant="default" aria-label={mode === 'investigate' ? activePlan ? 'Review plan disclosure' : 'Start investigation' : 'Send to Codex'}
+              title={mode === 'investigate' ? activePlan ? 'Review plan disclosure' : 'Start local investigation' : 'Review and send to Codex'} disabled={mode === 'investigate' ? !canSave || !plans.ready || !!plans.error || plans.busy || activePlanExhausted || !!activePlan && (!configurationReady || !context.ready || !persistent.ready || persistent.busy) : !canSend}>
               <ArrowUp aria-hidden="true"/>
             </InputGroupButton>}
+            </div>
           </InputGroupAddon>
         </InputGroup>
       </form>
@@ -936,17 +1010,18 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
       returnFocus={promptActions} onClose={() => setPickerOpen(false)}/>}
     {consentRequest?.id === active.id && <ConversationScopeDialog projectId={active.project_id} id={active.id}
       investigationId={consentRequest.investigationId ?? activePlan?.investigation_id}
-      context={allContextItems} preferredModel={model?.id ?? scopeStatus?.model} requestPending={!!consentRequest.question.trim()}
+      context={allContextItems} configuration={consentRequest.configuration} modelLabel={consentRequest.modelLabel}
+      requestPending={!!consentRequest.question.trim()}
       onClose={() => setConsentRequest(null)}
       onExact={() => { if (consentRequest.question.trim()) setDisclosure(consentRequest); setConsentRequest(null); }}
-      onAuthorize={status => { const request = consentRequest; setScopeStatus(status); setModel({ id: status.model, label: status.model });
+      onAuthorize={status => { const request = consentRequest; setScopeStatus(status);
         setConsentRequest(null); if (request && request.question.trim()) void beginRequest(request, status); }}/>
     }
     {disclosure?.id === active.id && <ConversationDisclosureDialog projectId={active.project_id} id={active.id}
       investigationId={disclosure.investigationId}
       requestOrigin={disclosure.requestOrigin}
-      question={disclosure.question} mode={disclosure.mode} targetStepId={disclosure.targetStepId} regeneration={!!disclosure.regenerateFrom} preferredModel={model?.id}
-      onModelSelected={(id, label) => setModel({ id, label })}
+      question={disclosure.question} mode={disclosure.mode} targetStepId={disclosure.targetStepId} regeneration={!!disclosure.regenerateFrom}
+      configuration={disclosure.configuration} modelLabel={disclosure.modelLabel}
       contextItems={allContextItems}
       onClose={() => setDisclosure(null)}
       onAuthorize={(grant, reloadOff) => {

@@ -22,7 +22,7 @@ mod conversation;
 #[cfg(test)]
 mod conversation_rpc;
 
-const SCHEMA_VERSION: i64 = 36;
+const SCHEMA_VERSION: i64 = 37;
 const MAX_SCAN_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_SCAN_ROWS: usize = 20_000;
 const MAX_COLUMNS: usize = 128;
@@ -146,6 +146,7 @@ fn db(project: &Path) -> Result<Connection> {
             notebook_chart::create_tables(&conn)?;
         }
         if current < 36 { notebook_ipynb::create_tables(&conn)?; }
+        if current < 37 { conversation::create_provider_choice_columns(&conn)?; }
         if (24..28).contains(&current) || current == 34 {
             let damaged: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM pragma_foreign_key_check)",[],|r|r.get(0))
                 .map_err(|_| storage_error())?;
@@ -227,6 +228,7 @@ fn create_project_inner(name: &str, location: &str) -> Result<ProjectState> {
     investigation::plan::create_syntheses(&conn)?;
     conversation::grants::create_tables(&conn)?;
     conversation::create_lifecycle_columns(&conn)?;
+    conversation::create_provider_choice_columns(&conn)?;
     conversation::trace::create_column(&conn)?;
     conn.pragma_update(None, "user_version", SCHEMA_VERSION).map_err(|_| storage_error())?;
     conn.execute_batch("COMMIT").map_err(|_| storage_error())?;
@@ -924,36 +926,36 @@ async fn get_conversation_turn_evidence_v1(project_id: String, id: String, turn_
 }
 #[tauri::command]
 async fn prepare_conversation_turn_v1(
-    project_id: String, id: String, text: String, model: String, replace_thread: bool,
+    project_id: String, id: String, text: String, model: String, effort: Option<String>, replace_thread: bool,
     mode: conversation::provider::ReplyMode, target_step_id: Option<String>,
     request_origin: Option<conversation::RequestOrigin>,
     state: State<'_, ActiveProject>,
 ) -> Result<conversation::provider::Preview> {
     let active_project = state.0.clone();
     tauri::async_runtime::spawn_blocking(move || conversation::provider::prepare(
-        || active_path(&active_project), &project_id, &id, text, model, replace_thread, mode, target_step_id, request_origin.unwrap_or_default(),
+        || active_path(&active_project), &project_id, &id, text, model, effort.unwrap_or_else(|| "low".into()), replace_thread, mode, target_step_id, request_origin.unwrap_or_default(),
     )).await.map_err(|_| storage_error())?
 }
 #[tauri::command]
 async fn prepare_conversation_turn_v2(
-    project_id: String, id: String, investigation_id: String, text: String, model: String,
+    project_id: String, id: String, investigation_id: String, text: String, model: String, effort: Option<String>,
     replace_thread: bool, mode: conversation::provider::ReplyMode, target_step_id: Option<String>,
     request_origin: Option<conversation::RequestOrigin>,
     state: State<'_, ActiveProject>,
 ) -> Result<conversation::provider::Preview> {
     let active_project = state.0.clone();
     tauri::async_runtime::spawn_blocking(move || conversation::provider::prepare_for(
-        || active_path(&active_project),&project_id,&id,investigation_id,text,model,
+        || active_path(&active_project),&project_id,&id,investigation_id,text,model,effort.unwrap_or_else(|| "low".into()),
         replace_thread,mode,target_step_id,request_origin.unwrap_or_default(),
     )).await.map_err(|_| storage_error())?
 }
 
 #[tauri::command]
-async fn prepare_conversation_scope_v1(project_id: String, id: String, model: String,
+async fn prepare_conversation_scope_v1(project_id: String, id: String, model: String, effort: Option<String>,
     investigation_id: Option<String>, state: State<'_, ActiveProject>) -> Result<conversation::grants::ScopePreview> {
     let session=active_session(&state)?;
     if session.project_id()!=project_id { return Err(error("project_changed","Open the selected project again.")); }
-    tauri::async_runtime::spawn_blocking(move || conversation::grants::prepare_review(session,&id,&model,investigation_id))
+    tauri::async_runtime::spawn_blocking(move || conversation::grants::prepare_review(session,&id,&model,effort.as_deref().unwrap_or("low"),investigation_id))
         .await.map_err(|_| storage_error())?
 }
 
@@ -986,14 +988,14 @@ async fn revoke_conversation_scope_v1(project_id: String, id: String, grant_id: 
 
 #[tauri::command]
 async fn prepare_scoped_conversation_turn_v1(project_id: String, id: String, grant_id: String,
-    investigation_id: Option<String>, text: String, model: String, replace_thread: bool,
+    investigation_id: Option<String>, text: String, model: String, effort: Option<String>, replace_thread: bool,
     mode: conversation::provider::ReplyMode, target_step_id: Option<String>,
     request_origin: Option<conversation::RequestOrigin>,
     state: State<'_, ActiveProject>) -> Result<conversation::provider::Preview> {
     let session=active_session(&state)?;
     if session.project_id()!=project_id { return Err(error("project_changed","Open the selected project again.")); }
     tauri::async_runtime::spawn_blocking(move || conversation::provider::prepare_scoped(session,grant_id,&id,
-        text,model,replace_thread,mode,target_step_id,investigation_id,request_origin.unwrap_or_default())).await.map_err(|_| storage_error())?
+        text,model,effort.unwrap_or_else(|| "low".into()),replace_thread,mode,target_step_id,investigation_id,request_origin.unwrap_or_default())).await.map_err(|_| storage_error())?
 }
 
 #[tauri::command]

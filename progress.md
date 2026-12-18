@@ -1,5 +1,17 @@
 # DataForge progress
 
+## Chat composer and per-turn Codex settings (2026-12-18)
+
+The Chat composer now uses a compact, bordered surface with circular actions, a filled mode pill, an outlined Sources control, and two independent radio menus in one model and effort pill. The controls wrap within the existing Chat column. Latest sits along the transcript edge, with clearance beneath the final message.
+
+Chat stores the analyst's preference on this device and shows only capabilities from the guarded Codex catalog. Each Ask, Analyze, Regenerate, or provider-backed Plan request captures its settings before presenting consent. An incompatible selection needs an explicit choice before sending, and a pair outside the standing grant needs fresh review on submission. The host revalidates the pair, passes it to the restricted CLI command, and records it on the turn in schema 37. Audit retains its low-effort policy.
+
+The optimized Tauri build completed with the repository's frontend checks, TypeScript, and Vite. From `apps/desktop/src-tauri`, `cargo test --locked --offline --lib -- --test-threads=1 conversation audit_advisory` passed 119 tests with five opt-in fixtures ignored, and the separate `audit::advisory` filter passed 32 with one ignored. The host tests cover catalog compatibility, exact CLI arguments, grant mismatch without spending a claim, and saved turn provenance.
+
+`node apps/desktop/tests/chat-components.cjs` passed all 78 scenarios and the shared UI checks. The continuous Plan fixture now holds its synthetic execution open until the accordion check completes, so the assertion observes the intended running state.
+
+Native WebView2 159 passed the isolated packaged-release smoke test using synthetic provider capabilities. It exercised independent radio choices, keyboard opening and dismissal, focus restoration, saved preferences after reload, mention and draft preservation, temporary light and custom token palettes, and composer geometry at 1440 × 900 (100%), 900 × 600 (125%), and 1100 × 720 (150%). The existing native caret test passed at 100%, 125%, and 150% scale, including editing, selection, wrapping, and scrolling. The browser model-selection fixture also passed switching during an in-flight reply and requiring fresh authorization on the next send. These checks used synthetic provider requests.
+
 ## Chat source verification (2026-12-18)
 
 The affected CSV was 56,318,864 bytes. Read-only checks confirmed its registered size, modification time, and SHA-256 matched the file. Data Explorer verified the complete file, while Chat marked it Unverifiable before hashing because its independent limit was 8 MiB. Re-selecting the source repeated the same check.
