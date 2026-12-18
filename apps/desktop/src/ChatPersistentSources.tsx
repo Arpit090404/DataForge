@@ -78,8 +78,9 @@ export function ChatPersistentSources({ projectId, id, context, anchor, ready, b
       aria-label={`Conversation sources, ${selected.length} selected`} title="Conversation sources" disabled={disabled}/> }>
       <Database aria-hidden="true"/>
       <span className="chat-sources-label">Sources</span>
-      {selected.length > 0 && <span className="chat-sources-count-badge" data-needs-review={affected.length > 0 || undefined}
-        aria-label={affected.length ? `${affected.length} sources need review` : undefined}>{selected.length}</span>}
+      <span aria-hidden="true">·</span>
+      <span className="chat-sources-count-badge" data-needs-review={affected.length > 0 || undefined}
+        aria-label={affected.length ? `${affected.length} sources need review` : undefined}>{selected.length}</span>
     </PopoverTrigger>
     <PopoverContent align="start" side="top" anchor={anchor} className="chat-sources-popover">
       <div className="chat-source-menu-heading"><PopoverTitle className="chat-menu-title">Sources</PopoverTitle>

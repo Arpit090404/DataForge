@@ -11,10 +11,13 @@ import { datasetMentions, reconcileMentionDraft, visibleMentionText } from '../s
 import { useConversations, type ConversationMessage, type ConversationTurn, type TraceActivity, type TraceCheckpoint } from '../src/conversations';
 
 const fixtureMode = new URLSearchParams(location.search);
-const scopedMode = fixtureMode.has('scope-chat') || fixtureMode.has('scope-plan');
+const modelSelectionMode = fixtureMode.has('model-selection');
+if (modelSelectionMode) localStorage.removeItem('dataforge:chat-codex-configuration');
+const scopedMode = fixtureMode.has('scope-chat') || fixtureMode.has('scope-plan') || modelSelectionMode;
 const bigmartMode = fixtureMode.has('bigmart') || fixtureMode.has('analyze-invalid');
 const synthesisMode = fixtureMode.has('synthesis');
 const continuousPlanMode = fixtureMode.has('plan-continuous');
+let finishContinuousStep: (() => void) | undefined;
 const planStepMode = fixtureMode.has('plan-step') || fixtureMode.has('plan-tool') || synthesisMode || continuousPlanMode;
 const toolMode = planStepMode || fixtureMode.has('plan-progress') || fixtureMode.has('plan-disclosure');
 const planProgressMode = fixtureMode.has('plan-progress');
@@ -147,10 +150,13 @@ const detail = () => ({ ...summary, updated_at: new Date(Date.parse(now) + conve
 const callbacks = new Map<number, (event: unknown) => void>();
 let callbackId = 0;
 let grant: { text: string; question: string; token: string; revision: number; mode?: string; stepId?: string; scoped?: boolean;
-  requestOrigin?: 'analyst' | 'plan_tool' } | null = null;
+  requestOrigin?: 'analyst' | 'plan_tool'; model?: string; effort?: string } | null = null;
 let scope: { id: string; model: string; status: string; remaining: number; claim_limit: number; expires_at: string;
-  purposes: string[]; investigation_id: string | null; history_policy: string; resources: unknown[] } | null = null;
-let scopeReview: { token: string; investigationId: string | null } | null = null;
+  purposes: string[]; investigation_id: string | null; history_policy: string; resources: unknown[]; effort?: string } | null = null;
+let scopeReview: { token: string; investigationId: string | null; model: string; effort: string } | null = null;
+let scopeReviews = 0;
+let scopedPreparations = 0;
+const dispatchedConfigurations: { model?: string; effort?: string }[] = [];
 let scopeExpiredOnce = false;
 let scopedPreparationPending = false;
 let lastMentionEvidenceIds: string[] = [];
@@ -355,6 +361,10 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
       case 'probe_audit_codex_v1': return {
         installed: true,
         models: [{ model: 'synthetic-model', display_name: 'Synthetic model', is_default: true }],
+        ...(modelSelectionMode ? { chat_models: [
+          { model: 'synthetic-model', display_name: 'Synthetic model', is_default: true, supported_efforts: ['low', 'medium'] },
+          { model: 'synthetic-alternate', display_name: 'Synthetic alternate', is_default: false, supported_efforts: ['high'] },
+        ] } : {}),
       };
       case 'list_conversations_v1': return scopedMode || fixtureMode.has('mentions') || fixtureMode.has('attachments') || fixtureMode.has('result-delivery') || fixtureMode.has('chart-result') || fixtureMode.has('chart-time') || planSwitchMode ? [summary, other] : [summary];
       case 'open_conversation_v1':
@@ -390,7 +400,11 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
           const number = args.proposalId === 'proposal-2' ? 2 : 3;
           const executionId = `execution-${number}`;
           proposals[index] = { ...proposals[index], run_status: 'running', step_id: `step-${number}`, execution_id: executionId };
-          await new Promise(resolve => setTimeout(resolve, 900));
+          if (continuousPlanMode && number === 2) {
+            await new Promise<void>(resolve => { finishContinuousStep = resolve; });
+          } else {
+            await new Promise(resolve => setTimeout(resolve, 900));
+          }
           if (proposals[index].run_status === 'cancel_requested' || fixtureMode.has('failed-run')) {
             const cancelled = proposals[index].run_status === 'cancel_requested';
             const error = cancelled ? 'The operation was cancelled.' : 'The local analytical engine could not complete.';
@@ -489,15 +503,17 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
         ? { ...scope, status: scope.status === 'active' && scope.resources.length !== persistentState(id).selected.length ? 'scope_changed' : scope.status } : null;
       case 'prepare_conversation_scope_v1': {
         if (!scopedMode) throw Error('Use exact disclosure in legacy fixture');
-        scopeReview = { token: `scope-review-${++callbackId}`, investigationId: args?.investigationId ? String(args.investigationId) : null };
-        return { token: scopeReview.token, model: args?.model, hours: 8, request_limit: 20, expires_in_seconds: 300,
+        scopeReviews++;
+        scopeReview = { token: `scope-review-${++callbackId}`, investigationId: args?.investigationId ? String(args.investigationId) : null,
+          model: String(args?.model), effort: String(args?.effort ?? 'low') };
+        return { token: scopeReview.token, model: scopeReview.model, effort: scopeReview.effort, hours: 8, request_limit: 20, expires_in_seconds: 300,
           purposes: ['ask', 'analyze', 'plan', 'step_proposal', 'progress', 'synthesis'],
           investigation_id: scopeReview.investigationId, history_policy: 'bounded_conversation',
           resources: persistentState(id).selected.map(item => ({ selection: item.selection, source_revision: item.source_revision, projection: 'bounded_preview' })) };
       }
       case 'authorize_conversation_scope_v1': {
         if (!scopeReview || args?.token !== scopeReview.token || !args?.accepted || !args?.automaticReloadDisabled) throw Error('Consent missing');
-        scope = { id: `scope-${++callbackId}`, model: 'synthetic-model', status: 'active', remaining: 20, claim_limit: 20,
+        scope = { id: `scope-${++callbackId}`, model: scopeReview.model, effort: scopeReview.effort, status: 'active', remaining: 20, claim_limit: 20,
           expires_at: '2026-12-15T10:00:00Z', purposes: ['ask', 'analyze', 'plan', 'step_proposal', 'progress', 'synthesis'],
           investigation_id: scopeReview.investigationId, history_policy: 'bounded_conversation',
           resources: persistentState(id).selected.map(item => ({ selection: item.selection, source_revision: item.source_revision, projection: 'bounded_preview' })) };
@@ -509,13 +525,15 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
         scope = { ...scope, status: 'revoked' };
         return;
       case 'prepare_scoped_conversation_turn_v1': {
+        scopedPreparations++;
         if (fixtureMode.has('scope-race') && dispatches === 1) {
           scopedPreparationPending = true;
           await new Promise(resolve => setTimeout(resolve, 350));
           scopedPreparationPending = false;
         }
         if (!scope || scope.status !== 'active' || args?.grantId !== scope.id) throw { code: 'conversation_grant_revoked', message: 'Review consent again.' };
-        if (args?.model !== scope.model || (args?.investigationId ?? null) !== (['ask', 'analyze'].includes(String(args?.mode)) ? null : scope.investigation_id))
+        if (args?.model !== scope.model || (args?.effort ?? 'low') !== scope.effort ||
+            (args?.investigationId ?? null) !== (['ask', 'analyze'].includes(String(args?.mode)) ? null : scope.investigation_id))
           throw { code: 'conversation_grant_consent_required', message: 'Scope changed.' };
         if (fixtureMode.has('scope-expired') && !scopeExpiredOnce) {
           scopeExpiredOnce = true; scope = { ...scope, status: 'expired' };
@@ -523,7 +541,8 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
         }
         const evidence = requestContext(id).map(item => ({ ...item, limitations: [] }));
         grant = { text: String(args?.text), question: String(args?.text), token: `scoped-turn-${++callbackId}`, revision: contextRevision,
-          mode: String(args?.mode), scoped: true, requestOrigin: args?.requestOrigin as 'analyst' | 'plan_tool' | undefined };
+          mode: String(args?.mode), scoped: true, model: scope.model, effort: scope.effort,
+          requestOrigin: args?.requestOrigin as 'analyst' | 'plan_tool' | undefined };
         return { ...grant, evidence, model: scope.model, recipient: 'Synthetic recipient', includes_history: true };
       }
       case 'prepare_conversation_turn_v2':
@@ -576,6 +595,7 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
           throw { code: 'audit_provider_allowance_low', message: 'Subscription allowance is low. Review AI Providers before retrying.' };
         }
         dispatches += 1;
+        dispatchedConfigurations.push({ model: grant.model, effort: grant.effort });
         if (grant.scoped && scope) scope = { ...scope, remaining: scope.remaining - 1 };
         const question = grant.question;
         const responseMode = grant.mode;
@@ -1136,6 +1156,45 @@ if (fixtureMode.has('verify')) {
       }
       await waitFor('scoped dispatch', () => dispatches === 1 && !!finish);
       check(scope?.remaining === 19, 'Scoped claim was not used');
+      if (modelSelectionMode) {
+        const select = async (selector: string, option: string) => {
+          (await waitFor(selector, () => document.querySelector<HTMLButtonElement>(selector))).click();
+          const radio = await waitFor(option, () => [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')]
+            .find(item => item.textContent?.trim() === option));
+          radio.click();
+        };
+        const firstRequest = dispatchedConfigurations[0];
+        check(firstRequest?.model === 'synthetic-model' && firstRequest.effort === 'low', 'Default request selected the wrong configuration');
+        await select('.chat-model-trigger', 'Synthetic alternate');
+        await waitFor('alternate selection', () => button('Selected model: Synthetic alternate'));
+        check(dispatches === 1 && scopeReviews === 1 && scopedPreparations === 1 &&
+          firstRequest?.model === 'synthetic-model' && firstRequest.effort === 'low', 'Model selection changed an in-flight request or invoked authorization');
+        finish?.();
+        const composer = await waitFor('settled first turn', () => {
+          const input = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]');
+          return input && !input.readOnly && input;
+        });
+        type(composer, 'Keep this draft across a configuration change.');
+        await waitFor('incompatible effort blocks submission', () => button('Send to Codex')?.disabled &&
+          document.body.textContent?.includes('Choose a reasoning effort supported by this model.'));
+        await select('.chat-effort-trigger', 'High');
+        await waitFor('high effort', () => button('Reasoning effort: High'));
+        check(composer.value === 'Keep this draft across a configuration change.' &&
+          dispatches === 1 && scopeReviews === 1 && scopedPreparations === 1, 'Effort selection sent the draft, opened authorization, or lost data');
+        const preference = localStorage.getItem('dataforge:chat-codex-configuration') ?? '';
+        check(preference.includes('synthetic-alternate') && preference.includes('high'), 'Selected model and effort were not persisted');
+        (await waitFor('second send', () => !button('Send to Codex')?.disabled && button('Send to Codex'))).click();
+        await waitFor('renewed scope', () => scopeReviews === 2 && document.body.textContent?.includes('Authorize this conversation'));
+        check(dispatches === 1 && scopeReview?.model === 'synthetic-alternate' && scopeReview.effort === 'high',
+          'Incompatible grant was reused or new consent did not carry the exact configuration');
+        document.querySelectorAll<HTMLInputElement>('[role="dialog"] input[type="checkbox"]').forEach(box => box.click());
+        (await waitFor('renewed consent', () => !button('Authorize and send')?.disabled && button('Authorize and send'))).click();
+        await waitFor('second dispatch', () => dispatches === 2 && !!finish);
+        check(dispatchedConfigurations[1]?.model === 'synthetic-alternate' && dispatchedConfigurations[1].effort === 'high',
+          'Second request lost its exact configuration');
+        finish?.();
+        return;
+      }
       finish?.();
       await waitFor('claim indicator', () => button('Conversation authorization: Authorized · 19 left'));
       if (fixtureMode.has('scope-plan')) return;
@@ -1527,10 +1586,14 @@ if (fixtureMode.has('verify')) {
         return;
       }
       if (continuousPlanMode) {
-        step('step-1')!.querySelector<HTMLButtonElement>('.ui-accordion-trigger')!.click();
-        await waitFor('manual expansion while running', () => expanded('step-1'));
-        await new Promise(resolve => setTimeout(resolve, 150));
-        check(expanded('step-1'), 'An execution update discarded the expanded step');
+        try {
+          step('step-1')!.querySelector<HTMLButtonElement>('.ui-accordion-trigger')!.click();
+          await waitFor('manual expansion while running', () => expanded('step-1'));
+          await new Promise(resolve => setTimeout(resolve, 150));
+          check(expanded('step-1'), 'An execution update discarded the expanded step');
+        } finally {
+          finishContinuousStep?.();
+        }
       }
       await waitFor('linked result', () => proposals[1].run_status === 'succeeded' && !!document.querySelector('[data-plan-step-id="step-2"] .chat-result-delivery'));
       if (continuousPlanMode) {
@@ -2019,27 +2082,29 @@ if (fixtureMode.has('verify')) {
     const inputGroup = form.querySelector('[data-slot="input-group"]');
     const submit = button('Send to Codex');
     check(inputGroup && submit, 'Missing Prompt Input controls');
-    check(getComputedStyle(inputGroup).borderTopLeftRadius === '16px', 'Prompt shape differs from Base Rhea');
-    check(submit.getBoundingClientRect().width === 32 && submit.getBoundingClientRect().height === 32,
-      'Send button differs from the upstream icon-sm dimensions');
-    check(getComputedStyle(composer).fontSize === '14px', `Prompt text differs from Base Rhea desktop size: ${getComputedStyle(composer).fontSize}`);
+    check(composer.placeholder === 'Ask about your data… @ to mention sources', 'Prompt placeholder changed');
+    check(submit.getBoundingClientRect().width === 28 && submit.getBoundingClientRect().height === 28 &&
+      parseFloat(getComputedStyle(submit).borderTopLeftRadius) >= 14, 'Send should use the compact circular control');
+    check(getComputedStyle(composer).fontSize === getComputedStyle(document.querySelector('.chat-mention-mirror')!).fontSize,
+      'Prompt text no longer matches the caret mirror');
     check(inputGroup.getBoundingClientRect().width > 500, 'Prompt did not reach the shared conversation width');
     const unfocusedGroupColor = getComputedStyle(inputGroup).backgroundColor;
     const unfocusedTextColor = getComputedStyle(composer).backgroundColor;
+    const unfocusedBorderColor = getComputedStyle(inputGroup).borderTopColor;
     composer.focus();
     check(document.activeElement === composer, 'Prompt did not receive focus');
     check(getComputedStyle(composer).outlineStyle === 'none', 'Focused textarea showed an outline');
     const focusedGroup = getComputedStyle(inputGroup);
     check(focusedGroup.backgroundColor === unfocusedGroupColor && getComputedStyle(composer).backgroundColor === unfocusedTextColor,
       'Prompt background changed on focus');
-    check(focusedGroup.borderTopColor === 'rgba(0, 0, 0, 0)' && focusedGroup.boxShadow === 'none',
-      'Focused prompt showed a border or ring');
+    await waitFor('composer focus border', () => getComputedStyle(inputGroup).borderTopColor !== unfocusedBorderColor);
+    check(focusedGroup.boxShadow === 'none', 'Focused prompt introduced a ring');
     const promptActions = button('Prompt actions');
     check(promptActions, 'Missing prompt action button');
     const defaultButtonBorder = getComputedStyle(promptActions).borderTopColor;
     promptActions.focus();
-    check(getComputedStyle(promptActions).outlineStyle === 'none' && getComputedStyle(promptActions).borderTopColor === defaultButtonBorder,
-      'Focused prompt action showed a new border or outline');
+    check(getComputedStyle(promptActions).borderTopColor === defaultButtonBorder,
+      'Focused prompt action changed its border');
     composer.focus();
     const firstPromptRect = firstPrompt.getBoundingClientRect();
     const frameRect = frame.getBoundingClientRect();
@@ -2060,7 +2125,7 @@ if (fixtureMode.has('verify')) {
     if (fixtureMode.has('analyze') || bigmartMode) {
       await chooseMode('Analyze');
       await waitFor('analyze mode', () => selectedMode() === 'Analyze');
-      check(composer.placeholder.includes('typed analysis'), 'Analyze mode does not explain typed analysis');
+      check(composer.placeholder === 'Ask about your data… @ to mention sources', 'Analyze changed the shared composer hint');
     }
     type(composer, question);
     const send = await waitFor('Send enabled', () => !button('Send to Codex')?.disabled && button('Send to Codex'));

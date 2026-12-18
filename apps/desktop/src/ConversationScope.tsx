@@ -1,19 +1,18 @@
 import { useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { ShieldCheck, ShieldAlert } from 'lucide-react';
-import { selectedModel, storedAuditModel, type CodexDiagnostic } from './aiProvidersStatus';
+import { DEFAULT_CHAT_EFFORT, effortLabel, type ChatConfiguration } from './aiProvidersStatus';
 import { conversationError, conversationErrorCode } from './conversations';
 import { contextKey, contextKinds, type ContextOption } from './chatContext';
 import { Button } from './components/ui/button';
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from './components/ui/dialog';
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from './components/ui/popover';
-import { ChoiceSelect } from './components/ui/select';
 import { Tooltip, TooltipContent, TooltipTrigger } from './components/ui/tooltip';
 
 type Resource = { selection: ContextOption['selection']; source_revision: string; projection: string };
-export type ScopeStatus = { id: string; model: string; status: string; remaining: number; claim_limit: number;
+export type ScopeStatus = { id: string; model: string; effort?: string; status: string; remaining: number; claim_limit: number;
   expires_at: string; purposes: string[]; investigation_id: string | null; history_policy: string; resources: Resource[] };
-type ScopePreview = { token: string; model: string; hours: number; request_limit: number; expires_in_seconds: number;
+type ScopePreview = { token: string; model: string; effort?: string; hours: number; request_limit: number; expires_in_seconds: number;
   purposes: string[]; investigation_id: string | null; history_policy: string; resources: Resource[] };
 
 function resourceLabel(resource: Resource, context: ContextOption[]) {
@@ -21,8 +20,9 @@ function resourceLabel(resource: Resource, context: ContextOption[]) {
     ?? contextKinds[resource.selection.kind];
 }
 
-export function ConversationScopeIndicator({ status, context, disabled, exactNext, onExact, onRevoke, onReview }: {
+export function ConversationScopeIndicator({ status, context, modelLabel, disabled, exactNext, onExact, onRevoke, onReview }: {
   status: ScopeStatus | null; context: ContextOption[]; disabled?: boolean; exactNext: boolean;
+  modelLabel?: string;
   onExact: () => void; onRevoke: () => void; onReview: () => void;
 }) {
   const active = status?.status === 'active' && status.remaining > 0;
@@ -38,7 +38,7 @@ export function ConversationScopeIndicator({ status, context, disabled, exactNex
         <p>{status.status === 'active' ? `${status.remaining} of ${status.claim_limit} requests left` : `Status: ${status.status.replace('_', ' ')}`}</p>
         <Tooltip><TooltipTrigger render={<p tabIndex={0}>Expires {new Date(status.expires_at).toLocaleString()}</p>}/>
           <TooltipContent>Authorization also ends when this project closes or the app restarts.</TooltipContent></Tooltip>
-        <p>Model: {status.model} · Recent conversation messages</p>
+        <p>Model: {modelLabel ?? 'Previously authorized model'} · {effortLabel(status.effort ?? DEFAULT_CHAT_EFFORT)} effort · Recent conversation messages</p>
         <p>Modes: {status.purposes.map(purpose => purpose.replace('_', ' ')).join(', ')}</p>
         <p>{status.investigation_id ? 'Current investigation included' : 'Investigation requests need a separate grant'}</p>
         <p>Sources: {status.resources.length ? status.resources.map(item => resourceLabel(item, context)).join(', ') : 'None selected'}</p>
@@ -53,12 +53,11 @@ export function ConversationScopeIndicator({ status, context, disabled, exactNex
   </Popover>;
 }
 
-export function ConversationScopeDialog({ projectId, id, investigationId, context, preferredModel, requestPending, onClose, onExact,
+export function ConversationScopeDialog({ projectId, id, investigationId, context, configuration, modelLabel, requestPending, onClose, onExact,
   onAuthorize }: { projectId: string; id: string; investigationId?: string; context: ContextOption[]; requestPending: boolean;
-  preferredModel?: string; onClose: () => void; onExact: () => void;
+  configuration: ChatConfiguration; modelLabel: string; onClose: () => void; onExact: () => void;
   onAuthorize: (status: ScopeStatus) => void }) {
-  const [models, setModels] = useState<CodexDiagnostic['models']>([]);
-  const [model, setModel] = useState('');
+  const { model, effort } = configuration;
   const [preview, setPreview] = useState<ScopePreview>();
   const [error, setError] = useState('');
   const [approved, setApproved] = useState(false);
@@ -67,27 +66,22 @@ export function ConversationScopeDialog({ projectId, id, investigationId, contex
   const [revision, setRevision] = useState(0);
 
   useEffect(() => {
-    let current = true;
-    invoke<CodexDiagnostic>('probe_audit_codex_v1').then(diagnostic => {
-      if (!current) return;
-      setModels(diagnostic.models);
-      const choice = selectedModel(diagnostic, preferredModel || storedAuditModel());
-      setModel(choice);
-      if (!choice) setError('No supported Codex model is available. Check AI Providers settings, then retry.');
-    }, cause => { if (current) setError(conversationError(cause)); });
-    return () => { current = false; };
-  }, [projectId, id, revision]);
-  useEffect(() => {
     setPreview(undefined); setApproved(false); setReloadOff(false);
-    if (!model) return;
     let current = true;
-    invoke<ScopePreview>('prepare_conversation_scope_v1', { projectId, id, model, investigationId })
-      .then(value => { if (current) { setPreview(value); setError(''); } },
+    invoke<ScopePreview>('prepare_conversation_scope_v1', { projectId, id, model, effort, investigationId })
+      .then(value => {
+        if (!current) return;
+        if (value.model !== model || (value.effort ?? DEFAULT_CHAT_EFFORT) !== effort) {
+          setError('The prepared model or effort differs from the selected settings.');
+          return;
+        }
+        setPreview(value); setError('');
+      },
         cause => { if (current) setError(conversationErrorCode(cause) === 'conversation_grant_source_changed'
           ? 'A selected source changed or is unavailable. Review it in Conversation sources, then remove and reselect its current revision before authorizing. You can still use exact disclosure.'
           : conversationError(cause)); });
     return () => { current = false; };
-  }, [projectId, id, model, investigationId, revision]);
+  }, [projectId, id, model, effort, investigationId, revision]);
 
   async function authorize() {
     if (!preview || !approved || !reloadOff || busy) return;
@@ -106,9 +100,7 @@ export function ConversationScopeDialog({ projectId, id, investigationId, contex
       <DialogHeader><DialogTitle>Authorize this conversation</DialogTitle></DialogHeader>
       <DialogBody>
         <DialogDescription>Review the sources and spending controls for subsequent Chat and Plan requests.</DialogDescription>
-        <div className="audit-disclosure-model"><label htmlFor="conversation-scope-model">Codex model</label>
-          <ChoiceSelect id="conversation-scope-model" value={model} items={models.map(item => ({ value: item.model, label: item.display_name }))}
-            disabled={!models.length || busy} placeholder="Checking Codex…" onValueChange={setModel}/></div>
+        <p><strong>Codex model</strong> {modelLabel} · <strong>Reasoning effort</strong> {effortLabel(effort)}</p>
         {error && <p className="inline-error" role="alert">{error}</p>}
         {preview ? <div className="chat-scope-review">
           <p><strong>Scope</strong> · {preview.request_limit} requests or {preview.hours} hours, whichever comes first.</p>

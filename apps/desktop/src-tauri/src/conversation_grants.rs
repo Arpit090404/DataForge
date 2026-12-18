@@ -28,6 +28,7 @@ static REVIEW: Mutex<Option<Review>> = Mutex::new(None);
 pub(crate) struct ScopePreview {
     token: String,
     model: String,
+    effort: String,
     purposes: Vec<String>,
     investigation_id: Option<String>,
     history_policy: String,
@@ -41,6 +42,7 @@ pub(crate) struct ScopePreview {
 pub(crate) struct Status {
     id: String,
     model: String,
+    effort: String,
     status: String,
     remaining: i64,
     claim_limit: i64,
@@ -104,8 +106,8 @@ impl ProviderBinding {
     /// the configuration digest identifies the enforced read-only launch profile.
     pub(crate) fn verified(diagnostic: &crate::audit::advisory::codex::Diagnostic,
         model: &str, effort: &str, service_tier: &str) -> Result<Self> {
-        let identity = crate::audit::advisory::codex::chat_admission(diagnostic, model)?;
-        if !matches!(effort, "low" | "medium" | "high") || service_tier != "auto" { return Err(denied()); }
+        let identity = crate::audit::advisory::codex::chat_admission(diagnostic, model, effort)?;
+        if !crate::audit::advisory::codex::valid_chat_effort(effort) || service_tier != "auto" { return Err(denied()); }
         Ok(Self { harness: identity.harness, account_digest: digest(&identity.account),
             route: "native_chatgpt".into(),
             configuration_digest: digest(b"codex-exec/strict/read-only/no-mcp/no-global-instructions/native-chatgpt/v1"),
@@ -172,7 +174,7 @@ fn validate_scope(scope: &Scope) -> Result<()> {
     let p = &scope.provider;
     if p.harness.is_empty() || !valid_digest(&p.account_digest) || p.route != "native_chatgpt"
         || !valid_digest(&p.configuration_digest) || p.model.is_empty()
-        || !matches!(p.effort.as_str(), "low" | "medium" | "high")
+        || !crate::audit::advisory::codex::valid_chat_effort(&p.effort)
         || p.service_tier.is_empty() || scope.context_revision < 0
         || !matches!(scope.history_policy.as_str(), "none" | "bounded_conversation")
         || scope.purposes.is_empty() || scope.purposes.len() > 6
@@ -205,11 +207,11 @@ fn projection(selection: &Selection) -> &'static str {
     }
 }
 
-pub(crate) fn prepare_review(session: ProjectSession, conversation_id: &str, model: &str,
+pub(crate) fn prepare_review(session: ProjectSession, conversation_id: &str, model: &str, effort: &str,
     investigation_id: Option<String>) -> Result<ScopePreview> {
     let _live = session.guard()?;
     let diagnostic = crate::audit::advisory::probe()?;
-    let provider = ProviderBinding::verified(&diagnostic,model,"low","auto")?;
+    let provider = ProviderBinding::verified(&diagnostic,model,effort,"auto")?;
     let conn = super::connected(session.path(),session.project_id())?;
     summary(&conn,session.project_id(),conversation_id)?;
     if let Some(investigation) = &investigation_id {
@@ -226,7 +228,7 @@ pub(crate) fn prepare_review(session: ProjectSession, conversation_id: &str, mod
     let token=Uuid::new_v4().to_string();
     *REVIEW.lock().map_err(|_| storage_error())?=Some(Review { token:token.clone(),session:session.clone(),
         conversation_id:conversation_id.into(),scope,expires:Instant::now()+REVIEW_TTL });
-    Ok(ScopePreview { token,model:model.into(),purposes:["ask","analyze","plan","step_proposal","progress","synthesis"]
+    Ok(ScopePreview { token,model:model.into(),effort:effort.into(),purposes:["ask","analyze","plan","step_proposal","progress","synthesis"]
         .iter().map(|s|(*s).into()).collect(),investigation_id,history_policy:"bounded_conversation".into(),
         resources,hours:MAX_HOURS,request_limit:MAX_CLAIMS,expires_in_seconds:REVIEW_TTL.as_secs() })
 }
@@ -242,7 +244,7 @@ pub(crate) fn authorize_review(session: &ProjectSession, conversation_id: &str, 
         slot.take().ok_or_else(denied)?
     };
     let diagnostic=crate::audit::advisory::probe()?;
-    let current=ProviderBinding::verified(&diagnostic,&review.scope.provider.model,"low","auto")?;
+    let current=ProviderBinding::verified(&diagnostic,&review.scope.provider.model,&review.scope.provider.effort,"auto")?;
     if current!=review.scope.provider { return Err(denied()); }
     let grant=issue(session,conversation_id,&review.scope,MAX_HOURS,MAX_CLAIMS,true)?;
     status(session,conversation_id)?.filter(|s|s.id==grant.id).ok_or_else(storage_error)
@@ -266,7 +268,7 @@ pub(crate) fn status(session: &ProjectSession, conversation_id: &str) -> Result<
     if state=="active" && current_resources(&conn,session.project_id(),conversation_id,&scope).is_err() {
         state="scope_changed".into();
     }
-    Ok(Some(Status { id,model:scope.provider.model.clone(),status:state,
+    Ok(Some(Status { id,model:scope.provider.model.clone(),effort:scope.provider.effort.clone(),status:state,
         remaining:(limit-claims).max(0),claim_limit:limit,expires_at,purposes:scope.purposes,
         investigation_id:scope.investigation_id,history_policy:scope.history_policy,resources:scope.resources }))
 }
@@ -577,6 +579,23 @@ mod tests {
             "conversation_grant_expired");
         f.session.close().unwrap();
         assert!(validate(&f.session,&f.conversation,&grant.id,&grant.scope.provider).is_err());
+    }
+
+    #[test]
+    fn changed_effort_requires_a_fresh_review_without_spending_a_claim() {
+        let f = Fixture::new();
+        let grant = f.issue(20);
+        let mut other = grant.scope.provider.clone();
+        other.effort = "high".into();
+        let current = status(&f.session, &f.conversation).unwrap().unwrap();
+        assert_eq!(current.effort, "low");
+        assert_eq!(current.remaining, 20);
+        assert!(validate(&f.session, &f.conversation, &grant.id, &other).is_err());
+        let mut reviewed = f.scope();
+        reviewed.provider = other.clone();
+        let next = issue(&f.session, &f.conversation, &reviewed, 8, 20, true).unwrap();
+        assert_ne!(next.id, grant.id);
+        assert_eq!(validate(&f.session, &f.conversation, &next.id, &other).unwrap().claims, 0);
     }
 
     #[test]

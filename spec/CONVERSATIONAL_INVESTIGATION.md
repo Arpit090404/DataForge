@@ -1,6 +1,6 @@
 # Conversational Data Investigation
 
-**Future design:** [Phase 9 Chat Experience Polish](CHAT_EXPERIENCE_POLISH.md) and accepted-for-design [ADR 0015](DECISIONS/0015-chat-experience-polish-authorization.md) define persistent context and scoped consent. This document's exact per-turn grant, cleared draft selection, fresh admission, and separate operation approval remain the implemented policy until the new path is verified and enabled.
+**Authorization:** [Phase 9 Chat Experience Polish](CHAT_EXPERIENCE_POLISH.md) and [ADR 0015](DECISIONS/0015-chat-experience-polish-authorization.md) define the implemented persistent context and scoped consent path. Exact per-turn disclosure remains available. Every dispatch still requires fresh admission, and analytical operations require separate approval.
 
 **Status:** Guarded Chat sends are enabled on Windows through the installed Codex exec transport. Phases 7.4.1–7.4.3 provide selected context, attachment picking, and turn-scoped answer citations. Phases 7.5.1–7.5.5 provide typed proposals, analyst approval, host execution, local result delivery, and a model response contract. Phase 7.6 passed a separately authorized two-turn live host-path acceptance; native WebView2 analyst inspection remains open. App Server conversation work is paused. [ADR 0013](DECISIONS/0013-conversational-investigation.md) · [Roadmap](../tasks/ROADMAP.md)
 
@@ -17,6 +17,14 @@ SQLite schema 16 stores a project-scoped conversation list and ordered messages 
 The composer saves a user message and its `local_only` turn in one transaction. A retry with the same message UUID and body returns the existing message. A `local_only` turn records a local save and carries no provider submission. Any selected draft context is pinned to that local turn and cleared from the composer in the same transaction. The typed record also reserves statuses for subsequent provider lifecycle work. The app remembers the last selected conversation per project on this device. Saved messages survive restart and can be read after opening the project. Unsaved composer text stays in memory while switching views or conversations within the open project.
 
 ## Durable records for provider integration
+
+### Chat model and reasoning effort
+
+The guarded Codex capability probe exposes a Chat catalog of visible models, provider display names, and their reported reasoning efforts. Audit keeps its own low-effort model list. Chat retains its saved model and effort on this device. With no saved Chat preference, it starts with the existing verified low-effort Audit preference or default. If the current model and effort are incompatible or unavailable, the analyst must explicitly select a valid pair before sending.
+
+Each Ask, Analyze, or provider-backed investigation request snapshots the composer selection when initiated, including Regenerate and Plan actions. The exact disclosure and scope review show the captured pair. The host validates it against current capabilities at preparation and admission, pins it to the request, and sends it as the CLI model and reasoning-effort configuration. Reported model reroutes fail the response validation. Schema 37 stores the dispatched model and effort on the claimed turn. Historical turns without this metadata keep empty provenance fields.
+
+Selection remains local and available during an in-flight request. It preserves the conversation, investigation, draft, and context. The next send requires explicit scope review or one-turn exact disclosure if the pair differs from the standing grant. Fresh subscription admission, consent, claim limits, and investigation budgets still apply to each request.
 
 Each turn starts a fresh ephemeral Codex exec process outside the project. The host previews up to 48 KiB of exact Markdown containing the new question, explicitly selected analytical evidence, and the recent saved messages that fit. The analyst can omit history. A five-minute single-use grant binds the outbound Markdown, selection revision, pinned projections, project, conversation, model, account, and harness. Chat and Audit share one provider slot. The host repeats the native subscription admission immediately before dispatch.
 

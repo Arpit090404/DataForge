@@ -222,6 +222,7 @@ struct Grant {
     expires: Instant,
     text: String,
     model: String,
+    effort: String,
     identity: ConversationIdentity,
     markdown: String,
     evidence: context::EvidenceContext,
@@ -268,6 +269,7 @@ impl Grant {
 pub(crate) struct Preview {
     token: Uuid,
     model: String,
+    effort: String,
     text: String,
     recipient: &'static str,
     includes_history: bool,
@@ -527,48 +529,49 @@ pub(crate) fn clear_grant() -> Result<()> {
 
 pub(crate) fn prepare(
     active_project: impl FnOnce() -> Result<PathBuf>, project_id: &str, id: &str,
-    text: String, model: String, replace: bool, mode: ReplyMode, target_step_id: Option<String>, request_origin: RequestOrigin,
+    text: String, model: String, effort: String, replace: bool, mode: ReplyMode, target_step_id: Option<String>, request_origin: RequestOrigin,
 ) -> Result<Preview> {
     production_gate()?;
-    prepare_guarded_mode(active_project, project_id, id, text, model, replace, mode, target_step_id,None,None,request_origin)
+    prepare_guarded_mode(active_project, project_id, id, text, model, effort, replace, mode, target_step_id,None,None,request_origin)
 }
 
 pub(crate) fn prepare_for(
     active_project: impl FnOnce() -> Result<PathBuf>, project_id: &str, id: &str,
-    investigation_id: String, text: String, model: String, replace: bool,
+    investigation_id: String, text: String, model: String, effort: String, replace: bool,
     mode: ReplyMode, target_step_id: Option<String>, request_origin: RequestOrigin,
 ) -> Result<Preview> {
     production_gate()?;
-    prepare_guarded_mode(active_project,project_id,id,text,model,replace,mode,target_step_id,Some(investigation_id),None,request_origin)
+    prepare_guarded_mode(active_project,project_id,id,text,model,effort,replace,mode,target_step_id,Some(investigation_id),None,request_origin)
 }
 
 fn prepare_guarded(
     active_project: impl FnOnce() -> Result<PathBuf>, project_id: &str, id: &str,
     text: String, model: String, replace: bool,
 ) -> Result<Preview> {
-    prepare_guarded_mode(active_project, project_id, id, text, model, replace, ReplyMode::Ask, None,None,None,RequestOrigin::Analyst)
+    prepare_guarded_mode(active_project, project_id, id, text, model, "low".into(), replace, ReplyMode::Ask, None,None,None,RequestOrigin::Analyst)
 }
 
 /// Scoped preparation reuses the exact bounded payload and evidence assembly path.
 pub(crate) fn prepare_scoped(session: super::grants::ProjectSession, grant_id: String,
-    conversation_id: &str, text: String, model: String, replace: bool, mode: ReplyMode,
+    conversation_id: &str, text: String, model: String, effort: String, replace: bool, mode: ReplyMode,
     target_step_id: Option<String>, investigation_id: Option<String>, request_origin: RequestOrigin) -> Result<Preview> {
     production_gate()?;
     let project = session.path().to_path_buf();
     let project_id = session.project_id().to_owned();
     prepare_guarded_mode(|| Ok(project), &project_id,conversation_id,
-        text,model,replace,mode,target_step_id,investigation_id,Some((session,grant_id)),request_origin)
+        text,model,effort,replace,mode,target_step_id,investigation_id,Some((session,grant_id)),request_origin)
 }
 
 fn prepare_guarded_mode(
     active_project: impl FnOnce() -> Result<PathBuf>, project_id: &str, id: &str,
-    text: String, model: String, replace: bool, mode: ReplyMode, target_step_id: Option<String>,
+    text: String, model: String, effort: String, replace: bool, mode: ReplyMode, target_step_id: Option<String>,
     investigation_id: Option<String>, scoped_request: Option<(super::grants::ProjectSession,String)>,
     request_origin: RequestOrigin,
 ) -> Result<Preview> {
     let _slot = advisory::acquire_provider()?;
     let project = active_project()?;
     validate_message(&text)?;
+    if !codex::valid_chat_effort(&effort) { return Err(error("conversation_provider_model", "Select a supported reasoning effort.")); }
     if model.is_empty() || model.len() > 80 || !model.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"-._".contains(&byte)) {
         return Err(error("conversation_provider_model", "Select an available Codex model."));
     }
@@ -617,9 +620,9 @@ fn prepare_guarded_mode(
     } else { None };
     tx.commit().map_err(|_| storage_error())?;
     let diagnostic = advisory::probe()?;
-    let identity = codex::chat_admission(&diagnostic, &model)?;
+    let identity = codex::chat_admission(&diagnostic, &model, &effort)?;
     let scoped = if let Some((session,grant_id,resources,history_policy,digest))=scoped_manifest {
-        let provider = super::grants::ProviderBinding::verified(&diagnostic,&model,"low","auto")?;
+        let provider = super::grants::ProviderBinding::verified(&diagnostic,&model,&effort,"auto")?;
         Some(ScopedPrepared { session,grant_id,provider,resources,history_policy,evidence_digest:digest })
     } else { None };
     if let Some(scoped) = &scoped {
@@ -628,12 +631,12 @@ fn prepare_guarded_mode(
             investigation_id.as_deref(),scoped.history_policy,&scoped.resources)?;
     }
     let token = Uuid::new_v4();
-    let preview = Preview { token, model: model.clone(), text: markdown.clone(), recipient: RECIPIENT,
+    let preview = Preview { token, model: model.clone(), effort: effort.clone(), text: markdown.clone(), recipient: RECIPIENT,
         includes_history, evidence: evidence.notices() };
     let mut state = CONTROL.lock().map_err(|_| storage_error())?;
     if state.closing { return Err(provider_error()); }
     state.grant = Some(Grant { token, project, project_id: project_id.into(), conversation_id: id.into(),
-        expires: Instant::now() + GRANT_TTL, text, model, identity, markdown, evidence, replace, mode,
+        expires: Instant::now() + GRANT_TTL, text, model, effort, identity, markdown, evidence, replace, mode,
         plan_binding, step_binding, progress_binding, scoped, request_origin });
     Ok(preview)
 }
@@ -707,11 +710,11 @@ fn claim(grant: &Grant) -> Result<()> {
     ensure_capacity(&tx, id)?;
     let turn = grant.token.to_string();
     tx.execute(
-        "INSERT INTO conversation_turns(id,conversation_id,sequence,status,created_at,updated_at,request_origin,purpose,request_text,payload_snapshot,trace_json)
-         SELECT ?1,?2,COALESCE(MAX(sequence),0)+1,'running',?3,?3,?4,?5,?6,?7,?8
+        "INSERT INTO conversation_turns(id,conversation_id,sequence,status,created_at,updated_at,request_origin,purpose,request_text,payload_snapshot,trace_json,provider_model,reasoning_effort)
+         SELECT ?1,?2,COALESCE(MAX(sequence),0)+1,'running',?3,?3,?4,?5,?6,?7,?8,?9,?10
          FROM conversation_turns WHERE conversation_id=?2",
         params![turn,id,now(),grant.request_origin.as_str(),grant.mode.purpose(),grant.text,grant.markdown,
-            trace::encode(&[TraceActivity::ContextPinned { records: evidence.pins.len() }])?],
+            trace::encode(&[TraceActivity::ContextPinned { records: evidence.pins.len() }])?,grant.model,grant.effort],
     ).map_err(|_| storage_error())?;
     if let Some((investigation,revision,digest)) = &planned {
         let payload_hash = format!("{:x}",Sha256::digest(grant.markdown.as_bytes()));
@@ -920,11 +923,11 @@ fn start_guarded(
     let cancelled = || cancel.load(Ordering::Acquire);
     let diagnostic = advisory::probe()?;
     if cancelled() { return open(&project, project_id, id); }
-    if codex::chat_admission(&diagnostic, &grant.model)? != grant.identity {
+    if codex::chat_admission(&diagnostic, &grant.model, &grant.effort)? != grant.identity {
         return Err(error("conversation_provider_identity", "The Codex harness or ChatGPT account changed. Review a fresh disclosure."));
     }
     if let Some(scoped) = &grant.scoped {
-        let current = super::grants::ProviderBinding::verified(&diagnostic,&grant.model,"low","auto")?;
+        let current = super::grants::ProviderBinding::verified(&diagnostic,&grant.model,&grant.effort,"auto")?;
         let standing = super::grants::validate(&scoped.session,id,&scoped.grant_id,&current)?;
         super::grants::check_prepared(&standing,&current,grant.mode.purpose(),
             grant.planned_identity()?.as_ref().map(|(i,_,_)|i.as_str()),scoped.history_policy,&scoped.resources)?;
@@ -935,7 +938,7 @@ fn start_guarded(
         println!("pre-turn allowance: {}", serde_json::to_value(&diagnostic).unwrap()["usage_windows"]);
     }
     let scratch = Scratch::new(&project)?;
-    let mut command = codex::chat_command(&diagnostic, &grant.model, &scratch.0)?;
+    let mut command = codex::chat_command(&diagnostic, &grant.model, &grant.effort, &scratch.0)?;
     dispatch(&grant, &mut command, cancelled, &mut emit, codex::supports_chat_reasoning_summary(&diagnostic),
         #[cfg(test)] live_diagnostics)
 }
@@ -1264,7 +1267,7 @@ mod tests {
     fn attach_scoped(grant: &mut Grant, claim_limit: i64) -> super::super::grants::ProjectSession {
         let session = super::super::grants::ProjectSession::new(grant.project.clone(),grant.project_id.clone());
         let diagnostic = codex::synthetic_diagnostic(Some("scoped@example.test"),"synthetic-harness",&grant.model,None);
-        let provider = super::super::grants::ProviderBinding::verified(&diagnostic,&grant.model,"low","auto").unwrap();
+        let provider = super::super::grants::ProviderBinding::verified(&diagnostic,&grant.model,&grant.effort,"auto").unwrap();
         let conn = connected(&grant.project,&grant.project_id).unwrap();
         let (revision,selected) = context::persistent::grant_scope(&conn,&grant.project_id,&grant.conversation_id).unwrap();
         let (manifest,evidence_digest) = grant.evidence.scoped_manifest(&conn,&grant.conversation_id).unwrap();
@@ -1610,7 +1613,7 @@ mod tests {
         assert_ne!(first,ordinary_owner);
         for blocked in [ReplyMode::Ask, ReplyMode::Analyze] {
             let err = prepare_for(|| Ok(grant.project.clone()),&grant.project_id,&conversation,
-                first.clone(),"Check".into(),"gpt-5.4".into(),false,blocked,None,RequestOrigin::Analyst).err().unwrap();
+                first.clone(),"Check".into(),"gpt-5.4".into(),"low".into(),false,blocked,None,RequestOrigin::Analyst).err().unwrap();
             assert_eq!(err.code,"plan_binding_invalid");
         }
         assert_eq!(open(&grant.project,&grant.project_id,&conversation).unwrap().summary.investigation_id,ordinary_owner);
@@ -2282,7 +2285,7 @@ mod tests {
         let follow_up = Grant { token:Uuid::new_v4(), text:"Interpret the two grouped totals and their combined amount.".into(),
             markdown, evidence:context, replace:false, expires:Instant::now()+GRANT_TTL,
             project:grant.project.clone(), project_id:grant.project_id.clone(), conversation_id:grant.conversation_id.clone(),
-            model:grant.model.clone(), identity:grant.identity.clone(), mode:ReplyMode::Ask, plan_binding:None, step_binding:None, progress_binding:None, scoped:None, request_origin:RequestOrigin::Analyst };
+            model:grant.model.clone(), effort:grant.effort.clone(), identity:grant.identity.clone(), mode:ReplyMode::Ask, plan_binding:None, step_binding:None, progress_binding:None, scoped:None, request_origin:RequestOrigin::Analyst };
         claim(&follow_up).unwrap();
         let interpretation = format!("Category A totals 18 and B totals 2; combined amount 20 [{citation}].");
         let saved = finish(&follow_up,Ok(interpretation.clone())).unwrap();
@@ -2837,7 +2840,7 @@ mod tests {
         (root, Grant {
             token: Uuid::new_v4(), project, project_id: state.project.id,
             conversation_id: chat.summary.id, expires: Instant::now() + GRANT_TTL,
-            text, model: "synthetic".into(),
+            text, model: "synthetic".into(), effort: "low".into(),
             identity: ConversationIdentity { harness: "fixture".into(), account: [1; 32] },
             markdown, evidence: context::EvidenceContext::default(), replace: false, mode: ReplyMode::Ask, plan_binding:None, step_binding:None, progress_binding:None, scoped:None, request_origin:RequestOrigin::Analyst,
         })
@@ -2897,6 +2900,9 @@ mod tests {
         let (mut grant, _, _active) = consume(&control, &project, &project_id, &conversation_id, &token, true, true).unwrap();
         claim(&grant).unwrap();
         finish(&grant, Ok("Synthetic answer, no provider was called.".into())).unwrap();
+        let saved_turn = &serde_json::to_value(open(&project, &project_id, &conversation_id).unwrap()).unwrap()["turns"][0];
+        assert_eq!(saved_turn["provider_model"], "synthetic");
+        assert_eq!(saved_turn["reasoning_effort"], "low");
 
         grant.token = Uuid::new_v4();
         (grant.markdown, _, grant.evidence) = conversation_markdown(

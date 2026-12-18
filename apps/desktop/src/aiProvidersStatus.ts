@@ -9,8 +9,38 @@ export type CodexDiagnostic = {
   blocking_reasons: string[];
   usage_windows: { limit_id: string; window: 'primary' | 'secondary'; used_percent: number; duration_minutes: number; resets_at: number }[];
   models: { model: string; display_name: string; is_default: boolean }[];
+  chat_models?: ChatModel[];
   harness_id: string | null;
 };
+
+export type ChatModel = CodexDiagnostic['models'][number] & { supported_efforts: string[] };
+export type ChatConfiguration = { model: string; effort: string };
+export const DEFAULT_CHAT_EFFORT = 'low';
+const CHAT_CONFIGURATION_KEY = 'dataforge:chat-codex-configuration';
+const effortNames: Record<string, string> = {
+  none: 'None', minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Maximum',
+};
+
+export function effortLabel(effort: string) {
+  return Object.hasOwn(effortNames, effort) ? effortNames[effort] : 'Unavailable effort';
+}
+
+export function chatModels(diagnostic: CodexDiagnostic): ChatModel[] {
+  // Older hosts expose a verified low-effort catalog for Audit.
+  return diagnostic.chat_models ?? diagnostic.models.map(item => ({ ...item, supported_efforts: [DEFAULT_CHAT_EFFORT] }));
+}
+
+export function storedChatConfiguration(): ChatConfiguration | null {
+  try {
+    const value = JSON.parse(window.localStorage.getItem(CHAT_CONFIGURATION_KEY) ?? 'null');
+    return typeof value?.model === 'string' && value.model && typeof value.effort === 'string' && value.effort
+      ? { model: value.model, effort: value.effort } : null;
+  } catch { return null; }
+}
+
+export function storeChatConfiguration(configuration: ChatConfiguration) {
+  try { window.localStorage.setItem(CHAT_CONFIGURATION_KEY, JSON.stringify(configuration)); } catch { /* Selection remains available for this session. */ }
+}
 
 export const AUDIT_MODEL_KEY = 'dataforge:codex-audit-model';
 export function storedAuditModel() {
