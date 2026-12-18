@@ -65,6 +65,18 @@ const salesColumns = () => catalogGeneration === 0
 const title = 'Notebook editor verification';
 const summary = { id: 'study', title, updated_at: timestamp, block_count: blocks.length };
 const otherSummary = { id: 'other-study', title: 'Other notebook', updated_at: timestamp, block_count: 1 };
+
+const ipynb = parameters.has('ipynb');
+let ipynbImportRequests = 0;
+const importedSummary = { id: 'ipynb-imported', title: 'Imported α notebook', updated_at: timestamp, block_count: 3 };
+const importedBlocks = [
+  { kind: 'markdown', language: null, content: '# Unicode 東京\n' },
+  { kind: 'code', language: 'python', content: 'for α in range(2):\n    print(α)\n' },
+  { kind: 'code', language: 'sql', content: "SELECT '東京';\n" },
+].map((block, position) => ({
+  ...block, id: 'imported-' + position, position, notebook_id: importedSummary.id,
+  execution_id: null, created_at: timestamp, updated_at: timestamp,
+}));
 const fixture = {
   calls, blocks, initialCount: count, finishSql: undefined as (() => void) | undefined,
   finishPython: undefined as (() => void) | undefined,
@@ -86,8 +98,19 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
   async invoke(command: string, args?: Record<string, unknown>) {
     if (command !== 'notebook_python_status' && command !== 'active_execution') calls.push({ command, args });
     switch (command) {
-      case 'list_notebooks': return notebookSummary ? [summary, otherSummary] : [summary];
-      case 'get_notebook': return structuredClone(notebookSummary && args?.id === otherSummary.id ?
+
+      case 'import_notebook_ipynb_v1':
+        if (!ipynb || args?.projectId !== catalogProject) throw new Error('Unexpected Jupyter import scope');
+        ipynbImportRequests++;
+        if (ipynbImportRequests === 1) return null;
+        if (ipynbImportRequests === 2) throw { code: 'notebook_ipynb_invalid', message: 'Invalid Jupyter notebook fixture.' };
+        return { notebook_id: importedSummary.id, imported_cells: 3, omissions: ['Unsupported raw cell 4'] };
+      case 'export_notebook_ipynb_v1':
+        if (!ipynb || args?.projectId !== catalogProject || args.notebookId !== importedSummary.id) throw new Error('Unexpected Jupyter export scope');
+        return { exported_cells: 3, omissions: ['Chart block omitted'] };
+      case 'list_notebooks': return notebookSummary ? [summary, otherSummary] : ipynb && ipynbImportRequests > 2 ? [summary, importedSummary] : [summary];
+      case 'get_notebook': return structuredClone(ipynb && args?.id === importedSummary.id
+        ? { ...importedSummary, created_at: timestamp, blocks: importedBlocks } : notebookSummary && args?.id === otherSummary.id ?
         { ...otherSummary, created_at: timestamp, blocks: [{ ...blocks[2], id: 'other-cell', notebook_id: otherSummary.id, position: 0 }] } :
         { ...summary, created_at: timestamp, blocks });
       case 'close_notebook_python': return;

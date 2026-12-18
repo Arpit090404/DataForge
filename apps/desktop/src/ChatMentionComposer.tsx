@@ -9,6 +9,11 @@ import { datasetMentions, insertDatasetMention, MentionText, reconcileMentionDra
 type Option = { selection: { kind: string; id: string }; label: string; detail: string | null };
 type Query = { text: string; start: number; end: number };
 
+function syncMirrorScroll(input: HTMLTextAreaElement, mirror: HTMLDivElement) {
+  mirror.scrollTop = input.scrollTop;
+  mirror.scrollLeft = input.scrollLeft;
+}
+
 export function ChatMentionComposer({ projectId, id, value, onChange, disabled, placeholder, maxLength, inputRef, onSubmit, onSave, missingIds = [] }: {
   projectId: string; id: string; value: string; onChange: (text: string) => void; disabled: boolean;
   placeholder: string; maxLength: number; inputRef: RefObject<HTMLTextAreaElement | null>;
@@ -28,6 +33,23 @@ export function ChatMentionComposer({ projectId, id, value, onChange, disabled, 
   useLayoutEffect(() => {
     setQuery(null); setOptions([]); setFailure(''); dismissed.current = null; setActiveIndex(0);
   }, [projectId, id]);
+
+  useLayoutEffect(() => {
+    const input = inputRef.current;
+    const layer = mirror.current;
+    if (!input || !layer) return;
+    const observer = new ResizeObserver(([entry]) => {
+      // The textarea's content box excludes its scrollbar and retains fractional widths.
+      layer.style.inlineSize = `${entry.contentRect.width}px`;
+      syncMirrorScroll(input, layer);
+    });
+    observer.observe(input);
+    return () => observer.disconnect();
+  }, [inputRef]);
+
+  useLayoutEffect(() => {
+    if (inputRef.current && mirror.current) syncMirrorScroll(inputRef.current, mirror.current);
+  }, [inputRef, visible]);
 
   function inspectCursor(input: HTMLTextAreaElement, canonical = value) {
     if (disabled || input.selectionStart !== input.selectionEnd || input.selectionStart === 0) { setQuery(null); return; }
@@ -99,7 +121,7 @@ export function ChatMentionComposer({ projectId, id, value, onChange, disabled, 
     <InputGroupTextarea ref={inputRef} aria-label="Message" role="combobox" aria-autocomplete="list"
       aria-expanded={open} aria-controls={open ? 'chat-mention-options' : undefined}
       aria-activedescendant={open && options[activeIndex] ? `chat-mention-option-${activeIndex}` : undefined}
-      className="chat-mention-textarea p-3" maxLength={maxLength} value={visible} readOnly={disabled}
+      className="chat-mention-textarea" maxLength={maxLength} value={visible} readOnly={disabled}
       placeholder={placeholder} onChange={event => {
         dismissed.current = null;
         const canonical = reconcileMentionDraft(value, event.target.value);
@@ -107,7 +129,7 @@ export function ChatMentionComposer({ projectId, id, value, onChange, disabled, 
         inspectCursor(event.target, canonical);
       }} onKeyDown={keyDown} onClick={event => inspectCursor(event.currentTarget)} onBlur={() => setQuery(null)}
       onKeyUp={event => { if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) inspectCursor(event.currentTarget); }}
-      onScroll={event => { if (mirror.current) mirror.current.scrollTop = event.currentTarget.scrollTop; }}/>
+      onScroll={event => { if (mirror.current) syncMirrorScroll(event.currentTarget, mirror.current); }}/>
     {open && <div className="chat-mention-menu">
         <div className="chat-mention-heading">Sources</div>
         {failure && <p className="inline-error" role="alert">{failure}</p>}

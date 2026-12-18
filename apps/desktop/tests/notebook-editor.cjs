@@ -123,6 +123,47 @@ async function inspect() {
     console.log('Notebook SQL completion, theme, refresh, stale response and keyboard checks passed.');
   };
   if (sqlCompletionOnly) return sqlFixture();
+
+  if (process.argv.includes('--ipynb-only')) {
+    await call('Emulation.setDeviceMetricsOverride', { width: 900, height: 600, deviceScaleFactor: 1, mobile: false });
+    await loadDocument('Page.navigate', { url: fixture + '?ipynb' });
+    const button = name => 'Array.from(document.querySelectorAll("button")).find(node => node.getAttribute("aria-label") === ' + JSON.stringify(name) + ')';
+    const menuItem = name => 'Array.from(document.querySelectorAll("[role=menuitem]")).find(node => node.textContent.trim() === ' + JSON.stringify(name) + ')';
+    const report = '.notebook-interchange-report[role=status]';
+    const invokeThroughMenu = async (label, item) => {
+      const trigger = button(label);
+      await waitFor(() => evaluate('!!(' + trigger + ') && !(' + trigger + ').disabled'), 'Missing or disabled ' + label);
+      await evaluate('(' + trigger + ').click()');
+      const command = menuItem(item);
+      await waitFor(() => evaluate('!!(' + command + ')'), 'Missing ' + item);
+      await evaluate('(' + command + ').click()');
+      await waitFor(() => evaluate('!(' + command + ')'), 'Menu should close after selection');
+    };
+    await invokeThroughMenu('More notebook creation options', 'Import Jupyter notebook…');
+    await waitFor(() => evaluate('notebookEditorFixture.calls.some(call => call.command === "import_notebook_ipynb_v1")'), 'Cancel import should reach host');
+    assert.equal(await evaluate('!!document.querySelector(".notebook-home")'), true, 'Cancel stays on Notebook Home');
+    assert.equal(await evaluate('!!document.querySelector(' + JSON.stringify(report) + ')'), false, 'Cancellation does not render an omission report');
+    await invokeThroughMenu('More notebook creation options', 'Import Jupyter notebook…');
+    await waitFor(() => evaluate('document.querySelector(".notebook-home [role=alert]")?.textContent.includes("Invalid Jupyter notebook fixture")'), 'Import failure is not visible on Notebook Home');
+    await invokeThroughMenu('More notebook creation options', 'Import Jupyter notebook…');
+    await waitFor(() => evaluate('document.querySelector("#notebook-title")?.value === "Imported α notebook"'), 'Import did not select the new Notebook');
+    await waitFor(() => evaluate('document.querySelector(' + JSON.stringify(report) + ')?.textContent.includes("Unsupported raw cell 4")'), 'Omitted content is not visible');
+    assert.match(await evaluate('document.querySelector(".notebook-editor-content").textContent'), /東京/);
+    await invokeThroughMenu('More notebook options', 'Export Jupyter source…');
+    await waitFor(() => evaluate('document.querySelector(' + JSON.stringify(report) + ')?.textContent.includes("Chart block omitted")'), 'Export omissions are not visible');
+    assert.deepEqual(await evaluate('notebookEditorFixture.calls.filter(call => call.command === "import_notebook_ipynb_v1").map(call => call.args)'),
+      [{ projectId: 'editor-fixture' }, { projectId: 'editor-fixture' }, { projectId: 'editor-fixture' }]);
+    assert.deepEqual(await evaluate('notebookEditorFixture.calls.find(call => call.command === "export_notebook_ipynb_v1")?.args'),
+      { projectId: 'editor-fixture', notebookId: 'ipynb-imported' });
+    assert.equal(await evaluate('notebookEditorFixture.calls.some(call => /^(run_|add_block|update_block)/.test(call.command))'), false);
+    await evaluate('Array.from(document.querySelectorAll("[aria-label=Breadcrumb] button, [aria-label=Breadcrumb] a")).find(node => node.textContent.trim() === "Notebooks").click()');
+    await invokeThroughMenu('Actions for Imported α notebook', 'Export Jupyter source…');
+    await waitFor(() => evaluate('document.querySelector(".notebook-home ' + report + '")?.textContent.includes("Chart block omitted")'), 'Home export omissions are not visible');
+    assert.deepEqual(await evaluate('notebookEditorFixture.calls.filter(call => call.command === "export_notebook_ipynb_v1").map(call => call.args.notebookId)'),
+      ['ipynb-imported', 'ipynb-imported']);
+    console.log('Jupyter Notebook menu import, cancellation, export report, scope, and source-only behavior passed.');
+    return;
+  }
   if (process.argv.includes('--toolbar-only')) {
     const { verifyNotebookToolbar } = require('./notebook-toolbar-assertions.cjs');
     for (const [width, height] of [[1440, 900], [900, 600], [760, 520]]) {
@@ -674,14 +715,19 @@ async function verifyPythonCompletion({ evaluate, press, insertText, getText, fr
   }
 
   await replace('pri');
-  await start();
   await has('print');
+  const openAt = performance.now();
   await pause(3000);
   assert.ok(await evaluate('!!' + menu), 'Completion closed before five seconds of idle time');
+  assert.notEqual(await evaluate('notebookEditorFixture.blocks[0].content'), 'pri', 'Autosave should wait for the completion menu');
   await selectOption();
+  const selectedAt = performance.now();
   await pause(3000);
   assert.ok(await evaluate('!!' + menu), 'Selecting a suggestion should reset the idle timeout');
   await waitFor(() => evaluate('!' + menu), 'Completion did not close after five seconds of idle time');
+  assert.ok(performance.now() - selectedAt >= 4700 && performance.now() - openAt > 5000,
+    'Completion must remain visible for approximately five seconds after the last interaction');
+  await waitFor(() => evaluate('notebookEditorFixture.blocks[0].content === "pri"'), 'Autosave did not resume after completion closed');
   await start();
   await has('print');
   await selectOption();

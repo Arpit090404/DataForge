@@ -1060,6 +1060,7 @@ if (fixtureMode.has('verify')) {
       const refs = [...document.querySelectorAll<HTMLElement>('.chat-mention-mirror .chat-inline-mention')].map(item => item.dataset.resourceId);
       check(refs.join(',') === `${mentionIds[1]},${mentionIds[0]}` && persistentState(id).selected.length === 0,
         'Mention identity used a filename or changed persistent context');
+      if (fixtureMode.has('caret')) return;
       const edited = reconcileMentionDraft(`@{dataset:${mentionIds[1]}|53616c65732e637376} and @{dataset:${mentionIds[0]}|53616c65732e637376}`,
         '@SalesX.csv and @Sales.csv');
       check(datasetMentions(edited).map(item => item.id).join(',') === mentionIds[0],
