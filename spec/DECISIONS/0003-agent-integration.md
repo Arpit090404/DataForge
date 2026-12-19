@@ -32,6 +32,8 @@ These safeguards reduce spending risk and cannot guarantee zero additional charg
 
 ## Conversational milestone relationship (2026-12-05)
 
+Model discovery reads the installed CLI’s documented App Server catalog. Chat and Audit share that catalog and validate the exact selected model and effort at dispatch. Audit uses Low reasoning and the standard service tier. Subscription admission remains a fresh check of account, route, usage windows, and purchased credits. Codex’s catalog can contain bundled entries and provides no entitlement guarantee for a selected configuration. [Codex App Server protocol](https://learn.chatgpt.com/docs/app-server)
+
 [ADR 0013](0013-conversational-investigation.md) adopts guarded one-shot `codex exec` for durable conversation turns; App Server integration is paused. This shares the audit transport without sharing audit grants. Each conversation send requires its own disclosure and fresh route/usage check; future provider-bound tool results require separate checks. Any resumed App Server work must prove thread support and effective restrictions on a pinned installed version before release. T3 Code's broader orchestration and managed OAuth are not DataForge requirements.
 
 ## Historical ACP decision

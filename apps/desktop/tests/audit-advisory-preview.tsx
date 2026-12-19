@@ -68,7 +68,9 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
       case 'probe_audit_codex_v1': return {
         installed: true, version: '0.172.0', authentication: 'chatgpt', route: 'native_chatgpt',
         usage_safeguards_passed: flow !== 'blocked', blocking_reasons: flow === 'blocked' ? ['allowance_low'] : [],
-        models: [{ model: 'gpt-6.2-sol', display_name: 'GPT-6.2-Sol', is_default: true }], harness_id: 'fixture',
+        catalog_status: 'reported', harness_id: 'fixture',
+        models: [{ model: 'gpt-6.2-sol', display_name: 'GPT-6.2-Sol', is_default: true,
+          default_effort: 'low', supported_efforts: ['low'], guarded_efforts: ['low'] }],
       };
       case 'prepare_audit_advisory_v1': {
         const markdown = '# Revenue consistency\n\n> SELECT SUM(amount) / COUNT(*) FROM orders\n';

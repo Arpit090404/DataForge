@@ -8,32 +8,58 @@ export type CodexDiagnostic = {
   usage_safeguards_passed: boolean;
   blocking_reasons: string[];
   usage_windows: { limit_id: string; window: 'primary' | 'secondary'; used_percent: number; duration_minutes: number; resets_at: number }[];
-  models: { model: string; display_name: string; is_default: boolean }[];
-  chat_models?: ChatModel[];
+  catalog_status: 'reported' | 'unavailable';
+  models: CodexModel[];
   harness_id: string | null;
 };
 
-export type ChatModel = CodexDiagnostic['models'][number] & { supported_efforts: string[] };
+export type CodexModel = {
+  id?: string;
+  model: string;
+  display_name: string;
+  is_default: boolean;
+  supported_efforts: string[];
+  guarded_efforts: string[];
+  default_effort: string | null;
+  effort_labels?: Record<string, string>;
+  effort_descriptions?: Record<string, string>;
+};
 export type ChatConfiguration = { model: string; effort: string };
 export const DEFAULT_CHAT_EFFORT = 'low';
 const CHAT_CONFIGURATION_KEY = 'dataforge:chat-codex-configuration';
 const effortNames: Record<string, string> = {
-  none: 'None', minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Maximum',
+  xhigh: 'Extra high',
 };
 
-export function effortLabel(effort: string) {
-  return Object.hasOwn(effortNames, effort) ? effortNames[effort] : 'Unavailable effort';
+export function effortLabel(effort: string, model?: CodexModel) {
+  if (model?.effort_labels && Object.hasOwn(model.effort_labels, effort)) return model.effort_labels[effort];
+  return Object.hasOwn(effortNames, effort) ? effortNames[effort] :
+    effort ? effort[0].toUpperCase() + effort.slice(1) : 'Choose effort';
 }
 
-export function chatModels(diagnostic: CodexDiagnostic): ChatModel[] {
-  // Older hosts expose a verified low-effort catalog for Audit.
-  return diagnostic.chat_models ?? diagnostic.models.map(item => ({ ...item, supported_efforts: [DEFAULT_CHAT_EFFORT] }));
+export function defaultChatConfiguration(models: CodexModel[]): ChatConfiguration | null {
+  const model = models.find(item => item.is_default);
+  return model ? { model: model.model, effort: model.default_effort ?? '' } : null;
+}
+
+export function chatSelectionIssue(models: CodexModel[], selection: ChatConfiguration | null): string | undefined {
+  if (!models.length) return 'Codex model metadata is unavailable. Refresh status in AI Providers.';
+  if (!selection) return 'Choose a Codex model.';
+  const model = models.find(item => item.model === selection.model);
+  if (!model) return 'The saved model is unavailable. Choose a current Codex model.';
+  if (!model.supported_efforts.length) return 'Codex did not report reasoning efforts for this model. Choose another model or refresh.';
+  if (!model.supported_efforts.includes(selection.effort)) return 'Choose a reasoning effort supported by this model.';
+  if (!model.guarded_efforts.includes(selection.effort)) return 'This effort is unavailable for DataForge’s guarded launch. Choose another effort.';
+}
+
+export function auditModels(diagnostic: CodexDiagnostic | null) {
+  return diagnostic?.catalog_status === 'reported' ? diagnostic.models.filter(model => model.guarded_efforts.includes('low')) : [];
 }
 
 export function storedChatConfiguration(): ChatConfiguration | null {
   try {
     const value = JSON.parse(window.localStorage.getItem(CHAT_CONFIGURATION_KEY) ?? 'null');
-    return typeof value?.model === 'string' && value.model && typeof value.effort === 'string' && value.effort
+    return typeof value?.model === 'string' && value.model && typeof value.effort === 'string'
       ? { model: value.model, effort: value.effort } : null;
   } catch { return null; }
 }
@@ -57,7 +83,7 @@ const blockCopy: Record<string, string> = {
   usage_stale: 'A usage window has expired. Refresh status before reviewing.',
   allowance_low: 'At least one usage window has less than 15% allowance remaining, or ordinary usage is blocked.',
   purchased_credits_available: 'Purchased credits are available. Advisory review is blocked to reduce paid-use risk.',
-  model_catalog_unavailable: 'Codex did not return a usable low-effort model catalog. Refresh status.',
+  model_catalog_unavailable: 'Codex did not return usable model metadata. Refresh status.',
   model_selection_required: 'Select a current Codex model that supports low reasoning effort.',
   reload_confirmation_required: 'Confirm that automatic credit reload is disabled in your ChatGPT account.',
   review_in_progress: 'Another advisory review is already active.',
@@ -91,9 +117,9 @@ export function advisoryError(failure: unknown): string {
 }
 
 export function selectedModel(diagnostic: CodexDiagnostic | null, preference: string): string {
-  if (!diagnostic?.models.length) return '';
-  if (diagnostic.models.some(choice => choice.model === preference)) return preference;
-  return diagnostic.models.find(choice => choice.is_default)?.model ?? diagnostic.models[0].model;
+  const choices = auditModels(diagnostic);
+  return preference ? choices.find(choice => choice.model === preference)?.model ?? ''
+    : choices.find(choice => choice.is_default)?.model ?? '';
 }
 
 export function usageWindowLabel(minutes: number, fallback: string): string {

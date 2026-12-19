@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     env,
     ffi::OsString,
     fs,
@@ -85,7 +86,7 @@ pub(crate) struct Diagnostic {
     blocking_reasons: Vec<BlockReason>,
     usage_windows: Vec<UsageWindow>,
     models: Vec<ModelChoice>,
-    chat_models: Vec<ModelChoice>,
+    catalog_status: CatalogStatus,
     harness_id: Option<String>,
     #[serde(skip)]
     account_identity: Option<[u8; 32]>,
@@ -108,11 +109,20 @@ pub(crate) struct UsageWindow {
 
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct ModelChoice {
+    id: String,
     model: String,
     display_name: String,
     is_default: bool,
     supported_efforts: Vec<String>,
+    default_effort: Option<String>,
+    guarded_efforts: Vec<String>,
+    effort_labels: BTreeMap<String, String>,
+    effort_descriptions: BTreeMap<String, String>,
 }
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum CatalogStatus { Reported, Unavailable }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -155,7 +165,11 @@ impl Diagnostic {
     }
 
     pub(super) fn supports_model(&self, selected: &str) -> bool {
-        self.models.iter().any(|choice| choice.model == selected)
+        self.models.iter().any(|choice| choice.model == selected && choice.guarded_efforts.iter().any(|effort| effort == "low"))
+    }
+
+    pub(super) fn catalog_reported(&self) -> bool {
+        matches!(self.catalog_status, CatalogStatus::Reported)
     }
 }
 
@@ -337,14 +351,15 @@ fn cli_version(mut command: Command) -> Option<String> {
         .then(|| version.to_owned())
 }
 
-fn rpc_write(stdin: &mut ChildStdin, value: Value) -> io::Result<()> {
+fn rpc_write(stdin: &mut impl Write, value: Value) -> io::Result<()> {
     serde_json::to_writer(&mut *stdin, &value)?;
     stdin.write_all(b"\n")?;
     stdin.flush()
 }
 
+fn invalid() -> io::Error { io::Error::new(io::ErrorKind::InvalidData, "Invalid Codex diagnostic response") }
+
 fn rpc_response(output: &mut impl BufRead, id: u64) -> io::Result<Value> {
-    let invalid = || io::Error::new(io::ErrorKind::InvalidData, "Invalid Codex diagnostic response");
     loop {
         let mut line = Vec::new();
         if output.read_until(b'\n', &mut line)? == 0 || line.last() != Some(&b'\n') {
@@ -362,7 +377,7 @@ fn rpc_response(output: &mut impl BufRead, id: u64) -> io::Result<Value> {
     }
 }
 
-fn app_server_status(mut command: Command) -> Option<(Value, Value, Value, Option<Value>, Option<Value>)> {
+fn app_server_status(mut command: Command) -> Option<(Value, Value, Value, Option<Value>, Option<Vec<ModelChoice>>)> {
     command.args(["app-server", "--stdio"]);
     restrictive_config(&mut command);
     probe_io(command, |mut stdin, stdout| {
@@ -380,10 +395,39 @@ fn app_server_status(mut command: Command) -> Option<(Value, Value, Value, Optio
         let requirements = rpc_response(&mut output, 4)?;
         rpc_write(&mut stdin, json!({"method":"account/rateLimits/read","id":5,"params":{}}))?;
         let usage = rpc_response(&mut output, 5).ok();
-        rpc_write(&mut stdin, json!({"method":"model/list","id":6,"params":{"limit":100,"includeHidden":false}}))?;
-        let models = rpc_response(&mut output, 6).ok();
+        // The dispatched CLI ignores user config, so a configured catalog file cannot supply its capabilities.
+        let models = if config["config"]["model_catalog_json"].is_null() {
+            read_model_catalog(&mut stdin, &mut output).ok()
+        } else {
+            None
+        };
         Ok((account, config, requirements, usage, models))
     }, false)
+}
+
+fn read_model_catalog(input: &mut impl Write, output: &mut impl BufRead) -> io::Result<Vec<ModelChoice>> {
+    let mut models = Vec::new();
+    let mut cursor: Option<String> = None;
+    for id in 6..10 {
+        let mut params = json!({"limit":100,"includeHidden":false});
+        if let Some(cursor) = &cursor { params["cursor"] = json!(cursor); }
+        rpc_write(&mut *input, json!({"method":"model/list","id":id,"params":params}))?;
+        let result = rpc_response(output, id)?;
+        let rows = result["data"].as_array().filter(|rows| rows.len() <= 100)
+            .ok_or_else(invalid)?;
+        for choice in model_choices(rows) {
+            if models.iter().any(|prior: &ModelChoice| prior.model == choice.model) {
+                return Err(invalid());
+            }
+            models.push(choice);
+        }
+        match &result["nextCursor"] {
+            Value::Null => return Ok(models),
+            Value::String(next) if !next.is_empty() && next.len() <= 2048 && cursor.as_ref() != Some(next) => cursor = Some(next.clone()),
+            _ => return Err(invalid()),
+        }
+    }
+    Err(invalid())
 }
 
 fn usage_windows(usage: &Value) -> Vec<UsageWindow> {
@@ -407,28 +451,36 @@ fn usage_windows(usage: &Value) -> Vec<UsageWindow> {
     windows
 }
 
-fn model_choices(response: &Value) -> Vec<ModelChoice> {
-    chat_model_choices(response).into_iter().filter(|choice| choice.supported_efforts.iter().any(|effort| effort == "low")).collect()
+pub(crate) fn valid_chat_effort(effort: &str) -> bool {
+    // Ultra enables delegation and Persistent changes the bounded single-turn execution policy.
+    !matches!(effort, "ultra" | "persistent") && !effort.is_empty() && effort.len() <= 32 &&
+        effort.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
 }
 
-const CHAT_EFFORTS: &[&str] = &["none", "minimal", "low", "medium", "high", "xhigh"];
-
-pub(crate) fn valid_chat_effort(effort: &str) -> bool { CHAT_EFFORTS.contains(&effort) }
-
-fn chat_model_choices(response: &Value) -> Vec<ModelChoice> {
-    if !response["nextCursor"].is_null() { return Vec::new(); }
-    let Some(data) = response["data"].as_array() else { return Vec::new() };
+fn model_choices(data: &[Value]) -> Vec<ModelChoice> {
     data.iter().filter(|row| row["hidden"] == false)
         .filter_map(|row| {
             let model = row["model"].as_str()?;
+            let id = row["id"].as_str().unwrap_or(model);
             let display_name = row["displayName"].as_str()?;
-            let supported_efforts: Vec<String> = CHAT_EFFORTS.iter().copied().filter(|effort|
-                row["supportedReasoningEfforts"].as_array().is_some_and(|options|
-                    options.iter().any(|option| option["reasoningEffort"].as_str() == Some(*effort))))
+            let supported_efforts: Vec<String> = row["supportedReasoningEfforts"].as_array().into_iter().flatten()
+                .filter_map(|option| option["reasoningEffort"].as_str())
+                .filter(|effort| !effort.is_empty() && effort.len() <= 32)
                 .map(str::to_owned).collect();
-            (!supported_efforts.is_empty() && model.len() <= 80 && !model.is_empty() && model.bytes().all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
-                && !display_name.is_empty() && display_name.len() <= 100)
-                .then(|| ModelChoice { model: model.into(), display_name: display_name.into(), is_default: row["isDefault"] == true, supported_efforts })
+            let default_effort = row["defaultReasoningEffort"].as_str()
+                .filter(|effort| !effort.is_empty() && effort.len() <= 32).map(str::to_owned);
+            let guarded_efforts = supported_efforts.iter().filter(|effort| valid_chat_effort(effort)).cloned().collect();
+            let details = |key: &str| row["supportedReasoningEfforts"].as_array().into_iter().flatten()
+                .filter_map(|option| Some((option["reasoningEffort"].as_str()?, option[key].as_str()?)))
+                .filter(|(effort, detail)| supported_efforts.iter().any(|value| value == effort) && !detail.is_empty() && detail.len() <= 512)
+                .map(|(effort, detail)| (effort.into(), detail.into())).collect::<BTreeMap<String, String>>();
+            let effort_labels = details("displayName");
+            let effort_descriptions = details("description");
+            (model.len() <= 80 && model.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+                && model.bytes().all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+                && !id.is_empty() && id.len() <= 120 && !display_name.is_empty() && display_name.len() <= 100)
+                .then(|| ModelChoice { id: id.into(), model: model.into(), display_name: display_name.into(),
+                    is_default: row["isDefault"] == true, supported_efforts, default_effort, guarded_efforts, effort_labels, effort_descriptions })
         }).collect()
 }
 
@@ -677,7 +729,8 @@ pub(crate) fn admit_conversation(
         return Err(conversation_configuration_error());
     }
     let models = request("model/list", json!({"limit":100,"includeHidden":false}))?;
-    if !model_choices(&models).iter().any(|choice| choice.model == selected_model) {
+    if !models["data"].as_array().is_some_and(|rows| models["nextCursor"].is_null() &&
+        model_choices(rows).iter().any(|choice| choice.model == selected_model && choice.guarded_efforts.iter().any(|effort| effort == "low"))) {
         return Err(error("conversation_provider_model", "Select an available Codex model that supports low reasoning effort."));
     }
     let account = request("account/read", json!({"refreshToken":false}))?;
@@ -737,7 +790,7 @@ pub(super) fn probe() -> Result<Diagnostic> {
         blocking_reasons: Vec::new(),
         usage_windows: Vec::new(),
         models: Vec::new(),
-        chat_models: Vec::new(),
+        catalog_status: CatalogStatus::Unavailable,
         harness_id: None,
         account_identity: None,
         executable,
@@ -768,9 +821,10 @@ pub(super) fn probe() -> Result<Diagnostic> {
                 diagnostic.usage_safeguards_passed = true;
             }
             if let Some(usage) = usage.as_ref() { diagnostic.usage_windows = usage_windows(usage); }
-            diagnostic.chat_models = models.as_ref().map(chat_model_choices).unwrap_or_default();
-            diagnostic.models = models.as_ref().map(model_choices).unwrap_or_default();
-            if diagnostic.models.is_empty() { diagnostic.blocking_reasons.push(BlockReason::ModelCatalogUnavailable); }
+            if let Some(models) = models {
+                diagnostic.models = models;
+                diagnostic.catalog_status = CatalogStatus::Reported;
+            }
             let auth_store = &config["config"]["cli_auth_credentials_store"];
             diagnostic.auth_store = match auth_store.as_str() {
                 Some("file") => Some("file"),
@@ -808,12 +862,14 @@ pub(super) fn review_command(diagnostic: &Diagnostic, selected_model: &str, scra
 }
 
 pub(crate) fn chat_admission(diagnostic: &Diagnostic, model: &str, effort: &str) -> Result<ConversationIdentity> {
-    if let Some(reason) = diagnostic.blocking_reasons.iter().copied().find(|reason|
-        *reason != BlockReason::ModelCatalogUnavailable || diagnostic.chat_models.is_empty()) {
+    if let Some(reason) = diagnostic.admission_block() {
         return Err(error(reason.code(), "Codex subscription or configuration checks blocked this turn."));
     }
-    if !valid_chat_effort(effort) || !diagnostic.chat_models.iter().any(|choice|
-        choice.model == model && choice.supported_efforts.iter().any(|value| value == effort)) {
+    if !diagnostic.catalog_reported() {
+        return Err(error(BlockReason::ModelCatalogUnavailable.code(), "Codex did not report a verified model catalog."));
+    }
+    if !diagnostic.models.iter().any(|choice|
+        choice.model == model && choice.guarded_efforts.iter().any(|value| value == effort)) {
         return Err(error("conversation_provider_model", "Select a verified Codex model and reasoning effort."));
     }
     Ok(ConversationIdentity {
@@ -864,8 +920,9 @@ pub(crate) fn synthetic_diagnostic(account: Option<&str>, harness: &str, model: 
         route: Route::NativeChatgpt, restrictive_options_verified: true, global_instructions_present: false,
         usage_safeguards_passed: blocked.is_none(),
         blocking_reasons: blocked.into_iter().collect(), usage_windows: vec![],
-        models: vec![ModelChoice { model: model.into(), display_name: "Synthetic model".into(), is_default: true, supported_efforts: vec!["low".into()] }],
-        chat_models: vec![ModelChoice { model: model.into(), display_name: "Synthetic model".into(), is_default: true, supported_efforts: vec!["low".into()] }],
+        models: model_choices(&[json!({"model":model,"displayName":"Synthetic model","hidden":false,
+            "isDefault":true,"defaultReasoningEffort":"low","supportedReasoningEfforts":[{"reasoningEffort":"low"}]})]),
+        catalog_status: CatalogStatus::Reported,
         harness_id: Some(harness.into()),
         account_identity: account.and_then(|email| account_identity(&json!({"account":{"type":"chatgpt","email":email}}), None)),
         executable: None, auth_store: None, environment: vec![],
@@ -1086,22 +1143,30 @@ mod tests {
     }
 
     #[test]
-    fn model_choices_require_visible_low_effort_catalog_entries() {
+    fn model_catalog_keeps_visible_order_and_provider_defaults() {
         let response = json!({"data":[
-            {"model":"codex-low", "displayName":"Codex Low", "hidden":false,
-                "supportedReasoningEfforts":[{"reasoningEffort":"low"}], "isDefault":true},
+            {"id":"catalog-model", "model":"codex-low", "displayName":"Codex Low", "hidden":false,
+                "supportedReasoningEfforts":[{"reasoningEffort":"max"},{"reasoningEffort":"low"}],
+                "defaultReasoningEffort":"max", "isDefault":true},
             {"model":"hidden", "displayName":"Hidden", "hidden":true,
                 "supportedReasoningEfforts":[{"reasoningEffort":"low"}]},
             {"model":"high", "displayName":"High only", "hidden":false,
                 "supportedReasoningEfforts":[{"reasoningEffort":"high"}]}
         ], "nextCursor":null});
-        let choices = model_choices(&response);
-        assert_eq!(choices.len(), 1);
+        let choices = model_choices(response["data"].as_array().unwrap());
+        assert_eq!(choices.len(), 2);
+        assert_eq!(choices[0].id, "catalog-model");
         assert_eq!(choices[0].model, "codex-low");
+        assert_eq!(choices[0].supported_efforts, ["max", "low"]);
+        assert_eq!(choices[0].default_effort.as_deref(), Some("max"));
         assert!(choices[0].is_default);
-        let mut incomplete = response;
-        incomplete["nextCursor"] = json!("page-2");
-        assert!(model_choices(&incomplete).is_empty());
+        assert_eq!(choices[1].model, "high");
+        let rows = b"{\"id\":6,\"result\":{\"data\":[],\"nextCursor\":\"page-two\"}}\n{\"id\":7,\"result\":{\"data\":[]}}\n";
+        let mut requests = Vec::new();
+        assert!(read_model_catalog(&mut requests, &mut rows.as_slice()).unwrap().is_empty());
+        assert!(String::from_utf8(requests).unwrap().contains(r#""cursor":"page-two""#));
+        let partial = &rows[..rows.iter().position(|byte| *byte == b'\n').unwrap()+1];
+        assert!(read_model_catalog(&mut Vec::new(), &mut &*partial).is_err());
     }
 
     #[test]
@@ -1110,23 +1175,30 @@ mod tests {
         let mut diagnostic = synthetic_diagnostic(Some("fixture@example.test"), "harness", "other", None);
         diagnostic.executable = Some(PathBuf::from("codex.exe"));
         diagnostic.environment.push(("CODEX_HOME".into(), scratch.0.as_os_str().into()));
-        diagnostic.chat_models = chat_model_choices(&json!({"data":[{
+        diagnostic.models = model_choices(&[json!({
             "model":"reasoner", "displayName":"Reasoner", "hidden":false,
-            "supportedReasoningEfforts":[{"reasoningEffort":"xhigh"},{"reasoningEffort":"injected"}]
-        }],"nextCursor":null}));
-        assert_eq!(diagnostic.chat_models[0].supported_efforts, ["xhigh"]);
-        diagnostic.models.clear();
-        diagnostic.blocking_reasons.push(BlockReason::ModelCatalogUnavailable);
-        assert_eq!(diagnostic.admission_block(), Some(BlockReason::ModelCatalogUnavailable));
-        for (model, effort) in [("reasoner","low"), ("reasoner","injected"), ("other","xhigh")] {
+            "supportedReasoningEfforts":[{"reasoningEffort":"max"},{"reasoningEffort":"ultra"},{"reasoningEffort":"persistent"}]
+        })]);
+        assert_eq!(diagnostic.models[0].supported_efforts, ["max", "ultra", "persistent"]);
+        assert_eq!(diagnostic.models[0].guarded_efforts, ["max"]);
+        assert!(!diagnostic.supports_model("reasoner"));
+        for (model, effort) in [("reasoner","low"), ("reasoner","ultra"), ("reasoner","persistent"), ("other","max")] {
             assert_eq!(chat_command(&diagnostic, model, effort, &scratch.0).unwrap_err().code, "conversation_provider_model");
         }
-        let command = chat_command(&diagnostic, "reasoner", "xhigh", &scratch.0).unwrap();
+        let command = chat_command(&diagnostic, "reasoner", "max", &scratch.0).unwrap();
         let args: Vec<_> = command.get_args().map(|arg| arg.to_string_lossy()).collect();
         assert!(args.windows(2).any(|pair| pair == ["--model","reasoner"]));
         assert_eq!(args.iter().filter(|arg| arg.starts_with("model_reasoning_effort=")).map(|arg| arg.as_ref()).collect::<Vec<_>>(),
-            [r#"model_reasoning_effort="xhigh""#]);
+            [r#"model_reasoning_effort="max""#]);
         assert!(args.contains(&r#"approval_policy="never""#.into()));
+        for blocked in [BlockReason::SubscriptionRouteRequired, BlockReason::AllowanceLow,
+            BlockReason::PurchasedCreditsAvailable, BlockReason::UsageMissing] {
+            diagnostic.blocking_reasons = vec![blocked];
+            assert_eq!(chat_admission(&diagnostic, "reasoner", "max").unwrap_err().code, blocked.code());
+        }
+        diagnostic.blocking_reasons.clear();
+        diagnostic.catalog_status = CatalogStatus::Unavailable;
+        assert_eq!(chat_admission(&diagnostic, "reasoner", "max").unwrap_err().code, BlockReason::ModelCatalogUnavailable.code());
     }
 
     #[test]
@@ -1137,8 +1209,8 @@ mod tests {
             route: Route::NativeChatgpt, restrictive_options_verified: true,
             global_instructions_present: false, usage_safeguards_passed: true,
             blocking_reasons: vec![], usage_windows: vec![],
-            models: vec![ModelChoice { model: "codex-low".into(), display_name: "Codex Low".into(), is_default: true, supported_efforts: vec!["low".into()] }],
-            chat_models: Vec::new(),
+            models: synthetic_diagnostic(None, "harness", "codex-low", None).models,
+            catalog_status: CatalogStatus::Reported,
             harness_id: Some("synthetic-harness".into()), account_identity: None, executable: Some(PathBuf::from("codex.exe")),
             auth_store: None, environment: vec![("CODEX_HOME".into(), scratch.0.as_os_str().into())],
         };
@@ -1244,7 +1316,7 @@ mod tests {
         let (account, config, requirements, usage, models) = app_server_status(command).unwrap();
         assert_eq!(classify(&account, &config["config"], &requirements["requirements"]).1, Route::NativeChatgpt);
         assert!(usage.unwrap()["rateLimits"].is_object());
-        assert!(models.unwrap()["data"].is_array());
+        assert!(models.unwrap().is_empty());
     }
 
     #[cfg(windows)]

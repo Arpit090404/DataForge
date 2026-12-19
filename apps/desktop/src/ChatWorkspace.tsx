@@ -16,8 +16,8 @@ import { conversationError, conversationErrorCode, type TurnDisclosure } from '.
 import type { Conversations, ConversationMessage, ConversationSummary, ConversationTurn } from './conversations';
 import { ConversationDisclosureDialog, type DisclosureMode } from './ConversationDisclosureDialog';
 import { ConversationScopeDialog, ConversationScopeIndicator, type ScopeStatus } from './ConversationScope';
-import { admissionMessage, chatModels, DEFAULT_CHAT_EFFORT, effortLabel, storeChatConfiguration, storedAuditModel, storedChatConfiguration,
-  type ChatConfiguration, type ChatModel, type CodexDiagnostic } from './aiProvidersStatus';
+import { admissionMessage, DEFAULT_CHAT_EFFORT, effortLabel, type ChatConfiguration } from './aiProvidersStatus';
+import { refreshCodexCapabilities, useCodexCapabilities } from './codexCapabilities';
 import { Button, IconButton } from './components/ui/button';
 import { ConfirmationDialog, Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader, DialogTitle } from './components/ui/dialog';
 import { Combobox, ComboboxContent, ComboboxItem, ComboboxList, ComboboxTrigger } from './components/ui/combobox';
@@ -326,18 +326,8 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
   const requestPreparation = useRef<symbol | null>(null);
   const [mode, setMode] = useState<'ask' | 'analyze' | 'investigate'>('ask');
   const [atBottom, setAtBottom] = useState(true);
-  const [models, setModels] = useState<ChatModel[]>([]);
-  const [diagnostic, setDiagnostic] = useState<CodexDiagnostic>();
-  const [diagnosticFailed, setDiagnosticFailed] = useState(false);
-  const [probeRevision, setProbeRevision] = useState(0);
-  const [configuration, setConfiguration] = useState(storedChatConfiguration);
-  const model = models.find(item => item.model === configuration?.model);
-  const configurationReady = !!model && !!configuration && model.supported_efforts.includes(configuration.effort);
-
-  function chooseConfiguration(next: ChatConfiguration) {
-    setConfiguration(next);
-    storeChatConfiguration(next);
-  }
+  const { diagnostic, loading, error: capabilityError, models, configuration, model, issue,
+    configurationReady, chooseModel, chooseEffort } = useCodexCapabilities();
 
   function captureRequest(request: OutboundDraft): OutboundRequest | undefined {
     if (!configurationReady || !configuration || !model) {
@@ -627,25 +617,6 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
     };
     scrollAnimation.current = requestAnimationFrame(step);
   }
-  useEffect(() => {
-    let live = true;
-    void invoke<CodexDiagnostic>('probe_audit_codex_v1').then(diagnostic => {
-      if (!live) return;
-      setDiagnostic(diagnostic);
-      setDiagnosticFailed(false);
-      const choices = chatModels(diagnostic);
-      setModels(choices);
-      setConfiguration(current => {
-        if (current) return current;
-        const low = choices.filter(choice => choice.supported_efforts.includes(DEFAULT_CHAT_EFFORT));
-        const preferred = storedAuditModel();
-        const initial = low.find(choice => choice.model === preferred) ?? low.find(choice => choice.is_default) ??
-          low[0] ?? choices.find(choice => choice.is_default) ?? choices[0];
-        return initial ? { model: initial.model, effort: DEFAULT_CHAT_EFFORT } : null;
-      });
-    }, () => { if (live) { setDiagnostic(undefined); setDiagnosticFailed(true); } });
-    return () => { live = false; };
-  }, [probeRevision]);
   useLayoutEffect(() => {
     followBottom.current = true;
     setAtBottom(true);
@@ -839,10 +810,9 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
   const route = diagnostic?.route === 'native_chatgpt' ? 'ChatGPT subscription'
     : diagnostic?.route === 'api_key' ? 'API key'
     : diagnostic?.route === 'custom' ? 'Custom route' : 'Unavailable';
-  const providerBlock = diagnostic?.blocking_reasons?.find(reason => reason !== 'model_catalog_unavailable' || !models.length);
+  const providerBlock = diagnostic?.blocking_reasons?.[0];
   const blocked = providerBlock ? admissionMessage(providerBlock)
-    : diagnosticFailed ? 'Codex could not be verified. Check the installation or account, then try again.'
-    : !configurationReady && models.length ? 'Choose a supported model and reasoning effort in the composer.' : undefined;
+    : capabilityError || (!loading ? issue : undefined);
   function closeAuthorization(open: boolean) {
     if (scopeBusy.current) return;
     if (open) void refreshScope();
@@ -856,7 +826,7 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
     <div className="chat-conversation" data-empty={empty}>
       {!empty ? <MessageScrollerProvider key={active.id} autoScroll={false} defaultScrollPosition="end">
         <MessageScroller className="chat-transcript-frame">
-          <MessageScrollerViewport ref={viewport} className="chat-transcript" tabIndex={0} aria-label="Conversation messages">
+          <MessageScrollerViewport ref={viewport} className="chat-transcript scroll-fade-t" tabIndex={0} aria-label="Conversation messages">
             <MessageScrollerContent ref={thread} className="chat-thread">
               {timeline.map(node => {
                 if (node.kind === 'activity') return <MessageScrollerItem key={`activity-${node.turn.id}`} messageId={`activity-${node.turn.id}`}
@@ -971,7 +941,7 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
               followBottom.current = true;
               scrollToLatest();
               setAtBottom(true);
-            }}><ArrowDown aria-hidden="true"/> Latest</Button>}
+            }}><ArrowDown aria-hidden="true"/><span>Latest</span></Button>}
         </MessageScroller>
       </MessageScrollerProvider> : <Empty className="chat-first-prompt">
         <EmptyHeader>
@@ -1000,9 +970,7 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
         </p>}
         {mode === 'analyze' && !hasDatasetContext && <p className="chat-mode-hint">Attach or mention a dataset to request analysis.</p>}
         {mode === 'investigate' && activePlanExhausted && <p className="chat-mode-hint">Investigation limit reached. You can still edit the plan.</p>}
-        {models.length > 0 && !configurationReady && <p className="chat-mode-hint">
-          {model ? 'Choose a reasoning effort supported by this model.' : 'Choose an available Codex model.'}
-        </p>}
+        {!loading && issue && <p className="chat-mode-hint">{issue}</p>}
         <InputGroup ref={prompt} className="chat-prompt">
           {!!draftAttachments.length && <InputGroupAddon align="block-start" className="chat-persistent-context">
             <ChatContextAttachments items={draftAttachments} disabled={!context.ready || chat.pending || !!reply} onRemove={item => {
@@ -1046,16 +1014,14 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
             <div className="chat-composer-actions-right">
             <div className="chat-model-effort-group" role="group" aria-label="Codex configuration">
               <DropdownMenu>
-                <DropdownMenuTrigger disabled={!models.length} render={<Button type="button" variant="ghost" size="small"
+                <DropdownMenuTrigger disabled={loading || !models.length} render={<Button type="button" variant="ghost" size="small"
                   className="chat-composer-model chat-model-trigger"
                   aria-label={model ? `Selected model: ${model.display_name}` : models.length ? 'Choose Codex model' : 'Codex model unavailable'}/>}>
                   <span className="chat-model-label">{model?.display_name ?? (models.length ? 'Choose model' : 'Model unavailable')}</span>
                   <ChevronDown aria-hidden="true"/>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent side="top" align="end">
-                  <DropdownMenuRadioGroup value={configuration?.model ?? ''} onValueChange={value => {
-                    if (models.some(item => item.model === value)) chooseConfiguration({ model: value, effort: configuration?.effort ?? DEFAULT_CHAT_EFFORT });
-                  }}>
+                  <DropdownMenuRadioGroup value={configuration?.model ?? ''} onValueChange={chooseModel}>
                     {models.map(item => <DropdownMenuRadioItem key={item.model} value={item.model} closeOnClick>
                       {item.display_name}
                     </DropdownMenuRadioItem>)}
@@ -1063,16 +1029,15 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
                 </DropdownMenuContent>
               </DropdownMenu>
               <DropdownMenu>
-                <DropdownMenuTrigger disabled={!model || !configuration} render={<Button type="button" variant="ghost" size="small"
-                  className="chat-effort-trigger" aria-label={`Reasoning effort: ${effortLabel(configuration?.effort ?? DEFAULT_CHAT_EFFORT)}`}/>}>
-                  {effortLabel(configuration?.effort ?? DEFAULT_CHAT_EFFORT)}<ChevronDown aria-hidden="true"/>
+                <DropdownMenuTrigger disabled={loading || !model?.supported_efforts.length} render={<Button type="button" variant="ghost" size="small"
+                  className="chat-effort-trigger" aria-label={`Reasoning effort: ${effortLabel(configuration?.effort ?? '', model)}`}/>}>
+                  {effortLabel(configuration?.effort ?? '', model)}<ChevronDown aria-hidden="true"/>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent side="top" align="end">
-                  <DropdownMenuRadioGroup value={configuration?.effort ?? ''} onValueChange={value => {
-                    if (model?.supported_efforts.includes(value)) chooseConfiguration({ model: model.model, effort: value });
-                  }}>
-                    {model?.supported_efforts.map(effort => <DropdownMenuRadioItem key={effort} value={effort} closeOnClick>
-                      {effortLabel(effort)}
+                  <DropdownMenuRadioGroup value={configuration?.effort ?? ''} onValueChange={chooseEffort}>
+                    {model?.supported_efforts.map(effort => <DropdownMenuRadioItem key={effort} value={effort} closeOnClick
+                      title={model.effort_descriptions?.[effort]} disabled={!model.guarded_efforts.includes(effort)}>
+                      {effortLabel(effort, model)}{!model.guarded_efforts.includes(effort) ? ' (unavailable)' : ''}
                     </DropdownMenuRadioItem>)}
                   </DropdownMenuRadioGroup>
                 </DropdownMenuContent>
@@ -1093,7 +1058,7 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
                     mode: mode === 'investigate' ? 'plan' : mode }, undefined, true);
                 } else { setExactNext(exact); setAuthorizationOpen(false); }
               }}
-              onRefresh={() => { void refreshScope(); persistent.refresh(); setProbeRevision(value => value + 1); }}
+              onRefresh={() => { void refreshScope(); persistent.refresh(); void refreshCodexCapabilities(); }}
               onReview={() => {
                 const request = captureRequest({ id: active.id, question: '', mode: 'ask' });
                 if (request) setConsentRequest(request);

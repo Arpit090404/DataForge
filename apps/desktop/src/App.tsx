@@ -22,6 +22,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from './components/ui/tabs';
 import NotebookWorkspace from './Notebook';
 import NotebookSessionResults from './NotebookSessionResults';
 import AIProvidersSettings from './AIProvidersSettings';
+import { startCodexCapabilityRefresh } from './codexCapabilities';
 import {
   Activity, Archive, ArrowRight, Download,
   ChevronDown, CircleAlert, ClipboardCheck, Database, Ellipsis, FilePlus2, FileSpreadsheet, FolderOpen,
@@ -136,6 +137,7 @@ function ProjectDialog({ onClose, onCreate, busy }: { onClose: () => void; onCre
 }
 
 export default function App() {
+  useEffect(startCodexCapabilityRefresh, []);
   const [project, setProject] = useState<Project | null>(null);
   const [datasets, setDatasets] = useState<Dataset[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -155,7 +157,7 @@ export default function App() {
     window.addEventListener('beforeunload', warn);
     return () => window.removeEventListener('beforeunload', warn);
   }, [notebookDirty]);
-  const [inspectorOpen, setInspectorOpen] = useState(true);
+  const [inspectorOpen, setInspectorOpen] = useState(false);
 
   const [inspectorToolsState, setInspectorToolsState] = useState<{ open: InspectorTool[]; selected: InspectorTool | null }>({ open: [], selected: null });
   const inspectorTool = inspectorToolsState.selected;
@@ -368,7 +370,12 @@ export default function App() {
 
   return <ContextMenu><ContextMenuTrigger render={<Tabs value={mode} onValueChange={next => { if (next === 'Chat' || next === 'Notebook' || next === 'Dashboard') selectMode(next); }} className={`app-shell${notebookMode ? ' notebook-mode' : ''}${!sidebarOpen ? ' sidebar-closed' : ''}${resizingSidebar ? ' resizing-sidebar' : ''}`} style={{ '--sidebar-width': `${sidebarWidth}px`, '--inspector-width': `${inspectorWidth}px` } as CSSProperties}/>}>
     <header className="topbar">
-      {!sidebarOpen && <div className="collapsed-brand"><div className="brand-mark" aria-hidden="true"><span/><span/><span/><span/></div><span data-tauri-drag-region>DataForge</span></div>}
+      <div className="titlebar-brand">
+        <IconButton label={sidebarOpen ? 'Hide project sidebar' : 'Show project sidebar'} aria-pressed={sidebarOpen}
+          onClick={() => setSidebarOpen(open => !open)}>{sidebarOpen ? <PanelLeftClose aria-hidden="true"/> : <PanelLeftOpen aria-hidden="true"/>}</IconButton>
+        <div className="brand-mark" aria-hidden="true"><span/><span/><span/><span/></div>
+        <span data-tauri-drag-region>DataForge</span>
+      </div>
       <div className="titlebar-drag" data-tauri-drag-region aria-hidden="true" />
       <TabsList variant="line" className="mode-switch" aria-label="Workspace mode">{modeTabs.map(({ value, icon: Icon }) => <TabsTrigger key={value} value={value}><Icon aria-hidden="true"/>{value}</TabsTrigger>)}</TabsList>
       <div className="titlebar-drag" data-tauri-drag-region aria-hidden="true" />
@@ -376,8 +383,6 @@ export default function App() {
         <IconButton label="New project" onClick={() => requestProject('new')}><Plus size={16}/></IconButton>
         <IconButton label="Open project" onClick={() => requestProject('open')}><FolderOpen size={16}/></IconButton>
         <IconButton label="AI Providers settings" onClick={() => setShowProviders(true)}><Settings2 size={16}/></IconButton>
-        <IconButton label={sidebarOpen ? 'Hide project sidebar' : 'Show project sidebar'} aria-pressed={sidebarOpen}
-          onClick={() => setSidebarOpen(open => !open)}>{sidebarOpen ? <PanelLeftClose aria-hidden="true"/> : <PanelLeftOpen aria-hidden="true"/>}</IconButton>
         <IconButton label={auditInspectorHidden ? 'Audit inspector hidden while the report is open' : !inspectorCanShow ? 'Inspector unavailable at this window width' : inspectorVisible ? 'Hide inspector' : 'Show inspector'} aria-pressed={inspectorVisible} disabled={!inspectorAvailable} onClick={() => setInspectorOpen(open => !open)}>{inspectorVisible ? <PanelRightClose size={16}/> : <PanelRightOpen size={16}/>}</IconButton>
         <div className="window-controls" role="group" aria-label="Window controls">
           <Button variant="icon" type="button" aria-label="Minimize window" onClick={() => windowAction(getCurrentWindow().minimize())}><Minus size={16}/></Button>
@@ -389,7 +394,6 @@ export default function App() {
     <div className={`body-grid ${inspectorVisible ? '' : 'inspector-hidden'}${!sidebarOpen ? ' sidebar-hidden' : ''}`}>
       {sidebarOpen && <Sidebar aria-label="Workspace navigation">
         <SidebarHeader>
-          <div className="sidebar-brand"><div className="brand-mark" aria-hidden="true"><span/><span/><span/><span/></div><span className="sidebar-brand-name" data-tauri-drag-region>DataForge</span></div>
           <div className="sidebar-project-name" title={project?.name ?? 'No project open'}>{project?.name ?? 'No project open'}</div>
           <SearchInputGroup>
             <InputGroupInput aria-label="Search sources and session results" value={sidebarSearch} onChange={event => setSidebarSearch(event.target.value)} onKeyDown={event => { if (event.key === 'Escape') setSidebarSearch(''); }} placeholder="Search" />

@@ -1,8 +1,10 @@
 import { createRoot } from 'react-dom/client';
+import { useState } from 'react';
 import '@fontsource-variable/inter';
 import '../src/tailwind.css';
 import '../src/styles.css';
 import App from '../src/App';
+import AIProvidersSettings from '../src/AIProvidersSettings';
 import { ChatWorkspace, useChatInvestigation } from '../src/ChatWorkspace';
 import type { AnalyticalProposal } from '../src/ChatProposal';
 import type { PlanHeader, PlanState } from '../src/InvestigationPlan';
@@ -13,6 +15,9 @@ import { useConversations, type ConversationMessage, type ConversationTurn, type
 const fixtureMode = new URLSearchParams(location.search);
 const modelSelectionMode = fixtureMode.has('model-selection');
 if (modelSelectionMode) localStorage.removeItem('dataforge:chat-codex-configuration');
+let capabilityCatalog: 'all' | 'removed' | 'unavailable' = 'all';
+const syntheticCodex = { model: 'synthetic-model', display_name: 'Synthetic model', is_default: true,
+  default_effort: 'low', supported_efforts: ['low', 'medium', 'max', 'ultra'], guarded_efforts: ['low', 'medium', 'max'] };
 const scopedMode = fixtureMode.has('scope-chat') || fixtureMode.has('scope-plan') || modelSelectionMode;
 const bigmartMode = fixtureMode.has('bigmart') || fixtureMode.has('analyze-invalid');
 const synthesisMode = fixtureMode.has('synthesis');
@@ -361,12 +366,13 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
         return {};
       case 'probe_audit_codex_v1': return {
         installed: true,
+        authentication: 'chatgpt',
         route: 'native_chatgpt',
-        models: [{ model: 'synthetic-model', display_name: 'Synthetic model', is_default: true }],
-        ...(modelSelectionMode ? { chat_models: [
-          { model: 'synthetic-model', display_name: 'Synthetic model', is_default: true, supported_efforts: ['low', 'medium'] },
-          { model: 'synthetic-alternate', display_name: 'Synthetic alternate', is_default: false, supported_efforts: ['high'] },
-        ] } : {}),
+        catalog_status: capabilityCatalog === 'unavailable' ? 'unavailable' : 'reported',
+        blocking_reasons: [], usage_windows: [],
+        models: capabilityCatalog === 'unavailable' ? [] : [syntheticCodex, ...(modelSelectionMode && capabilityCatalog === 'all'
+          ? [{ model: 'synthetic-alternate', display_name: 'Synthetic alternate', is_default: false,
+            default_effort: 'high', supported_efforts: ['high'], guarded_efforts: ['high'] }] : [])],
       };
       case 'list_conversations_v1': return scopedMode || fixtureMode.has('mentions') || fixtureMode.has('attachments') || fixtureMode.has('result-delivery') || fixtureMode.has('chart-result') || fixtureMode.has('chart-time') || planSwitchMode ? [summary, other] : [summary];
       case 'open_conversation_v1':
@@ -728,8 +734,11 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
 } });
 
 function Preview() {
+  const [providersOpen, setProvidersOpen] = useState(false);
   const conversations = useConversations(projectId, 1, error => { throw error; });
   return <div className="flex h-screen flex-col">
+    {modelSelectionMode && <button type="button" onClick={() => setProvidersOpen(true)}>Open AI Providers</button>}
+    {providersOpen && <AIProvidersSettings onClose={() => setProvidersOpen(false)}/>}
     {(scopedMode || lifecycleMode || planCreateMode || fixtureMode.has('mentions') || fixtureMode.has('attachments') || fixtureMode.has('persistent-context') || fixtureMode.has('persistent-race') || fixtureMode.has('result-delivery') || fixtureMode.has('chart-result') || fixtureMode.has('chart-time') || planSwitchMode) && <div>
       <button type="button" onClick={() => conversations.open(id)}>Open first</button>
       <button type="button" onClick={() => conversations.open(other.id)}>Open second</button>
@@ -773,6 +782,10 @@ if (fixtureMode.has('verify')) {
   }
   function menuItem(label: string) {
     return [...document.querySelectorAll<HTMLElement>('[data-slot="menu-item"]')].find(item => item.textContent?.trim() === label);
+  }
+  async function openInspectorToolMenu() {
+    button('Show inspector')?.click();
+    (await waitFor('inspector tool menu button', () => button('Open sidebar tool'))).click();
   }
   async function choosePlanAction(label: string) {
     const primary = [...document.querySelectorAll<HTMLButtonElement>('[data-slot="plan-tool"] button')].find(item =>
@@ -1030,9 +1043,18 @@ if (fixtureMode.has('verify')) {
       return;
     }
     if (fixtureMode.has('sidebar-lifecycle')) {
+      const leftToggle = await waitFor('project sidebar toggle', () => button('Hide project sidebar'));
+      const mark = document.querySelector('.titlebar-brand .brand-mark')!.getBoundingClientRect();
+      check(leftToggle.getBoundingClientRect().right <= mark.left && !document.querySelector('.inspector') &&
+        button('Show inspector')?.getAttribute('aria-pressed') === 'false', 'Boot layout misplaced the project control or opened the inspector');
+      leftToggle.focus();
+      leftToggle.click();
+      await waitFor('project sidebar closes', () => !document.querySelector('.left-sidebar'));
+      check(button('Show project sidebar') === leftToggle && document.activeElement === leftToggle, 'Closing navigation moved or unfocused its toggle');
+      leftToggle.click();
       (await waitFor('sidebar lifecycle project', () => button('Open project'))).click();
       if (!document.querySelector('[data-slot="plan-tool"]')) {
-        button('Open sidebar tool')?.click();
+        await openInspectorToolMenu();
         (await waitFor('sidebar lifecycle Plan menu', () => menuItem('Plan'))).click();
       }
       const composer = await waitFor('sidebar lifecycle composer', () => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]'));
@@ -1143,7 +1165,7 @@ if (fixtureMode.has('verify')) {
       if (fixtureMode.has('scope-plan')) {
         (await waitFor('open project', () => button('Open project'))).click();
         if (!document.querySelector('[data-slot="plan-tool"]')) {
-          button('Open sidebar tool')?.click();
+          await openInspectorToolMenu();
           (await waitFor('Plan tool menu', () => menuItem('Plan'))).click();
         }
         (await waitFor('suggest operation', () => button('Suggest operation'))).click();
@@ -1221,6 +1243,31 @@ if (fixtureMode.has('verify')) {
         check(dispatchedConfigurations[1]?.model === 'synthetic-alternate' && dispatchedConfigurations[1].effort === 'high',
           'Second request lost its exact configuration');
         finish?.();
+        await waitFor('second request settled', () => !composer.readOnly);
+        (await waitFor('provider settings', () => button('Open AI Providers'))).click();
+        await waitFor('same saved model in settings', () => document.querySelector('#codex-chat-model')?.textContent?.includes('Synthetic alternate'));
+        capabilityCatalog = 'removed';
+        (await waitFor('refresh shared capabilities', () => button('Refresh status'))).click();
+        await waitFor('removed model is explicit across both surfaces', () => document.body.textContent?.includes('The saved model is unavailable') &&
+          document.querySelector('.chat-model-trigger')?.textContent?.includes('Choose model'));
+        check((localStorage.getItem('dataforge:chat-codex-configuration') ?? '').includes('synthetic-alternate'),
+          'Refresh silently changed the saved model');
+        (await waitFor('available models in settings', () => document.querySelector<HTMLButtonElement>('#codex-chat-model'))).click();
+        (await waitFor('choose remaining provider model', () => [...document.querySelectorAll<HTMLElement>('[role="option"]')]
+          .find(option => option.textContent?.trim() === 'Synthetic model'))).click();
+        (await waitFor('effort selection in settings', () => document.querySelector<HTMLButtonElement>('#codex-chat-effort'))).click();
+        const max = await waitFor('reported Max effort', () => [...document.querySelectorAll<HTMLElement>('[role="option"]')]
+          .find(option => option.textContent?.trim() === 'Max'));
+        const ultra = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(option => option.textContent?.includes('Ultra'));
+        check(ultra?.getAttribute('aria-disabled') === 'true', 'Guarded settings allowed a delegation effort');
+        max.click();
+        await waitFor('settings change updates composer', () => button('Reasoning effort: Max'));
+        capabilityCatalog = 'unavailable';
+        (await waitFor('refresh missing catalog', () => button('Refresh status'))).click();
+        await waitFor('subscription and unavailable catalog are separate', () => document.body.textContent?.includes('ChatGPT connected') &&
+          document.body.textContent?.includes('Codex model metadata is unavailable'));
+        check(dispatches === 2 && (localStorage.getItem('dataforge:chat-codex-configuration') ?? '').includes('"effort":"max"'),
+          'Unavailable catalog changed the preference or sent a request');
         return;
       }
       finish?.();
@@ -1291,7 +1338,11 @@ if (fixtureMode.has('verify')) {
       check(dispatches === 2 && button('Authorize and send')?.disabled, 'Exact per-turn path bypassed consent');
       return;
     }
-    if (planDisclosureMode) (await waitFor('open project', () => button('Open project'))).click();
+    if (planDisclosureMode) {
+      (await waitFor('open project', () => button('Open project'))).click();
+      await openInspectorToolMenu();
+      (await waitFor('Plan tool menu', () => menuItem('Plan'))).click();
+    }
     if (planStepMode && !synthesisMode && !fixtureMode.has('plan-tool'))
       (await waitFor('open project', () => button('Open project'))).click();
     if (synthesisMode) {
@@ -1302,7 +1353,7 @@ if (fixtureMode.has('verify')) {
       check(earlier.dataset.investigationId === historicalState.investigation_id && earlier.textContent?.includes('Earlier regional analysis') &&
         !button('Complete investigation'), 'Historical synthesis detached from its original owner or exposed completion');
       if (!document.querySelector('[data-slot="plan-tool"]')) {
-        button('Open sidebar tool')?.click();
+        await openInspectorToolMenu();
         (await waitFor('Plan tool menu', () => menuItem('Plan'))).click();
       }
       await waitFor('active Plan actions', () => document.querySelector('[data-slot="plan-tool"]'));
@@ -1332,7 +1383,7 @@ if (fixtureMode.has('verify')) {
       check(planState.investigation_status === 'active' && proposals.length === 1 && dispatches === 1,
         'Publishing synthesis changed the investigation, created an operation or sent a follow-up');
       if (!document.querySelector('[data-slot="plan-tool"]')) {
-        button('Open sidebar tool')?.click();
+        await openInspectorToolMenu();
         (await waitFor('Plan tool menu', () => menuItem('Plan'))).click();
       }
       (await waitFor('saved synthesis link', () => jump('new-synthesis'))).click();
@@ -1367,7 +1418,7 @@ if (fixtureMode.has('verify')) {
       (await waitFor('open project', () => button('Open project'))).click();
       await waitFor('saved progress recommendation', () => button('Accept recommendation'));
       if (!document.querySelector('[data-slot="plan-tool"]')) {
-        button('Open sidebar tool')?.click();
+        await openInspectorToolMenu();
         (await waitFor('Plan tool menu', () => menuItem('Plan'))).click();
       }
       await waitFor('pending decision in Plan', () => document.querySelector('[data-slot="plan-tool"] [data-recommendation-id="recommendation-1"]')?.textContent?.includes('pending'));
@@ -1387,7 +1438,7 @@ if (fixtureMode.has('verify')) {
       const tab = (name: string) => [...document.querySelectorAll<HTMLButtonElement>('.notebook-tool-tabs button')].find(el => el.textContent === name);
       const panel = () => document.querySelector<HTMLElement>('[data-slot="plan-tool"]');
       const openTool = async (name: string) => {
-        button('Open sidebar tool')!.click();
+        await openInspectorToolMenu();
         (await waitFor(name + ' menu', () => menuItem(name))).click();
         await waitFor(name + ' selected', () => tab(name)?.getAttribute('aria-selected') === 'true');
       };
@@ -1402,7 +1453,8 @@ if (fixtureMode.has('verify')) {
       (await waitFor('open project', () => button('Open project'))).click();
       await waitFor('local objective', () => document.querySelector('[data-investigation-active="true"]'));
       check(!tab('Plan'), 'Objective alone opened Plan');
-      button('Plan')!.click();
+      (await waitFor('show inspector', () => button('Show inspector'))).click();
+      (await waitFor('Plan picker', () => button('Plan'))).click();
       await waitFor('picker opened Plan', () => panel()?.textContent?.includes('Suggest plan'));
       close();
       await waitFor('closed last tab', () => button('Data Explorer'));
@@ -1521,7 +1573,7 @@ if (fixtureMode.has('verify')) {
         const planPicker = [...document.querySelectorAll<HTMLButtonElement>('.notebook-tool-picker button')].find(item => item.textContent?.trim() === 'Plan');
         if (planTab || planPicker) (planTab ?? planPicker)!.click();
         else {
-          button('Open sidebar tool')?.click();
+          await openInspectorToolMenu();
           (await waitFor('Plan tool menu', () => menuItem('Plan'))).click();
         }
       }
@@ -1536,7 +1588,7 @@ if (fixtureMode.has('verify')) {
         const planPicker = [...document.querySelectorAll<HTMLButtonElement>('.notebook-tool-picker button')].find(item => item.textContent?.trim() === 'Plan');
         if (planTab || planPicker) (planTab ?? planPicker)!.click();
         else {
-          button('Open sidebar tool')?.click();
+          await openInspectorToolMenu();
           (await waitFor('Plan tool menu', () => menuItem('Plan'))).click();
         }
       }
@@ -2065,6 +2117,7 @@ if (fixtureMode.has('verify')) {
     }
     if (fixtureMode.has('long')) {
       const viewport = await waitFor('long conversation viewport', () => document.querySelector<HTMLElement>('.chat-transcript'));
+      check(getComputedStyle(document.querySelector('.chat-header')!).borderBottomWidth === '0px', 'Chat kept its static divider');
       await waitFor('long conversation rendered', () => document.querySelectorAll('.chat-message[data-role="user"],.chat-message[data-role="assistant"]').length === 90);
       check(document.querySelectorAll('[data-slot="chat-turn-trace"]').length === 45, 'Historical turns duplicated or omitted activity traces');
       check(viewport.scrollHeight > viewport.clientHeight * 3, 'Long conversation did not scroll');
@@ -2078,7 +2131,18 @@ if (fixtureMode.has('verify')) {
       firstTrace?.click();
       await waitFor('expanded historical activity', () => firstTrace?.getAttribute('aria-expanded') === 'true');
       check(viewport.scrollTop < 30, 'Expanding an earlier trace moved the reading position');
-      check(!!document.querySelector('[data-slot="message-scroller-button"]'), 'Jump to latest control is missing');
+      const latest = await waitFor('jump to latest', () => document.querySelector<HTMLElement>('[data-slot="message-scroller-button"]'));
+      const center = (node: Element) => {
+        const rect = node.getBoundingClientRect();
+        return [rect.left + rect.width / 2, rect.top + rect.height / 2];
+      };
+      check(Math.abs(center(latest)[0] - center(viewport)[0]) < 1 &&
+        Math.abs(center(latest.querySelector('span')!)[1] - center(latest)[1]) < 1, 'Latest or its label is off center');
+      if (CSS.supports('animation-timeline', 'scroll()')) {
+        await waitFor('fade clears at the top', () => parseFloat(getComputedStyle(viewport).getPropertyValue('--scroll-fade-t')) === 0);
+        viewport.scrollTop = 32;
+        await waitFor('fade appears while scrolled', () => parseFloat(getComputedStyle(viewport).getPropertyValue('--scroll-fade-t')) > 0);
+      }
       (document.querySelector<HTMLElement>('[data-slot="message-scroller-button"]'))?.click();
       await new Promise(resolve => requestAnimationFrame(resolve));
       viewport.dispatchEvent(new WheelEvent('wheel', { deltaY: -200, bubbles: true }));
