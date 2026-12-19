@@ -1,5 +1,21 @@
 # DataForge progress
 
+## Codex model and effort discovery (2026-12-19)
+
+The old Chat allowlist discarded provider-reported efforts beyond Extra High and forced Low for new selections. AI Providers used a separate Low-only list and could silently replace a retired Audit preference. The signed-in Codex CLI 0.177.3 returned nine visible models via official App Server stdio. Its `/model` picker and `model/list` agree that GPT-6.2 Sol supports Low, Medium, High, Extra High, Max, and Ultra, with Low as the catalog default. Instant was absent. The installed protocol accepts `instant` as a configuration string, which does not establish that the model supports it. The reported Fast tier is `priority`.
+
+Chat and AI Providers now share a host-owned catalog with provider ordering and defaults. The picker displays Ultra and Persistent as unavailable under the guarded launch policy. Audit derives its Low-only options from the same catalog. Refresh runs on startup, focus, visibility return, a two-minute visible interval, and explicit request. Missing metadata and unsupported saved preferences block new requests until corrected. The host still rechecks the exact pair and the existing subscription admission before dispatch.
+
+The authenticated CLI capability check used `model/list`, `account/read`, `account/rateLimits/read`, and `config/read`; the official interactive picker was inspected through `/model`. No inference was sent. `node apps/desktop/tests/chat-components.cjs` passed all 79 scenarios and shared UI checks. From `apps/desktop/src-tauri`, `cargo test --locked --offline --lib -- --test-threads=1 audit::advisory conversation::grants` passed 42 tests and `cargo test --locked --offline --lib -- --test-threads=1 conversation::provider` passed 61. Six opt-in fixtures were ignored. Coverage includes supported effort ordering, changed and missing catalogs, removed preferences, guarded dispatch configuration, and account and credit denial independently of model metadata.
+
+The optimized Windows executable passed the packaged WebView2 159 check against the authenticated 0.177.3 installation. AI Providers showed the six Sol efforts in provider order with Max selectable and Ultra disabled. The host reported a usable nine-model catalog and a separate `allowance_low` admission block. The check left inference and account settings untouched.
+
+## Chat and title-bar polish (2026-12-19)
+
+Latest now centers over the composer with a vertically aligned label. The transcript uses the top-edge shadcn scroll fade beneath the conversation title. The project sidebar toggle sits before the DataForge logo and retains focus when toggled. The right inspector starts closed and remains available through its toolbar and contextual actions.
+
+`node apps/desktop/tests/chat-components.cjs` passed all 79 scenarios and the shared UI checks. Native WebView2 159 verified startup, keyboard sidebar toggling, and the Chat changes at 1200 × 760 and 900 × 600.
+
 ## Chat authorization popover (2026-12-19)
 
 The composer shield opens a compact, scrollable authorization popover with Codex and account-route status, expandable disclosure, and radio choices for a single request or a conversation grant. Active grants show their scope, expiry, remaining requests, and revocation. Recovery copy covers expired, changed, unverifiable, exhausted, revoked, and blocked states.

@@ -926,36 +926,36 @@ async fn get_conversation_turn_evidence_v1(project_id: String, id: String, turn_
 }
 #[tauri::command]
 async fn prepare_conversation_turn_v1(
-    project_id: String, id: String, text: String, model: String, effort: Option<String>, replace_thread: bool,
+    project_id: String, id: String, text: String, model: String, effort: String, replace_thread: bool,
     mode: conversation::provider::ReplyMode, target_step_id: Option<String>,
     request_origin: Option<conversation::RequestOrigin>,
     state: State<'_, ActiveProject>,
 ) -> Result<conversation::provider::Preview> {
     let active_project = state.0.clone();
     tauri::async_runtime::spawn_blocking(move || conversation::provider::prepare(
-        || active_path(&active_project), &project_id, &id, text, model, effort.unwrap_or_else(|| "low".into()), replace_thread, mode, target_step_id, request_origin.unwrap_or_default(),
+        || active_path(&active_project), &project_id, &id, text, model, effort, replace_thread, mode, target_step_id, request_origin.unwrap_or_default(),
     )).await.map_err(|_| storage_error())?
 }
 #[tauri::command]
 async fn prepare_conversation_turn_v2(
-    project_id: String, id: String, investigation_id: String, text: String, model: String, effort: Option<String>,
+    project_id: String, id: String, investigation_id: String, text: String, model: String, effort: String,
     replace_thread: bool, mode: conversation::provider::ReplyMode, target_step_id: Option<String>,
     request_origin: Option<conversation::RequestOrigin>,
     state: State<'_, ActiveProject>,
 ) -> Result<conversation::provider::Preview> {
     let active_project = state.0.clone();
     tauri::async_runtime::spawn_blocking(move || conversation::provider::prepare_for(
-        || active_path(&active_project),&project_id,&id,investigation_id,text,model,effort.unwrap_or_else(|| "low".into()),
+        || active_path(&active_project),&project_id,&id,investigation_id,text,model,effort,
         replace_thread,mode,target_step_id,request_origin.unwrap_or_default(),
     )).await.map_err(|_| storage_error())?
 }
 
 #[tauri::command]
-async fn prepare_conversation_scope_v1(project_id: String, id: String, model: String, effort: Option<String>,
+async fn prepare_conversation_scope_v1(project_id: String, id: String, model: String, effort: String,
     investigation_id: Option<String>, state: State<'_, ActiveProject>) -> Result<conversation::grants::ScopePreview> {
     let session=active_session(&state)?;
     if session.project_id()!=project_id { return Err(error("project_changed","Open the selected project again.")); }
-    tauri::async_runtime::spawn_blocking(move || conversation::grants::prepare_review(session,&id,&model,effort.as_deref().unwrap_or("low"),investigation_id))
+    tauri::async_runtime::spawn_blocking(move || conversation::grants::prepare_review(session,&id,&model,&effort,investigation_id))
         .await.map_err(|_| storage_error())?
 }
 
@@ -988,14 +988,14 @@ async fn revoke_conversation_scope_v1(project_id: String, id: String, grant_id: 
 
 #[tauri::command]
 async fn prepare_scoped_conversation_turn_v1(project_id: String, id: String, grant_id: String,
-    investigation_id: Option<String>, text: String, model: String, effort: Option<String>, replace_thread: bool,
+    investigation_id: Option<String>, text: String, model: String, effort: String, replace_thread: bool,
     mode: conversation::provider::ReplyMode, target_step_id: Option<String>,
     request_origin: Option<conversation::RequestOrigin>,
     state: State<'_, ActiveProject>) -> Result<conversation::provider::Preview> {
     let session=active_session(&state)?;
     if session.project_id()!=project_id { return Err(error("project_changed","Open the selected project again.")); }
     tauri::async_runtime::spawn_blocking(move || conversation::provider::prepare_scoped(session,grant_id,&id,
-        text,model,effort.unwrap_or_else(|| "low".into()),replace_thread,mode,target_step_id,investigation_id,request_origin.unwrap_or_default())).await.map_err(|_| storage_error())?
+        text,model,effort,replace_thread,mode,target_step_id,investigation_id,request_origin.unwrap_or_default())).await.map_err(|_| storage_error())?
 }
 
 #[tauri::command]

@@ -3,7 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { Button } from './components/ui/button';
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from './components/ui/dialog';
 import { ChoiceSelect } from './components/ui/select';
-import { admissionMessage, advisoryError, selectedModel, storedAuditModel, type CodexDiagnostic } from './aiProvidersStatus';
+import { admissionMessage, advisoryError, auditModels, selectedModel, storedAuditModel, type CodexDiagnostic } from './aiProvidersStatus';
 import type { AdvisoryDisclosure } from './notebookAudit';
 
 export function NotebookAdvisoryDialog({ auditId, onClose, onAuthorize }: {
@@ -62,6 +62,7 @@ export function NotebookAdvisoryDialog({ auditId, onClose, onAuthorize }: {
   ])];
   const consent = provider?.diagnostic && !blockers.length && !expired
     && disclosure?.selected_model === provider.model ? disclosure.consent_id : null;
+  const models = auditModels(provider?.diagnostic ?? null);
 
   return <Dialog open onOpenChange={next => { if (!next) onClose(); }}>
     <DialogContent className="audit-disclosure-dialog" initialFocus={close}>
@@ -70,9 +71,9 @@ export function NotebookAdvisoryDialog({ auditId, onClose, onAuthorize }: {
         <DialogDescription>Inspect exactly what this audit will send before authorizing one cloud review.</DialogDescription>
         <div className="audit-disclosure-model">
           <label htmlFor="audit-review-model">Codex model</label>
-          <ChoiceSelect id="audit-review-model" value={provider?.model ?? ''} disabled={!provider?.diagnostic?.models.length}
-            items={provider?.diagnostic?.models.map(model => ({ value: model.model, label: model.display_name })) ?? []}
-            placeholder="Unavailable" onValueChange={model => {
+          <ChoiceSelect id="audit-review-model" value={provider?.model ?? ''} disabled={!models.length}
+            items={models.map(model => ({ value: model.model, label: model.display_name }))}
+            placeholder={models.length ? 'Choose a current model' : 'Unavailable'} onValueChange={model => {
               clearApproval();
               if (provider) setProvider({ ...provider, model });
             }}/>

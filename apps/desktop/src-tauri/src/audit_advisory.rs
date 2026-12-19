@@ -369,6 +369,9 @@ fn admissible_harness<'a>(diagnostic: &'a Diagnostic, model: &str) -> Result<&'a
     if let Some(reason) = diagnostic.admission_block() {
         return Err(error(reason.code(), "Codex subscription usage checks blocked advisory review."));
     }
+    if !diagnostic.catalog_reported() {
+        return Err(error(codex::BlockReason::ModelCatalogUnavailable.code(), "Codex did not report a verified model catalog."));
+    }
     if !diagnostic.supports_model(model) { return Err(model_required()); }
     diagnostic.harness_id().ok_or_else(disclosure_mismatch)
 }

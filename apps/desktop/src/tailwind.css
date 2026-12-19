@@ -3,6 +3,26 @@
 @import "tailwindcss/utilities.css" layer(utilities);
 @import "./shadcn-shimmer.css";
 
+/* Top-edge scroll-fade utility adapted from shadcn/tailwind.css (MIT). */
+@property --scroll-fade-t {
+  syntax: "<length-percentage>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+@keyframes scroll-fade-reveal-t {
+  to { --scroll-fade-t: var(--scroll-fade-size); }
+}
+
+@utility scroll-fade-t {
+  @supports (animation-timeline: scroll()) {
+    mask-image: linear-gradient(transparent, #000 var(--scroll-fade-t));
+    animation: scroll-fade-reveal-t 1ms ease-in-out both;
+    animation-timeline: scroll(self y);
+    animation-range: 0 var(--scroll-fade-reveal);
+  }
+}
+
 @layer base {
   button {
     font: inherit;

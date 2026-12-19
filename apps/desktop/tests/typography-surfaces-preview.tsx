@@ -17,16 +17,17 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
       blocking_reasons: [], harness_id: 'synthetic',
       usage_windows: [{ limit_id: 'standard', window: 'primary', used_percent: 21, duration_minutes: 300,
         resets_at: 1800000000 }],
-      models: [{ model: 'synthetic', display_name: 'Synthetic model', is_default: true }] };
+      catalog_status: 'reported', models: [{ model: 'synthetic', display_name: 'Synthetic model', is_default: true,
+        default_effort: 'low', supported_efforts: ['low'], guarded_efforts: ['low'] }] };
   },
 } });
 
 function Preview() {
   const [settings, setSettings] = useState(new URLSearchParams(location.search).has('settings'));
   return <div className="app-shell" style={{ '--sidebar-width': '248px', '--inspector-width': '270px' } as React.CSSProperties}>
+    <header className="topbar"><div className="titlebar-brand">DataForge</div><div className="titlebar-drag"/></header>
     <aside className="left-sidebar">
-      <div className="sidebar-header"><div className="sidebar-brand"><span className="sidebar-brand-name">DataForge</span></div>
-        <div className="sidebar-project-name">Retail study</div></div>
+      <div className="sidebar-header"><div className="sidebar-project-name">Retail study</div></div>
       <div className="sidebar-content"><div className="sidebar-group"><ul className="sidebar-menu">
         <li className="sidebar-menu-row"><Button variant="ghost" size="small" className="sidebar-menu-button"><span>Chats</span></Button></li>
         <li className="sidebar-menu-row"><Button variant="ghost" size="small" className="sidebar-menu-button"><span>Sources</span></Button></li>
