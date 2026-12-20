@@ -8,6 +8,7 @@ use tauri::State;
 mod analytics;
 mod named_results;
 mod sql_completion;
+mod project_files;
 pub fn run_sql_worker() -> i32 { analytics::sql_worker_main() }
 mod notebook;
 mod notebook_chart;
@@ -168,7 +169,12 @@ pub struct Project { id: String, name: String, path: String, created_at: String 
 #[derive(Clone, Debug, Serialize)]
 pub struct Dataset { id: String, name: String, path: String, size_bytes: u64, registered_at: String, fingerprint: String, status: String }
 #[derive(Debug, Serialize)]
-pub struct ProjectState { project: Project, datasets: Vec<Dataset> }
+pub struct ProjectState {
+    project: Project,
+    datasets: Vec<Dataset>,
+    #[serde(skip)]
+    files: Arc<Result<project_files::Workspace>>,
+}
 #[derive(Debug, Serialize)]
 pub struct ColumnProfile { name: String, data_type: String, null_count: u64, distinct_count: usize, distinct_exact: bool, min: Option<f64>, max: Option<f64>, mean: Option<f64>, median: Option<f64> }
 #[derive(Debug, Serialize)]
@@ -191,6 +197,7 @@ fn create_project_inner(name: &str, location: &str) -> Result<ProjectState> {
     fs::create_dir(&path).map_err(|e| if e.kind() == std::io::ErrorKind::AlreadyExists {
         error("project_exists", "A folder with this project name already exists. Choose another name or open it.")
     } else { error("invalid_path", "Could not create the project folder at that location.") })?;
+    let files_root = project_files::PinnedRoot::acquire(path.clone());
     let conn = Connection::open_with_flags(db_path(&path), OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE)
         .map_err(|_| storage_error())?;
     conn.execute_batch("BEGIN;
@@ -234,11 +241,14 @@ fn create_project_inner(name: &str, location: &str) -> Result<ProjectState> {
     conn.execute_batch("COMMIT").map_err(|_| storage_error())?;
     conn.execute("INSERT INTO project (id,name,created_at) VALUES (?1,?2,?3)",
         params![uuid::Uuid::new_v4().to_string(), name, now()]).map_err(|_| storage_error())?;
-    Ok(ProjectState { project: project_record(&conn, &path)?, datasets: Vec::new() })
+    let project = project_record(&conn, &path)?;
+    let files = Arc::new(files_root.and_then(|root| root.workspace(&project.id)));
+    Ok(ProjectState { project, datasets: Vec::new(), files })
 }
 fn open_project_inner(path: &str) -> Result<ProjectState> {
     let project_path = fs::canonicalize(path).map_err(|_| error("invalid_path", "The project folder does not exist."))?;
     if !project_path.is_dir() { return Err(error("invalid_path", "Choose a project folder.")); }
+    let files_root = project_files::PinnedRoot::acquire(project_path.clone());
     let conn = db(&project_path)?;
     conn.execute("UPDATE executions SET status='interrupted', completed_at=?1 WHERE status='running'", [now()])
         .map_err(|_| storage_error())?;
@@ -250,7 +260,8 @@ fn open_project_inner(path: &str) -> Result<ProjectState> {
     conversation::grants::recover(&conn)?;
     let project = project_record(&conn, &project_path)?;
     let datasets = list_datasets_inner(&conn)?;
-    Ok(ProjectState { project, datasets })
+    let files = Arc::new(files_root.and_then(|root| root.workspace(&project.id)));
+    Ok(ProjectState { project, datasets, files })
 }
 fn load_datasets(conn: &Connection, limit: i64) -> Result<Vec<(Dataset, String)>> {
     let mut statement = conn.prepare("SELECT id,name,path,size_bytes,modified_ns,fingerprint,registered_at,status FROM datasets ORDER BY registered_at,id LIMIT ?1")
@@ -430,6 +441,10 @@ fn active_path(project: &Mutex<Option<conversation::grants::ProjectSession>>) ->
     project.lock().map_err(|_| storage_error())?.as_ref().map(|session| session.path().to_path_buf())
         .ok_or_else(|| error("no_project", "Create or open a project first."))
 }
+fn attach_project_session(result: &ProjectState) -> conversation::grants::ProjectSession {
+    conversation::grants::ProjectSession::new(PathBuf::from(&result.project.path), result.project.id.clone())
+        .with_files(result.files.clone())
+}
 #[tauri::command]
 async fn create_project(name: String, location: String, state: State<'_, ActiveProject>, control: State<'_, analytics::AnalyticsControl>, kernels: State<'_, python_kernel::PythonKernels>) -> Result<ProjectState> {
     if control.is_running() { return Err(error("analytics_busy", "Wait for the analytical operation to finish before switching projects.")); }
@@ -439,7 +454,7 @@ async fn create_project(name: String, location: String, state: State<'_, ActiveP
     if let Some(session) = state.0.lock().map_err(|_| storage_error())?.take() { session.close()?; }
     kernels.close();
     let result = tauri::async_runtime::spawn_blocking(move || create_project_inner(&name, &location)).await.map_err(|_| storage_error())??;
-    *state.0.lock().map_err(|_| storage_error())? = Some(conversation::grants::ProjectSession::new(PathBuf::from(&result.project.path), result.project.id.clone()));
+    *state.0.lock().map_err(|_| storage_error())? = Some(attach_project_session(&result));
     Ok(result)
 }
 #[tauri::command]
@@ -451,7 +466,7 @@ async fn open_project(path: String, state: State<'_, ActiveProject>, control: St
     if let Some(session) = state.0.lock().map_err(|_| storage_error())?.take() { session.close()?; }
     kernels.close();
     let result = tauri::async_runtime::spawn_blocking(move || open_project_inner(&path)).await.map_err(|_| storage_error())??;
-    *state.0.lock().map_err(|_| storage_error())? = Some(conversation::grants::ProjectSession::new(PathBuf::from(&result.project.path), result.project.id.clone()));
+    *state.0.lock().map_err(|_| storage_error())? = Some(attach_project_session(&result));
     Ok(result)
 }
 #[tauri::command]
@@ -1357,7 +1372,7 @@ pub fn run() {
         .manage(analytics::AnalyticsControl::default())
         .manage(python_kernel::PythonKernels::default())
         .manage(sql_completion::WorkLimit::default())
-        .invoke_handler(tauri::generate_handler![create_project, open_project, register_csv, list_datasets, sql_completion_catalog_v1, sql_completion_schema_v1, unregister_source_v1, inspect_csv,
+        .invoke_handler(tauri::generate_handler![create_project, open_project, project_files::files_workspace_v1, project_files::files_list_v1, project_files::files_metadata_v1, register_csv, list_datasets, sql_completion_catalog_v1, sql_completion_schema_v1, unregister_source_v1, inspect_csv,
             run_analytics, run_notebook_sql, list_named_results, explore_named_results, release_named_result, python_environments, inspect_python_environment, notebook_python_status, notebook_python_completion_v1, notebook_python_symbol_v1, notebook_python_variables_v1, run_notebook_python,
             interrupt_notebook_python, restart_notebook_python, close_notebook_python,
             list_executions, cancel_execution, active_execution, export_result,

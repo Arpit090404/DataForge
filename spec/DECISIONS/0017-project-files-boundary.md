@@ -1,6 +1,6 @@
 # ADR 0017: Give Files a project-scoped filesystem boundary
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-20
 
 ## Context
@@ -25,3 +25,5 @@ Reuse the global closable right-inspector tab system and prefer the shadcn AI El
 ## Consequences
 
 Read-only browsing, opening typed files, mutations, and watching have separate implementation gates. Existing storage ownership and external dataset access stay under ADRs [0004](0004-project-storage.md) and [0009](0009-storage-ipc-recovery.md). Files requires neither a second analytical registry nor a storage migration. Some local files remain unavailable until the chosen Windows operation and volume are verified. The existing project and worker isolation limitations remain separately tracked.
+
+The read-only gate is verified on Windows NTFS with handle-relative, no-follow opens and pinned ancestry during directory enumeration and metadata queries. The acceptance of this decision authorizes the design. Content opening, filesystem writes, watching, and packaged sidebar acceptance have their own gates.

@@ -110,8 +110,8 @@ Run [the consolidated four-request acceptance script](PHASE_8_7_ACCEPTANCE.md) o
 
 **Status:** Specification drafted. Implement and accept Files before starting Dashboard development. Follow [Project Files](../spec/PROJECT_FILES.md) and [ADR 0017](../spec/DECISIONS/0017-project-files-boundary.md). Existing Chat and Notebook acceptance and deferred motion work remain tracked.
 
-1. **F1 — native boundary proof:** Demonstrate handle-bound project isolation and safe path operations on Windows.
-2. **F2 — typed lazy browsing:** Implement session-scoped bounded listings, protected entries, and pagination.
+1. **F1 — native boundary proof:** Read-only enumeration and metadata verified on local Windows NTFS. Prove content opening and mutation candidates before enabling those actions.
+2. **F2 — typed lazy browsing (verified):** Session-scoped workspace, listing and metadata commands support protected entries, bounded pagination, and stale-session rejection.
 3. **F3 — global Files tool:** Add the real tree to the shared right-inspector tabs with a narrow-window fallback.
 4. **F4 — open actions:** Add bounded script previews and existing explicit dataset and Notebook workflows.
 5. **F5 — file mutations:** Add exclusive create, no-overwrite rename/move, and confirmed deletion with registered-source protection.

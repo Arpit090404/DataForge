@@ -1,10 +1,16 @@
 # DataForge progress
 
+## Project Files read-only host (2026-12-20)
+
+The Rust host provides session-scoped workspace, paginated directory listing, and entry metadata commands. Handles pin the verified Windows NTFS root and path ancestors while reading. The host rejects traversal and stale sessions, hides application storage, and marks linked and nested-project entries unavailable. Listings sort folders first, return up to 200 entries per page, and return an explicit limit state above 5,000 entries. The source registry remains authoritative for dataset identity and provenance. [Project Files](spec/PROJECT_FILES.md) · [ADR 0017](spec/DECISIONS/0017-project-files-boundary.md)
+
+From `apps/desktop/src-tauri`, `cargo test --locked --lib project_files::tests -- --nocapture` passed all five focused tests and `cargo test --locked --lib -- --test-threads=1` passed 256 tests with six opt-in tests ignored. `cargo check --locked --all-targets` passed. From `apps/desktop`, `npm exec -- tsc --noEmit` passed. The focused tests covered Unicode and nested folders, real junctions and hard links, an existing Windows symlink, sharing violations, ancestor and root replacement, pagination and overflow, stale responses, and an external registered dataset across project reopen. Sidebar integration with the Base UI File Tree, native WebView2 acceptance, content opening, mutations, and watching remain future tasks.
+
 ## Project Files architecture (2026-12-20)
 
-Prioritized Files before Dashboard. [Project Files](spec/PROJECT_FILES.md) and [proposed ADR 0017](spec/DECISIONS/0017-project-files-boundary.md) define the project root and host-storage exclusions, typed Rust commands, Windows containment proof, lazy listings, file mutations, external changes, typed opening paths, and the global right-inspector tab. The [roadmap](tasks/ROADMAP.md#next-workspace-milestone--project-files-before-dashboard) splits the work into six independently verifiable tasks.
+Prioritized Files before Dashboard. [Project Files](spec/PROJECT_FILES.md) and [ADR 0017](spec/DECISIONS/0017-project-files-boundary.md) define the project root and host-storage exclusions, typed Rust commands, Windows containment proof, lazy listings, file mutations, external changes, typed opening paths, and the global right-inspector tab. The [roadmap](tasks/ROADMAP.md#next-workspace-milestone--project-files-before-dashboard) splits the work into six independently verifiable tasks.
 
-Reviewed the current project/session, source registry, Notebook persistence and import, and inspector implementations alongside the component and Windows documentation. Planning only. Application code and runtime behavior remain unchanged. Windows filesystem and native WebView2 acceptance are implementation gates.
+At this planning checkpoint, reviewed the project session, source registry, Notebook persistence and import, and inspector implementations alongside the component and Windows documentation. Recorded separate implementation gates for Windows filesystem behavior and native WebView2 acceptance.
 
 ## Conversation sidebar and Data Explorer (2026-12-20)
 

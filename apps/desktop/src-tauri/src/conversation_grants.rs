@@ -59,15 +59,25 @@ pub(crate) struct ProjectSession {
     project_id: String,
     id: String,
     live: Arc<Mutex<bool>>,
+    files: Option<Arc<Result<crate::project_files::Workspace>>>,
 }
 
 impl ProjectSession {
     pub(crate) fn new(path: PathBuf, project_id: String) -> Self {
-        Self { path, project_id, id: Uuid::new_v4().to_string(), live: Arc::new(Mutex::new(true)) }
+        Self { path, project_id, id: Uuid::new_v4().to_string(), live: Arc::new(Mutex::new(true)), files: None }
     }
 
     pub(crate) fn path(&self) -> &Path { &self.path }
     pub(crate) fn project_id(&self) -> &str { &self.project_id }
+
+    pub(crate) fn with_files(mut self, files: Arc<Result<crate::project_files::Workspace>>) -> Self {
+        self.files = Some(files);
+        self
+    }
+
+    pub(crate) fn files(&self) -> Option<&Result<crate::project_files::Workspace>> {
+        self.files.as_deref()
+    }
 
     /// Invalidate memory before attempting the durable revocation write. A failed
     /// write cannot make this session usable again.
