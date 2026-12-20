@@ -119,6 +119,7 @@ export function useProjectFiles(projectId: string | undefined, owner: number, en
 
   return {
     root: workspace?.root,
+    scope: workspace?.scope,
     error: current?.error,
     directories: current?.directories ?? emptyDirectories,
     expanded: currentView?.expanded ?? emptyExpansion,

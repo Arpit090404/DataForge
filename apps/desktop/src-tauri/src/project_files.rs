@@ -295,6 +295,16 @@ impl Workspace {
 
     #[cfg(windows)]
     fn handles(&self, path: &[String], list: bool) -> Result<(Vec<File>, Vec<windows::Identity>)> {
+        self.handles_for(path, list, false)
+    }
+
+    #[cfg(windows)]
+    fn handles_for(
+        &self,
+        path: &[String],
+        list: bool,
+        read_source: bool,
+    ) -> Result<(Vec<File>, Vec<windows::Identity>)> {
         validate_path(path)?;
         let mut handles = windows::pin_root(&self.path, path.is_empty() && list).map_err(
             |error| match error.code {
@@ -313,11 +323,13 @@ impl Workspace {
             if protected(name, index == 0) {
                 return Err(files_error("protected_entry"));
             }
-            let file = windows::child(
-                handles.last().unwrap(),
-                name,
-                list && index + 1 == path.len(),
-            )?;
+            let parent = handles.last().unwrap();
+            let last = index + 1 == path.len();
+            let file = if read_source && last {
+                windows::source_child(parent, name)?
+            } else {
+                windows::child(parent, name, list && last)?
+            };
             let metadata = windows::metadata(&file)?;
             if reserved.contains(&metadata.identity) {
                 return Err(files_error("protected_entry"));
@@ -335,6 +347,69 @@ impl Workspace {
             handles.push(file);
         }
         Ok((handles, reserved))
+    }
+
+    #[cfg(windows)]
+    fn register_source(
+        &self,
+        project: &ProjectSession,
+        scope: &Scope,
+        entry: EntryRef,
+    ) -> Result<crate::Dataset> {
+        use std::io::{BufReader, Seek};
+
+        self.verify_scope(scope)?;
+        let (handles, _) = self.handles_for(&entry.relative_path, false, true)?;
+        let source = handles.last().unwrap();
+        let metadata = windows::metadata(source)?;
+        if metadata.directory
+            || !entry.relative_path.last().is_some_and(|name| {
+                std::path::Path::new(name)
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("csv"))
+            })
+        {
+            return Err(files_error("unsupported_entry"));
+        }
+        check_stamp(&entry, &metadata)?;
+        let canonical = self
+            .path
+            .join(entry.relative_path.iter().collect::<PathBuf>());
+        crate::register_csv_with(
+            &self.path,
+            &canonical,
+            || {
+                let mut reader = source;
+                let fingerprint =
+                    crate::hash_reader(BufReader::new(&mut reader), || live(project))?;
+                reader
+                    .rewind()
+                    .map_err(|_| files_error("filesystem_error"))?;
+                crate::scan_csv_reader(reader, metadata.size, 1)?;
+                let modified = crate::modified_ns(
+                    &source
+                        .metadata()
+                        .map_err(|_| files_error("filesystem_error"))?,
+                )?;
+                Ok((metadata.size, modified, fingerprint))
+            },
+            || {
+                let guard = project.guard().map_err(|_| files_error("project_closed"))?;
+                check_stamp(&entry, &windows::metadata(source)?)?;
+                // The filesystem may have acquired a nested project marker while the file was read.
+                for ancestor in handles
+                    .iter()
+                    .rev()
+                    .skip(1)
+                    .take(entry.relative_path.len() - 1)
+                {
+                    if windows::nested(ancestor)? {
+                        return Err(files_error("nested_project"));
+                    }
+                }
+                Ok(guard)
+            },
+        )
     }
 
     #[cfg(windows)]
@@ -629,6 +704,36 @@ fn active(
     Ok(project)
 }
 
+// This locator describes paths already recorded by the registry. It grants no Files authority.
+pub(crate) fn relative_source_path(
+    project: &std::path::Path,
+    source: &std::path::Path,
+) -> Option<Vec<String>> {
+    let project = crate::shown(project);
+    let source = crate::shown(source);
+    let mut source = std::path::Path::new(&source).components();
+    for root_part in std::path::Path::new(&project).components() {
+        let source_part = source.next()?;
+        #[cfg(windows)]
+        let same = windows::equal_name(
+            root_part.as_os_str().to_str()?,
+            source_part.as_os_str().to_str()?,
+        );
+        #[cfg(not(windows))]
+        let same = root_part == source_part;
+        if !same {
+            return None;
+        }
+    }
+    let segments: Vec<String> = source
+        .map(|part| match part {
+            std::path::Component::Normal(name) => name.to_str().map(ToOwned::to_owned),
+            _ => None,
+        })
+        .collect::<Option<_>>()?;
+    (!segments.is_empty()).then_some(segments)
+}
+
 #[tauri::command]
 pub(crate) async fn files_workspace_v1(
     project_id: String,
@@ -663,5 +768,26 @@ pub(crate) async fn files_metadata_v1(
     run(active(&state, &scope.project_id)?, move |_, workspace| {
         workspace.metadata(&scope, entry)
     })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn files_register_source_v1(
+    scope: Scope,
+    entry: EntryRef,
+    state: tauri::State<'_, crate::ActiveProject>,
+) -> Result<crate::Dataset> {
+    run(
+        active(&state, &scope.project_id)?,
+        move |project, workspace| {
+            #[cfg(windows)]
+            return workspace.register_source(project, &scope, entry);
+            #[cfg(not(windows))]
+            {
+                let _ = (project, workspace, scope, entry);
+                Err(files_error("unsupported_volume"))
+            }
+        },
+    )
     .await
 }

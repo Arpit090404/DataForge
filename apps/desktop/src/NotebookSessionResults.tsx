@@ -4,6 +4,7 @@ import { Braces, ChevronDown, Database, Table2 } from 'lucide-react';
 import { Button } from './components/ui/button';
 import { Badge } from './components/ui/badge';
 import { ConfirmationDialog } from './components/ui/dialog';
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from './components/ui/collapsible';
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from './components/ui/context-menu';
 import { SidebarMenuButton, SidebarMenuItem, SidebarMenuSub, SidebarMenuSubItem } from './components/ui/sidebar';
 import { pythonReference, resultAccessName, sqlReference } from './notebookDataRefs';
@@ -114,20 +115,19 @@ export default function NotebookSessionResults({ projectId, datasets, revision, 
     }
   }, [citationTarget?.serial, results]);
   return <>
-    <SidebarMenuItem>
-      <div className="sidebar-menu-row">
-        <SidebarMenuButton className="session-results-trigger" aria-expanded={expanded} aria-controls="session-results-list" onClick={() => setExpanded(open => !open)}>
-          <Table2 aria-hidden="true"/><span>Session Results</span><span className="session-results-count">{visible.length}</span>
-        </SidebarMenuButton>
-        <Button variant="icon" size="small" aria-label={expanded ? 'Collapse session results' : 'Expand session results'} aria-expanded={expanded} aria-controls="session-results-list" onClick={() => setExpanded(open => !open)}><ChevronDown className={expanded ? 'sidebar-chevron open' : 'sidebar-chevron'} aria-hidden="true"/></Button>
-      </div>
-      <SidebarMenuSub id="session-results-list" className="session-results-list" hidden={!expanded}>
+    <SidebarMenuItem><Collapsible className="session-results-section" open={expanded} onOpenChange={setExpanded}>
+      <CollapsibleTrigger render={<SidebarMenuButton className="session-results-trigger" aria-label="Session Results"/>}>
+        <Table2 aria-hidden="true"/><span>Session Results</span>
+        {visible.length > 0 && <span className="session-results-count">{visible.length}</span>}
+        <ChevronDown className={expanded ? 'sidebar-chevron open' : 'sidebar-chevron'} aria-hidden="true"/>
+      </CollapsibleTrigger>
+      <CollapsibleContent keepMounted render={<SidebarMenuSub className="session-results-list"/>}>
         {error && <SidebarMenuSubItem><p className="inline-error" role="alert">{error}</p></SidebarMenuSubItem>}{notice && <SidebarMenuSubItem><p className="session-results-notice" role="status">{notice}</p></SidebarMenuSubItem>}
         {loading ? <SidebarMenuSubItem className="session-results-empty" role="status">Loading results…</SidebarMenuSubItem> : visible.length ? visible.map(item =>
           <SidebarMenuSubItem key={item.id} id={`session-result-${item.id}`}><SessionResultItem item={item} source={resultSource(item, datasets)} selected={selectedId === item.id} onSelect={() => setSelectedId(current => current === item.id ? null : item.id)} onCopy={language => void copy(item, language)} onRelease={() => setReleaseTarget(item)}/></SidebarMenuSubItem>)
           : <SidebarMenuSubItem className="session-results-empty">{!projectId ? 'No project open' : search ? 'No matching results.' : 'No named results yet.'}</SidebarMenuSubItem>}
-      </SidebarMenuSub>
-    </SidebarMenuItem>
+      </CollapsibleContent>
+    </Collapsible></SidebarMenuItem>
     <ConfirmationDialog open={releaseTarget !== null} title="Release named result?" description={`Release ${releaseTarget?.name ?? releaseTarget?.id ?? ''}? Its name and stable handle will stop resolving. Saved execution output remains until cleared; unused storage can then be cleaned up.`} confirmLabel="Release" destructive onCancel={() => setReleaseTarget(null)} onConfirm={() => void release()}/>
   </>;
 }

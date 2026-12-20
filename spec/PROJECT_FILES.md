@@ -53,6 +53,7 @@ enum Mutation {
 | `files_workspace_v1` | Implemented. Takes the active project ID and returns the current scope and verified root reference. The root is host-owned. |
 | `files_list_v1` | Implemented. Takes a scope, directory reference, and optional cursor. Returns one sorted directory page. |
 | `files_metadata_v1` | Implemented. Takes a scope and current entry reference. Returns verified entry type, file size, and last-write time. Uses decimal strings for lossless IPC and reads only metadata. |
+| `files_register_source_v1` | Implemented. Takes a scope and current eligible CSV entry reference. Returns the new source from the existing registry. The command validates and fingerprints the same pinned handle, then checks the live session and entry before inserting. |
 | `files_open_v1` | Takes a scope, current file reference, and explicit intent. Returns a bounded preview, existing workflow ID, or typed details. |
 | `files_prepare_delete_v1` | Takes a scope and current entry. Returns a short-lived, single-use review tied to the exact entry, its verified parent, and its current eligibility. |
 | `files_mutate_v1` | Takes a scope and typed mutation. Returns affected parents and a new entry reference when applicable. |
@@ -86,8 +87,8 @@ Block mutation of a registered source and moving, renaming, or deleting any dire
 
 | Entry | Default and explicit behavior |
 | --- | --- |
-| Already registered CSV | Open its existing Data Explorer record via stable Dataset ID. The resolver matches the verified location against the registry and preserves the registered revision. Existing freshness and preview checks still run. |
-| Unregistered CSV | Show file details and **Register CSV**. Explicitly selecting Register invokes the existing validation, fingerprinting, and registration workflow, then opens Data Explorer. Merely selecting or opening a file creates no registration. |
+| Already registered CSV | Show a registered indicator. **View registered source** opens Data Explorer by the existing Dataset ID and applies existing freshness and preview checks. |
+| Unregistered CSV | **Register as source** in the Files context menu invokes the existing registry validation and fingerprinting, then opens Data Explorer. Right-click or Shift+F10 opens the menu. Discovery and selection create no registration. |
 | `.ipynb` | Offer **Import into Notebook**. Use the existing bounded source-only reader, create a separate SQLite Notebook, and leave source file and outputs inert. Built-in Notebooks stay in the Notebook workspace. |
 | `.py` or `.sql` | Open a read-only UTF-8 preview with the shared Notebook highlighting. Cap the read at 256 KiB and report oversize, binary or invalid encoding, and changed-file states. Keep execution and writing for an explicit future Scripts workflow. |
 | Other file types | Show safe metadata and an unsupported-preview state. No automatic OS application launch, executable handling, browser HTML rendering, or archive traversal. |
@@ -97,6 +98,8 @@ For the CSV and `.ipynb` bridges, consume verified handles or bounded data from 
 ## Source identity, revisions, and recovery
 
 The registry remains the sole owner of each registered dataset identity. A Files path or operating-system file ID is never a Dataset ID. After an external rename or delete, keep the original record and show missing at its registered location. After external edits or unverified replacement, allow the existing resolver to report changed or unverifiable; preserve the stored fingerprint and identity. Recheck with the current source verification logic before analysis or provider admission. File notifications may mark displayed source status for refresh, but neither select a replacement nor renew any approval. Existing Notebook references, saved results, pinned evidence, audit snapshots, fingerprints, and historical consent stay bound to recorded revisions. This policy also applies when the new location has an identical filename or seemingly identical bytes.
+
+The existing source catalog includes display-only project-relative path segments when a registered locator is inside the active root. Files uses those segments for its registered indicator, and Data Explorer uses them for source origin. Both registration routes use the existing canonical path uniqueness constraint. The Files host derives its own path and pins the source and parent handles until the registration commits.
 
 A follow-on explicit **Locate moved source** action belongs in Data Explorer. Design it as a registry action rather than a Files mutation. It must verify the full retained fingerprint and matching source format, reject a conflicting registered path, keep the UUID, and record the previous locator. Files-in-root candidates use the confined opener. A new location requires fresh current-source and consent review even if bytes match; prove invalidation of any pending approvals or grants that could reuse the old location. Different bytes require a separately reviewed source revision workflow. Neither recovery path rewrites prior evidence. This follow-on is independent of the first Files release and its Dashboard handoff.
 

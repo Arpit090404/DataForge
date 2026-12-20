@@ -66,21 +66,26 @@ async function main() {
     const waitFor = selector => until(() => evaluate('!!' + query(selector)), selector);
     const waitForText = label => until(() => evaluate('document.body.innerText.includes(' + JSON.stringify(label) + ')'), label);
     const row = name => '[role="treeitem"][aria-label="' + name + '"]';
-    const clickRow = async name => {
+    const clickRow = async (name, button = 'left') => {
       const selector = row(name) + ' > [data-files-row]';
-      const { x, y } = await evaluate('(() => { const row = ' + query(selector) + '; row.scrollIntoView({ block: "nearest" });' +
-        'const bounds = row.getBoundingClientRect(); return { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 }; })()');
+      await evaluate(query(selector) + '.scrollIntoView({ block: "nearest", behavior: "instant" })');
+      const { x, y } = await until(() => evaluate('(() => { const row = ' + query(selector) + '; const bounds = row.getBoundingClientRect();' +
+        'const x = bounds.x + bounds.width / 2, y = bounds.y + bounds.height / 2; return row.contains(document.elementFromPoint(x, y)) && {x,y}; })()'), 'pointer target for ' + name);
       await cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
-      await cdp('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 });
-      await cdp('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 });
+      await cdp('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button, clickCount: 1 });
+      await cdp('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button, clickCount: 1 });
     };
     const button = name => 'button[aria-label="' + name + '"]';
-    const textButton = text => evaluate('[...document.querySelectorAll("button")].find(button => button.textContent.trim() === ' + JSON.stringify(text) + ').click()');
-    const menu = name => evaluate('[...document.querySelectorAll("[role=menuitem]")].find(item => item.textContent.trim() === ' + JSON.stringify(name) + ').click()');
-    const key = async name => {
-      const code = { ArrowUp: 38, ArrowDown: 40, ArrowLeft: 37, ArrowRight: 39, Home: 36, End: 35, Enter: 13, Escape: 27 }[name];
-      await cdp('Input.dispatchKeyEvent', { type: 'keyDown', key: name, code: name, windowsVirtualKeyCode: code });
-      await cdp('Input.dispatchKeyEvent', { type: 'keyUp', key: name, code: name, windowsVirtualKeyCode: code });
+    const textButton = text => evaluate('[...document.querySelectorAll("button")].find(button => button.getClientRects().length && button.textContent.trim() === ' + JSON.stringify(text) + ').click()');
+    const menuItem = name => '[...document.querySelectorAll("[role=menuitem]")].find(item => item.getClientRects().length && item.textContent.trim() === ' + JSON.stringify(name) + ')';
+    const menu = async name => {
+      await until(() => evaluate('!!' + menuItem(name)), name);
+      await evaluate(menuItem(name) + '.click()');
+    };
+    const key = async (name, modifiers = 0) => {
+      const code = { ArrowUp: 38, ArrowDown: 40, ArrowLeft: 37, ArrowRight: 39, Home: 36, End: 35, Enter: 13, Escape: 27, F10: 121 }[name];
+      await cdp('Input.dispatchKeyEvent', { type: 'keyDown', key: name, code: name, windowsVirtualKeyCode: code, modifiers });
+      await cdp('Input.dispatchKeyEvent', { type: 'keyUp', key: name, code: name, windowsVirtualKeyCode: code, modifiers });
     };
     const resize = (width, height) => execFileSync('powershell.exe', ['-NoProfile', '-Command', [
       'Add-Type \'using System; using System.Runtime.InteropServices; public static class Native { [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr w, int x, int y, int width, int height, bool repaint); }\'',
@@ -131,6 +136,10 @@ async function main() {
     fs.mkdirSync(path.join(first, 'OrdinaryMarker', 'OrdinaryChild'), { recursive: true });
     fs.writeFileSync(path.join(first, 'OrdinaryMarker', 'project.sqlite'), 'Ordinary file');
     fs.writeFileSync(path.join(first, 'OrdinaryMarker', 'OrdinaryChild', 'ordinary-child.txt'), '');
+    const localCsv = path.join(first, 'OrdinaryMarker', 'OrdinaryChild', 'local-registry.csv');
+    const externalCsv = path.join(directory, 'external-registry.csv');
+    fs.writeFileSync(localCsv, 'local_measure,crop\n711,wheat\n');
+    fs.writeFileSync(externalCsv, 'external_measure,crop\n832,barley\n');
     fs.writeFileSync(path.join(second, 'only-project-b.txt'), '');
     for (let i = 0; i < 205; i++) fs.writeFileSync(path.join(first, 'Large', 'file-' + String(i).padStart(3, '0') + '.csv'), '');
     for (let i = 0; i < 5001; i++) fs.writeFileSync(path.join(first, 'Oversize', String(i)), '');
@@ -155,6 +164,7 @@ async function main() {
     } catch (error) {
       throw Error(error.message + '\n' + await evaluate('document.body.innerText'));
     }
+    assert.equal(await evaluate('!!' + query(button('Open Data Explorer'))), false, 'Data Explorer uses the tool picker');
     await click(button('Show inspector'));
     await textButton('Files');
     await waitFor(row('Deep'));
@@ -211,6 +221,85 @@ async function main() {
     await waitFor(row('OrdinaryChild'));
     await clickRow('OrdinaryChild');
     await waitFor(row('ordinary-child.txt'));
+    await waitFor(row('local-registry.csv'));
+    const toolTab = name => '[role="tab"][aria-label="' + name + '"]';
+    const showTool = async name => {
+      await waitFor(toolTab(name));
+      await click(toolTab(name));
+    };
+    const registry = () => evaluate('window.__TAURI_INTERNALS__.invoke("list_datasets")');
+    assert.deepEqual(await registry(), [], 'discovering a CSV in Files does not register it');
+    await clickRow('local-registry.csv', 'right');
+    await until(() => evaluate('!!' + menuItem('Register as source')), 'Files registration action');
+    await evaluate(menuItem('Register as source') + '.focus()');
+    await key('Enter');
+    const firstRegistration = await until(async () => (await registry()).find(source => source.name === 'local-registry.csv'), 'registered project CSV');
+    await waitFor(toolTab('Data Explorer') + '[aria-selected="true"]');
+    await showTool('Files');
+    await waitFor(row('local-registry.csv') + ' [data-files-registered]');
+    await evaluate('document.querySelector("[role=tree]").focus()');
+    await key('Home');
+    for (let step = 0; step < 80; step++) {
+      const active = await evaluate('document.getElementById(document.querySelector("[role=tree]").getAttribute("aria-activedescendant"))?.getAttribute("aria-label")');
+      if (active === 'local-registry.csv') break;
+      await key('ArrowDown');
+    }
+    assert.equal(await evaluate('document.getElementById(document.querySelector("[role=tree]").getAttribute("aria-activedescendant"))?.getAttribute("aria-label")'), 'local-registry.csv');
+    await key('F10', 8);
+    await until(() => evaluate('!!' + menuItem('View registered source')), 'registered Files action');
+    assert.equal(await evaluate('!!' + menuItem('Register as source')), false, 'registered row offers access without re-registration');
+    await menu('View registered source');
+    await showTool('Data Explorer');
+    await waitFor(button('local-registry.csv'));
+    const origin = name => evaluate(query(button(name)) + '.closest("[data-slot=item]").textContent');
+    assert.match(await origin('local-registry.csv'), /Project-local/);
+    await evaluate(query(button('local-registry.csv')) + '.focus()');
+    await key('Enter');
+    await waitForText('local_measure');
+    await textButton('Open preview');
+    await waitForText('wheat');
+
+    await evaluate('filesTest.path = ' + JSON.stringify(externalCsv));
+    await click(button('Add CSV source'));
+    await until(async () => (await registry()).find(source => source.name === 'external-registry.csv'), 'external CSV registration');
+    await waitFor(button('external-registry.csv'));
+    assert.match(await origin('external-registry.csv'), /External/);
+    await evaluate('filesTest.path = ' + JSON.stringify(localCsv));
+    await waitFor(button('Add CSV source') + ':enabled');
+    await click(button('Add CSV source'));
+    const duplicateNotice = /already registered/i;
+    await until(() => evaluate(duplicateNotice + '.test(document.body.innerText)'), 'duplicate registration feedback');
+    assert.equal(await evaluate(duplicateNotice + '.test(document.querySelector(".error-banner")?.innerText ?? "")'), false, 'source errors stay in Data Explorer');
+    assert.equal(await evaluate('(() => { const label = document.querySelector(".notebook-tool-tabs [data-active] span"); return label.scrollWidth <= label.clientWidth; })()'), true, 'the active label fits with two tabs');
+    const registeredSources = await registry();
+    assert.equal(registeredSources.length, 2);
+    assert.equal(registeredSources.find(source => source.name === 'local-registry.csv').id, firstRegistration.id);
+    assert.equal(registeredSources.find(source => source.name === 'local-registry.csv').fingerprint, firstRegistration.fingerprint);
+    if (process.env.DATAFORGE_FILES_SCREENSHOT) {
+      const capture = await cdp('Page.captureScreenshot', { format: 'png' });
+      fs.writeFileSync(process.env.DATAFORGE_FILES_SCREENSHOT.replace(/\.png$/, '-explorer.png'), Buffer.from(capture.data, 'base64'));
+    }
+
+    const search = 'input[aria-label="Search sources"]';
+    await waitFor(search);
+    await evaluate(query(search) + '.focus()');
+    await cdp('Input.insertText', { text: 'external-registry' });
+    await until(() => evaluate('!' + query(button('local-registry.csv'))), 'source search filters project-local CSV');
+    await evaluate(query(button('external-registry.csv')) + '.focus()');
+    await key('Enter');
+    await waitForText('external_measure');
+    fs.renameSync(externalCsv, externalCsv + '.moved');
+    await waitFor(button('Refresh source status') + ':enabled');
+    await click(button('Refresh source status'));
+    await until(async () => (await origin('external-registry.csv')).includes('Missing'), 'missing source status');
+    for (const tool of ['Audit', 'Plan']) {
+      await click(button('Open sidebar tool'));
+      await menu(tool);
+      await waitFor(toolTab(tool));
+    }
+    await showTool('Data Explorer');
+    assert.equal(await evaluate('(() => { const bar = document.querySelector(".notebook-tool-bar"); return bar.scrollWidth <= bar.clientWidth; })()'), true, 'four tabs retain room for the picker and close control');
+    await showTool('Files');
     await click(button('Collapse all folders'));
     assert.equal(await evaluate('!!' + query(row(longName))), false);
     await clickRow('Empty');
@@ -243,7 +332,7 @@ async function main() {
     assert.equal(await evaluate('!!' + query(row('file-200.csv'))), false);
     await textButton('Load more');
     await waitFor(row('file-204.csv'));
-    assert.equal(await evaluate('(() => { const view = document.querySelector("[data-slot=scroll-area-viewport]"); return view.scrollHeight > view.clientHeight; })()'), true);
+    assert.equal(await evaluate('(() => { const view = document.querySelector(".project-files [data-slot=scroll-area-viewport]"); return view.scrollHeight > view.clientHeight; })()'), true);
     await clickRow('Oversize');
     await waitForText('5,000-entry limit');
     await clickRow('Deferred');
@@ -252,6 +341,7 @@ async function main() {
     await click(button('Open project'));
     await waitFor(button('Switch project: Files B'));
     await waitFor(row('only-project-b.txt'));
+    assert.deepEqual(await registry(), [], 'registrations are scoped to the original project');
     await evaluate('filesTest.release()');
     await sleep(100);
     assert.equal(await evaluate('!!' + query(row('old-response.txt'))), false);
@@ -317,6 +407,17 @@ async function main() {
     await key('Escape');
     await until(() => evaluate('!document.querySelector("[role=dialog]")'), 'Files dialog dismissal');
     await until(() => evaluate('document.activeElement.getAttribute("aria-label") === "Open sidebar tool"'), 'tool picker focus restoration');
+    await click(button('Open sidebar tool'));
+    await menu('Data Explorer');
+    await waitFor('[role="dialog"] ' + button('Add CSV source'));
+    assert.equal(await evaluate('!!' + query('[role="dialog"] ' + button('local-registry.csv'))), false, 'narrow explorer has no stale project data');
+    if (process.env.DATAFORGE_FILES_SCREENSHOT) {
+      const capture = await cdp('Page.captureScreenshot', { format: 'png' });
+      fs.writeFileSync(process.env.DATAFORGE_FILES_SCREENSHOT.replace(/\.png$/, '-explorer-narrow.png'), Buffer.from(capture.data, 'base64'));
+    }
+    await evaluate(query('[role="dialog"] ' + search) + '.focus()');
+    await key('Escape');
+    await until(() => evaluate('!document.querySelector("[role=dialog]")'), 'Data Explorer dialog dismissal');
     console.log('Packaged Windows viewport widths:', normalWidth, narrowWidth, await evaluate('navigator.userAgent'));
     console.log('Project Files native checks passed.');
   } finally {

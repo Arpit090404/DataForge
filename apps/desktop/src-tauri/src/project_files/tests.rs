@@ -467,3 +467,113 @@ fn switching_projects_rejects_old_scopes_without_changing_registered_sources() {
     }));
     assert_eq!(late.unwrap_err().code, "project_closed");
 }
+
+#[test]
+fn registers_only_current_confined_csv_handles_in_the_existing_registry() {
+    let parent = Fixture::new();
+    let state = crate::create_project_inner("scope", parent.0.to_str().unwrap()).unwrap();
+    let root = std::path::Path::new(&state.project.path);
+    let directory = root.join("Sources");
+    fs::create_dir(&directory).unwrap();
+    let csv = directory.join("données.csv");
+    fs::write(&csv, b"item,value\none,2\n").unwrap();
+    fs::write(directory.join("malformed.csv"), b"one,two\none\n").unwrap();
+    fs::write(directory.join("replace.csv"), b"a\n1\n").unwrap();
+    fs::write(directory.join("unsupported.txt"), b"ordinary").unwrap();
+    let session = crate::attach_project_session(&state);
+    let workspace = session.files().unwrap().as_ref().unwrap();
+    let info = workspace.info().unwrap();
+    let root_page = workspace
+        .list(&session, &info.scope, info.root, None)
+        .unwrap();
+    let folder = entry(&root_page, "Sources").entry.clone().unwrap();
+    let children = workspace.list(&session, &info.scope, folder, None).unwrap();
+    let file = |name| entry(&children, name).entry.clone().unwrap();
+    let valid = file("données.csv");
+    let (pins, _) = workspace
+        .handles_for(&valid.relative_path, false, true)
+        .unwrap();
+    assert!(fs::OpenOptions::new().write(true).open(&csv).is_err());
+    assert!(fs::rename(&csv, directory.join("renamed.csv")).is_err());
+    assert!(fs::rename(&directory, root.join("renamed")).is_err());
+    drop(pins);
+
+    let registered = workspace
+        .register_source(&session, &info.scope, valid.clone())
+        .unwrap();
+    assert_eq!(
+        registered.project_relative_path.as_ref().unwrap(),
+        &["Sources", "données.csv"]
+    );
+    assert_eq!(registered.fingerprint, crate::hash_file(&csv).unwrap());
+    assert_eq!(
+        crate::inspect_csv_inner(root, &registered.id, 1)
+            .unwrap()
+            .dataset
+            .id,
+        registered.id
+    );
+    assert_eq!(
+        workspace
+            .register_source(&session, &info.scope, valid.clone())
+            .unwrap_err()
+            .code,
+        "duplicate_dataset"
+    );
+    assert_eq!(
+        crate::register_csv_inner(root, csv.to_str().unwrap())
+            .unwrap_err()
+            .code,
+        "duplicate_dataset"
+    );
+    assert_eq!(
+        workspace
+            .register_source(&session, &info.scope, file("malformed.csv"))
+            .unwrap_err()
+            .code,
+        "malformed_csv"
+    );
+    assert_eq!(
+        workspace
+            .register_source(&session, &info.scope, file("unsupported.txt"))
+            .unwrap_err()
+            .code,
+        "unsupported_entry"
+    );
+    fs::rename(directory.join("replace.csv"), directory.join("old.csv")).unwrap();
+    fs::write(directory.join("replace.csv"), b"a\n2\n").unwrap();
+    assert_eq!(
+        workspace
+            .register_source(&session, &info.scope, file("replace.csv"))
+            .unwrap_err()
+            .code,
+        "stale_entry"
+    );
+    assert_eq!(
+        workspace
+            .register_source(&session, &info.scope, fake(&["..", "outside.csv"]))
+            .unwrap_err()
+            .code,
+        "invalid_path"
+    );
+
+    fs::write(&csv, b"item,value\nnew,3\n").unwrap();
+    let reopened = crate::open_project_inner(&state.project.path).unwrap();
+    assert_eq!(reopened.datasets.len(), 1);
+    assert_eq!(reopened.datasets[0].id, registered.id);
+    assert_eq!(reopened.datasets[0].fingerprint, registered.fingerprint);
+    assert_eq!(
+        reopened.datasets[0].project_relative_path,
+        registered.project_relative_path
+    );
+    assert_eq!(reopened.datasets[0].status, "changed");
+    let reopened_session = crate::attach_project_session(&reopened);
+    let reopened_workspace = reopened_session.files().unwrap().as_ref().unwrap();
+    assert_eq!(
+        reopened_workspace
+            .register_source(&reopened_session, &info.scope, valid)
+            .unwrap_err()
+            .code,
+        "project_closed"
+    );
+}

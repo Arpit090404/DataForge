@@ -54,7 +54,7 @@ fn dataset_record(conn: &Connection, id: &str) -> Result<Option<Dataset>> {
     let Some((name, path, size_bytes, modified, fingerprint, registered_at)) = row else { return Ok(None) };
     let status = source_file_status(Path::new(&path), size_bytes, &modified, &fingerprint);
     Ok(Some(Dataset { id: id.into(), name, path: String::new(), size_bytes, registered_at, fingerprint,
-        status: status.into() }))
+        status: status.into(), project_relative_path: None }))
 }
 
 fn schema(conn: &Connection, id: &str, fingerprint: &str, limitations: &mut Vec<&'static str>) -> Result<Option<Value>> {

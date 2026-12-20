@@ -166,7 +166,27 @@ fn open_child_raw(
 pub(super) fn child(parent: &File, name: &str, list: bool) -> Result<File> {
     let access = FILE_READ_ATTRIBUTES | if list { FILE_LIST_DIRECTORY } else { 0 };
     let options = if list { FILE_DIRECTORY_FILE } else { 0 };
-    let file = open_child_raw(parent, name, access, options, SHARE).map_err(io_error)?;
+    verified_child(parent, name, access, options, SHARE)
+}
+
+pub(super) fn source_child(parent: &File, name: &str) -> Result<File> {
+    verified_child(
+        parent,
+        name,
+        FILE_READ_ATTRIBUTES | FILE_READ_DATA,
+        0,
+        FILE_SHARE_READ,
+    )
+}
+
+fn verified_child(
+    parent: &File,
+    name: &str,
+    access: u32,
+    options: u32,
+    share: u32,
+) -> Result<File> {
+    let file = open_child_raw(parent, name, access, options, share).map_err(io_error)?;
     if attributes(&file)? & REPARSE != 0 {
         return Err(files_error("reparse_point"));
     }
