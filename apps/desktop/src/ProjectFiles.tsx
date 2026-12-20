@@ -1,14 +1,22 @@
-import { ChevronRight, ChevronsUp, File, FileCode2, FileImage, FileSpreadsheet, FileText, Folder, FolderOpen, Link2Off, RefreshCw } from 'lucide-react';
+import { ChevronRight, ChevronsUp, CircleCheck, Database, File, FileCode2, FileImage, FilePlus2, FileSpreadsheet, FileText, Folder, FolderOpen, Link2Off, RefreshCw } from 'lucide-react';
 import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react';
 import { Button, IconButton } from './components/ui/button';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from './components/ui/collapsible';
+import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from './components/ui/context-menu';
 import { ScrollArea } from './components/ui/scroll-area';
 import { Spinner } from './components/ui/spinner';
 import { Tooltip, TooltipContent, TooltipTrigger } from './components/ui/tooltip';
 import { entryKey, rootKey, type EntryRef, type FileEntry, type useProjectFiles } from './useProjectFiles';
 
 type Model = ReturnType<typeof useProjectFiles>;
-type Tree = { model: Model; active: boolean; focused?: string; focus: (id: string) => void };
+type SourceActions = {
+  registered: ReadonlyMap<string, string>;
+  busy: boolean;
+  error: string | null;
+  onRegister: (entry: EntryRef) => void;
+  onView: (id: string) => void;
+};
+type Tree = { model: Model; active: boolean; focused?: string; focus: (id: string) => void; sources: SourceActions };
 const reasonLabels: Record<string, string> = {
   access_denied: 'Access denied',
   hard_link: 'Hard link unavailable',
@@ -87,18 +95,25 @@ function FileRow({ tree, entry, level }: { tree: Tree; entry: FileEntry; level: 
   const expanded = !!folder && tree.model.expanded.has(folder);
   const reason = entry.kind.type === 'unavailable' ? reasonLabels[entry.kind.reason] ?? 'Entry unavailable' : undefined;
   const Icon = folder ? (expanded ? FolderOpen : Folder) : reason ? Link2Off : fileIcon(entry.name);
+  const eligible = reference && kind === 'file' && /\.csv$/i.test(entry.name);
+  const registered = eligible ? tree.sources.registered.get(JSON.stringify(reference.relative_path)) : undefined;
   const row = <Button size="small" variant="ghost" tabIndex={-1} data-files-row
     className="project-files-row" style={indent(level)} onMouseDown={event => event.preventDefault()}
     onClick={() => { tree.focus(id); if (reference) tree.model.select(reference, kind === 'directory'); }}>
     <ChevronRight aria-hidden="true" className={folder ? 'project-files-chevron' : 'invisible'}/>
     <Icon aria-hidden="true"/><span className="project-files-name">{entry.name}</span>
+    {registered && <span data-files-registered className="project-files-registered">
+      <CircleCheck aria-hidden="true"/><span id={id + '-registered'} className="sr-only">Registered source</span>
+    </span>}
   </Button>;
   const tooltip = (trigger: typeof row) => <Tooltip>
-    <TooltipTrigger render={trigger}/><TooltipContent>{reason ? <>{entry.name} · {reason}</> : entry.name}</TooltipContent>
+    <TooltipTrigger render={trigger}/><TooltipContent>{reason ? <>{entry.name} · {reason}</>
+      : registered ? <>{entry.name} · Registered source</> : entry.name}</TooltipContent>
   </Tooltip>;
   const item = {
     id, role: 'treeitem', 'aria-label': reason ? entry.name + ', ' + reason : entry.name, 'aria-level': level,
     'aria-selected': reference ? selected : undefined, 'aria-disabled': reason ? true : undefined,
+    'aria-describedby': registered ? id + '-registered' : undefined,
     'data-files-focused': id === tree.focused ? '' : undefined,
   } as const;
   if (folder && reference) {
@@ -110,14 +125,28 @@ function FileRow({ tree, entry, level }: { tree: Tree; entry: FileEntry; level: 
       </CollapsibleContent>
     </Collapsible>;
   }
+  if (eligible) {
+    return <div {...item}>
+      <ContextMenu>
+        {tooltip(<ContextMenuTrigger render={row} data-files-menu onContextMenu={event => {
+          event.stopPropagation();
+          tree.focus(id);
+        }}/>)}
+        <ContextMenuContent>
+          {registered ? <ContextMenuItem onClick={() => tree.sources.onView(registered)}><Database aria-hidden="true"/>View registered source</ContextMenuItem>
+            : <ContextMenuItem disabled={tree.sources.busy} onClick={() => tree.sources.onRegister(reference)}><FilePlus2 aria-hidden="true"/>Register as source</ContextMenuItem>}
+        </ContextMenuContent>
+      </ContextMenu>
+    </div>;
+  }
   return <div {...item}>{tooltip(row)}</div>;
 }
 
-export function ProjectFiles({ model, projectName, active }: { model: Model; projectName?: string; active: boolean }) {
+export function ProjectFiles({ model, projectName, active, sources }: { model: Model; projectName?: string; active: boolean; sources: SourceActions }) {
   const treeRef = useRef<HTMLDivElement>(null);
   const [focused, setFocused] = useState<string>();
   const focus = (id: string) => { setFocused(id); treeRef.current?.focus({ preventScroll: true }); };
-  const tree = { model, active, focused, focus };
+  const tree = { model, active, focused, focus, sources };
 
   useLayoutEffect(() => {
     const root = treeRef.current;
@@ -129,6 +158,17 @@ export function ProjectFiles({ model, projectName, active }: { model: Model; pro
   });
 
   function navigate(event: KeyboardEvent<HTMLDivElement>) {
+    if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+      const trigger = focused && document.getElementById(focused)?.querySelector<HTMLElement>(':scope > [data-files-menu]');
+      if (trigger) {
+        event.preventDefault();
+        event.stopPropagation();
+        const bounds = trigger.getBoundingClientRect();
+        trigger.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true,
+          button: 2, clientX: bounds.left + bounds.width / 2, clientY: bounds.bottom }));
+      }
+      return;
+    }
     if (event.altKey || event.ctrlKey || event.metaKey || !['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'Enter', ' '].includes(event.key)) return;
     const items = [...event.currentTarget.querySelectorAll<HTMLElement>('[role="treeitem"]')];
     if (!items.length) return;
@@ -167,6 +207,7 @@ export function ProjectFiles({ model, projectName, active }: { model: Model; pro
       <IconButton label="Refresh files" disabled={!projectName} onClick={model.refresh}><RefreshCw aria-hidden="true"/></IconButton>
       <IconButton label="Collapse all folders" disabled={!model.expanded.size} onClick={model.collapseAll}><ChevronsUp aria-hidden="true"/></IconButton>
     </div>
+    {sources.error && <p className="project-files-status inline-error" role="alert">{sources.error}</p>}
     <ScrollArea className="project-files-scroll">
       {projectName && model.root ?
         <div role="tree" aria-label="Project files" tabIndex={0} aria-activedescendant={focused}

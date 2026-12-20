@@ -24,12 +24,13 @@ import NotebookSessionResults from './NotebookSessionResults';
 import AIProvidersSettings from './AIProvidersSettings';
 import { startCodexCapabilityRefresh } from './codexCapabilities';
 import { ProjectFiles } from './ProjectFiles';
-import { useProjectFiles } from './useProjectFiles';
+import { DataExplorer } from './DataExplorer';
+import { useProjectFiles, type EntryRef } from './useProjectFiles';
 import {
   Activity, Archive, ArrowRight, Download,
   ChevronDown, CircleAlert, ClipboardCheck, Database, FilePlus2, FileSpreadsheet, FolderOpen, FolderTree,
   LayoutDashboard, ListChecks, MessageSquare, NotebookPen, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen,
-  Plus, RefreshCw, Settings2, Table2, X, Minus, Square, Copy, Trash2,
+  Plus, RefreshCw, Settings2, Table2, X, Minus, Square, Copy,
 } from 'lucide-react';
 
 type Mode = 'Chat' | 'Notebook' | 'Dashboard';
@@ -47,7 +48,7 @@ const inspectorTools = [
 type InspectorTool = (typeof inspectorTools)[number]['id'];
 type Status = 'ready' | 'missing' | 'changed';
 type Project = { id: string; name: string; path: string; created_at: string };
-type Dataset = { id: string; name: string; path: string; size_bytes: number; registered_at: string; fingerprint: string; status: Status };
+type Dataset = { id: string; name: string; path: string; size_bytes: number; registered_at: string; fingerprint: string; status: Status; project_relative_path?: string[] | null };
 type ColumnProfile = { name: string; data_type: 'text' | 'integer' | 'decimal' | 'boolean'; null_count: number; distinct_count: number; distinct_exact: boolean; min: number | null; max: number | null; mean: number | null; median: number | null };
 type Inspection = { dataset: Dataset; columns: ColumnProfile[]; rows: (string | null)[][]; row_count: number | null; row_count_exact: boolean; preview_truncated: boolean; scanned_rows: number };
 type ProjectState = { project: Project; datasets: Dataset[] };
@@ -155,9 +156,13 @@ export default function App() {
   const [resultTarget, setResultTarget] = useState<{ serial: number; id: string } | null>(null);
   const [sidebarSearch, setSidebarSearch] = useState('');
   const [dataDialogOpen, setDataDialogOpen] = useState(false);
+  const [sourceSearch, setSourceSearch] = useState('');
+  const [sourceError, setSourceError] = useState<string | null>(null);
+  const [fileSourceError, setFileSourceError] = useState<string | null>(null);
   const [filesDialogOpen, setFilesDialogOpen] = useState(false);
   const narrowToolsTrigger = useRef<HTMLButtonElement>(null);
   const filesDialogClose = useRef<HTMLButtonElement>(null);
+  const dataDialogClose = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     const warn = (event: BeforeUnloadEvent) => { if (notebookDirty) { event.preventDefault(); event.returnValue = ''; } };
     window.addEventListener('beforeunload', warn);
@@ -169,7 +174,7 @@ export default function App() {
   const inspectorTool = inspectorToolsState.selected;
   const [auditInspectorTarget, setAuditInspectorTarget] = useState<HTMLDivElement | null>(null);
   const inspectorCanShow = useSyncExternalStore(subscribeInspectorWidth, inspectorFits);
-  useEffect(() => { if (inspectorCanShow) setFilesDialogOpen(false); }, [inspectorCanShow]);
+  useEffect(() => { if (inspectorCanShow) { setFilesDialogOpen(false); setDataDialogOpen(false); } }, [inspectorCanShow]);
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [maximized, setMaximized] = useState(false);
   const [pendingClose, setPendingClose] = useState(false);
@@ -224,16 +229,22 @@ export default function App() {
   }, [plans.activeEntry]);
   useEffect(() => { setPlanTarget(undefined); setPlanAction(undefined); setPlanRequest(undefined); }, [chat.active?.id, projectSession]);
   const requestSerial = useRef(0);
+  const sourceSession = useRef(0);
   const selected = datasets.find(item => item.id === selectedId) ?? null;
 
   function activate(state: ProjectState) {
     requestSerial.current += 1;
+    sourceSession.current += 1;
     setNotebookDirty(false);
     waitingForPlan.current.clear();
     setProjectSession(value => value + 1);
     setAuditReportOpen(false);
     setResultRevision(0);
     setSidebarSearch('');
+    setSourceSearch('');
+    setSourceError(null);
+    setFileSourceError(null);
+    setPendingSource(null);
     setResultTarget(null);
     setDataDialogOpen(false);
     if (!inspectorCanShow) setFilesDialogOpen(false);
@@ -278,62 +289,74 @@ export default function App() {
 
   async function refreshDatasets() {
     if (!project) return;
-    setBusy('Checking sources'); setError(null);
+    const session = sourceSession.current;
+    const selection = requestSerial.current;
+    setBusy('Checking sources'); setSourceError(null);
     try {
       const next = await invoke<Dataset[]>('list_datasets');
+      if (session !== sourceSession.current) return;
       setDatasets(next);
-      if (selectedId) {
+      if (selectedId && selection === requestSerial.current) {
         const item = next.find(dataset => dataset.id === selectedId);
-        if (item?.status !== 'ready') { requestSerial.current += 1; setInspection(null); }
+        if (item?.status !== 'ready') setInspection(null);
       }
-    } catch (e) { setError(errorMessage(e)); }
-    finally { setBusy(null); }
+    } catch (e) { if (session === sourceSession.current) setSourceError(errorMessage(e)); }
+    finally { if (session === sourceSession.current && selection === requestSerial.current) setBusy(null); }
   }
 
-  async function registerCsv() {
+  async function registerCsv(fromExplorer = false) {
     if (!project) return;
-    setError(null);
+    const session = sourceSession.current;
+    const reportError = fromExplorer ? setSourceError : setError;
+    reportError(null);
     try {
       const path = await open({ multiple: false, filters: [{ name: 'CSV files', extensions: ['csv'] }], title: 'Choose a CSV file' });
-      if (typeof path !== 'string') return;
+      if (typeof path !== 'string' || session !== sourceSession.current) return;
       setBusy('Registering source');
-      const dataset = await invoke<Dataset>('register_csv', { path });
-      const next = await invoke<Dataset[]>('list_datasets');
-      setDatasets(next);
-      setDataDialogOpen(false);
-      await selectDataset(dataset.id);
-    } catch (e) { setError(errorMessage(e)); }
-    finally { setBusy(null); }
+      const dataset = await invoke<Dataset>('register_csv', { path, projectId: project.id });
+      if (session !== sourceSession.current) return;
+      setDatasets(current => current.some(item => item.id === dataset.id) ? current : [...current, dataset]);
+      if (!fromExplorer) setDataDialogOpen(false);
+      setSourceSearch('');
+      await selectDataset(dataset.id, fromExplorer);
+    } catch (e) { if (session === sourceSession.current) reportError(errorMessage(e)); }
+    finally { if (session === sourceSession.current) setBusy(null); }
   }
 
   async function removeSource() {
     if (!pendingSource || !project) return;
+    const session = sourceSession.current;
     const id = pendingSource.id;
-    setBusy('Removing source'); setError(null);
+    setBusy('Removing source'); setSourceError(null);
     try {
       await invoke('unregister_source_v1', { datasetId: id });
+      if (session !== sourceSession.current) return;
       setDatasets(current => current.filter(item => item.id !== id));
       if (selectedId === id) { requestSerial.current += 1; setSelectedId(null); setInspection(null); setInspectedExecution(null); }
       setPendingSource(null);
-    } catch (e) { setError(errorMessage(e)); setPendingSource(null); }
-    finally { setBusy(null); }
+    } catch (e) { if (session === sourceSession.current) { setSourceError(errorMessage(e)); setPendingSource(null); } }
+    finally { if (session === sourceSession.current) setBusy(null); }
   }
 
   async function selectDataset(id: string, keepMode = false) {
     const serial = ++requestSerial.current;
     if (!keepMode) setMode('Chat');
-    setSelectedId(id); setInspection(null); setInspectedExecution(null); setError(null);
+    setSelectedId(id); setInspection(null); setInspectedExecution(null); setError(null); setSourceError(null);
     setBusy('Reading CSV');
     try {
       const result = await invoke<Inspection>('inspect_csv', { datasetId: id, limit: 100 });
       if (serial === requestSerial.current) {
         setInspection(result);
-        setDatasets(previous => previous.map(item => item.id === id ? result.dataset : item));
+        setDatasets(previous => previous.map(item => item.id === id ? { ...item, ...result.dataset,
+          project_relative_path: result.dataset.project_relative_path ?? item.project_relative_path } : item));
       }
     } catch (e) {
       if (serial === requestSerial.current) {
-        setError(errorMessage(e));
-        try { setDatasets(await invoke<Dataset[]>('list_datasets')); } catch { /* The first error is more useful. */ }
+        (keepMode ? setSourceError : setError)(errorMessage(e));
+        try {
+          const next = await invoke<Dataset[]>('list_datasets');
+          if (serial === requestSerial.current) setDatasets(next);
+        } catch { /* The first error is more useful. */ }
       }
     } finally { if (serial === requestSerial.current) setBusy(null); }
   }
@@ -376,43 +399,70 @@ export default function App() {
   const inspectorAvailable = inspectorCanShow && !auditInspectorHidden;
   const inspectorVisible = inspectorAvailable && inspectorOpen;
   function openDataExplorer() {
-    if (inspectorCanShow) openInspectorTool('data');
-    else setDataDialogOpen(true);
+    openInspectorTool('data');
+    if (!inspectorCanShow) {
+      setFilesDialogOpen(false);
+      setDataDialogOpen(true);
+    }
   }
   function openFiles() {
     openInspectorTool('files');
-    if (!inspectorCanShow) setFilesDialogOpen(true);
+    if (!inspectorCanShow) {
+      setDataDialogOpen(false);
+      setFilesDialogOpen(true);
+    }
   }
   const filesInDialog = !inspectorCanShow && filesDialogOpen;
   const filesModel = useProjectFiles(project?.id, projectSession, inspectorToolsState.open.includes('files'));
+  const filesSources = new Map(datasets.flatMap(source => source.project_relative_path
+    ? [[JSON.stringify(source.project_relative_path), source.id] as const] : []));
+  function openRegisteredSource(id: string) {
+    setSourceSearch('');
+    openDataExplorer();
+    void selectDataset(id, true);
+  }
+  async function registerFile(entry: EntryRef) {
+    const scope = filesModel.scope;
+    if (!scope || busy) return;
+    const session = sourceSession.current;
+    setFileSourceError(null);
+    setBusy('Registering source');
+    try {
+      const source = await invoke<Dataset>('files_register_source_v1', { scope, entry });
+      if (session !== sourceSession.current) return;
+      setDatasets(current => current.some(item => item.id === source.id) ? current : [...current, source]);
+      setSourceSearch('');
+      openDataExplorer();
+      await selectDataset(source.id, true);
+    } catch (cause) {
+      if (session === sourceSession.current) setFileSourceError(errorMessage(cause));
+    } finally {
+      if (session === sourceSession.current) setBusy(null);
+    }
+  }
+
+  const filesSourceActions = {
+    registered: filesSources, busy: !!busy, error: fileSourceError,
+    onRegister: (entry: EntryRef) => void registerFile(entry), onView: openRegisteredSource,
+  };
 
   function openSessionResult(id: string) {
     setResultTarget(previous => ({ serial: (previous?.serial ?? 0) + 1, id }));
     openDataExplorer();
   }
 
-  const dataExplorer = <div className="data-explorer-content">
-    <div className="audit-source-picker">
-      <div className="data-explorer-source-heading">
-        <h3>Registered sources</h3>
-        <IconButton label="Add CSV source" disabled={!project || !!busy} onClick={() => void registerCsv()}><FilePlus2 aria-hidden="true"/></IconButton>
-        <IconButton label="Refresh source status" disabled={!project || !!busy} onClick={() => void refreshDatasets()}><RefreshCw aria-hidden="true"/></IconButton>
-      </div>
-      <Select aria-label="Explorer source" value={selectedId ?? ''} disabled={!project || !!busy} onChange={event => {
-        if (event.target.value) void selectDataset(event.target.value, true);
-        else { requestSerial.current++; setSelectedId(null); setInspection(null); setBusy(null); }
-      }}><option value="">{datasets.length ? 'Select a source' : 'No registered sources'}</option>{datasets.map(dataset => <option key={dataset.id} value={dataset.id}>{dataset.name}</option>)}</Select>
-      {selected && <div className="data-explorer-source-actions">
-        <Button variant="ghost" size="small" disabled={!!busy} onClick={() => { setDataDialogOpen(false); void selectDataset(selected.id); }}>Open preview</Button>
-        <IconButton label="Remove source from project" disabled={!!busy} onClick={() => setPendingSource(selected)}><Trash2 aria-hidden="true"/></IconButton>
-      </div>}
-    </div>
+  const dataExplorer = <DataExplorer projectOpen={!!project} sources={datasets} selected={selected}
+    busy={busy} error={sourceError} search={sourceSearch} onSearch={setSourceSearch}
+    onAdd={() => void registerCsv(true)} onRefresh={() => void refreshDatasets()}
+    onSelect={source => void selectDataset(source.id, true)}
+    onPreview={source => { setDataDialogOpen(false); void selectDataset(source.id); }}
+    onRemove={setPendingSource}>
     <SidebarMenu>
       <NotebookSessionResults key={projectSession} projectId={project?.id ?? null} datasets={datasets}
         revision={resultRevision} search="" citationTarget={resultTarget} onReleased={() => setResultRevision(value => value + 1)}/>
     </SidebarMenu>
     {selected && <DatasetInspector dataset={selected} inspection={inspection} execution={inspectedExecution?.dataset_id === selected.id ? inspectedExecution : null}/>}
-  </div>;
+  </DataExplorer>;
 
   const welcome = <Empty className="welcome-state"><EmptyHeader><EmptyMedia variant="icon"><Table2 aria-hidden="true"/></EmptyMedia><EmptyTitle role="heading" aria-level={1}>Start with a project.</EmptyTitle><EmptyDescription>Create a local workspace for your data sources and analysis history. You can add a CSV after the project opens.</EmptyDescription></EmptyHeader><EmptyContent className="welcome-actions"><Button variant="secondary" size="xs" onClick={() => requestProject('new')}><Plus aria-hidden="true"/> Create project</Button><Button variant="secondary" size="xs" onClick={() => requestProject('open')}><FolderOpen aria-hidden="true"/> Open project</Button></EmptyContent></Empty>;
 
@@ -430,7 +480,6 @@ export default function App() {
       <div className="top-actions">
         <IconButton label="New project" onClick={() => requestProject('new')}><Plus size={16}/></IconButton>
         <IconButton label="Open project" onClick={() => requestProject('open')}><FolderOpen size={16}/></IconButton>
-        {project && <IconButton label="Open Data Explorer" onClick={openDataExplorer}><Database aria-hidden="true"/></IconButton>}
         <IconButton label="AI Providers settings" onClick={() => setShowProviders(true)}><Settings2 size={16}/></IconButton>
         {inspectorAvailable ? <IconButton label={inspectorVisible ? 'Hide inspector' : 'Show inspector'} aria-pressed={inspectorVisible} onClick={() => setInspectorOpen(open => !open)}>{inspectorVisible ? <PanelRightClose size={16}/> : <PanelRightOpen size={16}/>}</IconButton> :
           <DropdownMenu>
@@ -485,12 +534,12 @@ export default function App() {
                 setPlanRequest(state && { ...planAction, ...state });
                 if (!state || state.error) setPlanAction(undefined);
               }
-            }} datasets={datasets} onAddSource={datasets.length ? undefined : registerCsv} onNavigateEvidence={navigateEvidence}
+            }} datasets={datasets} onAddSource={datasets.length ? undefined : () => void registerCsv()} onNavigateEvidence={navigateEvidence}
             onNotebookResult={(notebookId, blockId) => { setCitationTarget(previous => ({ serial: (previous?.serial ?? 0) + 1, notebookId, cellId: blockId })); setMode('Notebook'); }}
             onOpenSessionResult={openSessionResult}
             onSessionResultPublished={id => { setResultRevision(value => value + 1); openSessionResult(id); }}/></div></>}</TabsContent>
           <TabsContent value="Notebook" keepMounted className="workspace-panel">{!project ? welcome : <div className="notebook-surface"><NotebookWorkspace key={projectSession} active={mode === 'Notebook'} projectId={project.id} projectName={project.name} citationTarget={citationTarget} auditInspectorTarget={inspectorVisible && inspectorTool === 'audit' ? auditInspectorTarget : null} onShowNotebook={() => setMode('Notebook')} onShowAudit={() => { if (!inspectorCanShow) return false; openInspectorTool('audit'); return true; }} sources={datasets} catalogRevision={resultRevision} auditReportOpen={auditReportOpen} setAuditReportOpen={setAuditReportOpen} onDirtyChange={setNotebookDirty} onResultsChange={() => setResultRevision(value => value + 1)} /></div>}</TabsContent>
-          <TabsContent value="Dashboard" keepMounted className="workspace-panel">{!project ? welcome : <DashboardEmpty onAddSource={registerCsv} hasSources={datasets.length > 0} />}</TabsContent>
+          <TabsContent value="Dashboard" keepMounted className="workspace-panel">{!project ? welcome : <DashboardEmpty onAddSource={() => void registerCsv()} hasSources={datasets.length > 0} />}</TabsContent>
         </div>
       </main>
 
@@ -526,7 +575,7 @@ export default function App() {
             {!dataDialogOpen && dataExplorer}
           </TabsContent>}
           {inspectorToolsState.open.includes('files') && <TabsContent value="files" keepMounted className="audit-inspector-panel project-files-panel">
-            <ProjectFiles key={projectSession} model={filesModel} projectName={project?.name} active={inspectorTool === 'files'}/>
+            <ProjectFiles key={projectSession} model={filesModel} projectName={project?.name} active={inspectorTool === 'files'} sources={filesSourceActions}/>
           </TabsContent>}
           {inspectorToolsState.open.includes('plan') && <TabsContent value="plan" keepMounted className="audit-inspector-panel">
             {chat.active ? <PlanTool key={`${projectSession}/${chat.active.id}`}
@@ -557,16 +606,16 @@ export default function App() {
     </div>
     {showCreate && <ProjectDialog onClose={() => setShowCreate(false)} onCreate={createProject} busy={!!busy}/>}
     {dataDialogOpen && <Dialog open onOpenChange={open => { if (!open) setDataDialogOpen(false); }}>
-      <DialogContent>
+      <DialogContent initialFocus={dataDialogClose} finalFocus={narrowToolsTrigger}>
         <DialogHeader><DialogTitle>Data Explorer</DialogTitle></DialogHeader>
-        <DialogBody>{error && <p className="inline-error" role="alert">{error}</p>}{dataExplorer}</DialogBody>
-        <DialogFooter><Button size="small" onClick={() => setDataDialogOpen(false)}>Close</Button></DialogFooter>
+        <DialogBody>{dataExplorer}</DialogBody>
+        <DialogFooter><Button ref={dataDialogClose} size="small" onClick={() => setDataDialogOpen(false)}>Close</Button></DialogFooter>
       </DialogContent>
     </Dialog>}
     {filesInDialog && <Dialog open onOpenChange={open => { if (!open) setFilesDialogOpen(false); }}>
       <DialogContent className="project-files-dialog" initialFocus={filesDialogClose} finalFocus={narrowToolsTrigger}>
         <DialogHeader><DialogTitle>Files</DialogTitle></DialogHeader>
-        <DialogBody><ProjectFiles key={projectSession} model={filesModel} projectName={project?.name} active/></DialogBody>
+        <DialogBody><ProjectFiles key={projectSession} model={filesModel} projectName={project?.name} active sources={filesSourceActions}/></DialogBody>
         <DialogFooter><Button ref={filesDialogClose} size="small" onClick={() => setFilesDialogOpen(false)}>Close</Button></DialogFooter>
       </DialogContent>
     </Dialog>}

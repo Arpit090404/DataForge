@@ -67,6 +67,7 @@ const styles = fs.readFileSync(path.resolve(__dirname, '../src/styles.css'), 'ut
 assert.match(app, /<NotebookSessionResults key=\{projectSession\}/);
 assert.match(app, /const inspectorAvailable = inspectorCanShow && !auditInspectorHidden/);
 assert.match(app, /<DropdownMenuItem onClick=\{openDataExplorer\}>/);
+assert.doesNotMatch(app, /<IconButton label="Open Data Explorer"/);
 assert.match(app, /const auditInspectorHidden = notebookMode && auditReportOpen && inspectorTool === 'audit'/);
 assert.doesNotMatch(app, /sources-footer|NotebookDataExplorer/);
 assert.match(app, /<InputGroupInput aria-label="Search conversations"/);
@@ -76,7 +77,8 @@ assert.match(app, /<DialogTitle>Data Explorer<\/DialogTitle>/);
 assert.doesNotMatch(app, /sidebarSearchOpen/);
 assert.match(sessionSource, /setSelectedId\(current => current === item.id \? null : item.id\)/);
 assert.match(app, /<SidebarResizeHandle side="right"/);
-assert.match(sessionSource, /<SidebarMenuSub id="session-results-list" className="session-results-list" hidden=\{!expanded\}>/);
+assert.match(sessionSource, /<CollapsibleContent keepMounted render=\{<SidebarMenuSub className="session-results-list"\/>\}>/);
+assert.equal((shell.match(/aria-expanded="false"/g) ?? []).length, 1);
 assert.doesNotMatch(sessionSource, /Popover/);
 assert.match(styles, /\.session-results-list\{[^}]*max-height:calc\(3 \* var\(--space-12\)\);overflow-y:auto/);
 assert.match(styles, /\.session-result-glyph--sql\{color:var\(--color-accent\)\}/);

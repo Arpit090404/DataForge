@@ -114,9 +114,9 @@ The title bar, left sidebar, and central workspace share the darker `--color-app
 
 Notebook boundary Code and Text insertion buttons are 28 px squares with glyphs only; their accessible names identify the insertion position. The first-source welcome action, New Notebook, and the Notebook audit configuration trigger use the 28 px small Button size. The audit trigger uses the white primary variant and matches Run All in height. New Notebook uses the secondary variant, like Open project. The Create project and Open project welcome actions use the same 24 px extra-small secondary Button. Project and audit configuration dialog footers use the 24 px extra-small Button size. Audit history, cell navigation, and run or cancel actions also use the extra-small size.
 
-### Notebook Data Explorer
+### Data Explorer
 
-Data Explorer provides access to registered sources and Session Results for the active project. The title-bar action opens its inspector tab or opens the same content in a dialog at narrow widths. Use the existing CSV registration, refresh, and source inspection workflows. Session Results retains its inline disclosure and lists project-backed results, including historical and unavailable records. Selecting a result reveals its status, complete row count, schema, copy-reference actions, and provenance. Disable copy actions for unavailable results. Release uses the shared destructive confirmation. Keep Code output in the Notebook canvas. A truncated display preview never becomes a reusable result.
+Use the shared inspector tool picker and its narrow dialog fallback for Data Explorer. Use a compact Search Input Group, scrollable Item rows, ghost selection controls, and a Dropdown Menu for row actions. Label location as Project-local or External and show recorded missing or changed status inline. Show source loading, empty search, and errors near the list. Session Results uses one shared Collapsible trigger. Its rows retain status, complete row count, schema, copy-reference actions, and provenance. Disable copy actions for unavailable results and confirm release with the shared destructive dialog. Keep Code output in the Notebook canvas. A truncated display preview never becomes a reusable result.
 
 ### Notebook interchange
 

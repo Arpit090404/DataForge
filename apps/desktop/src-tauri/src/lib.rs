@@ -55,7 +55,9 @@ fn hash_file(path: &Path) -> Result<String> {
 }
 fn hash_file_checked(path: &Path, check_next: impl Fn() -> Result<()>) -> Result<String> {
     let file = File::open(path).map_err(|_| error("file_error", "The source file cannot be opened for reading."))?;
-    let mut reader = BufReader::new(file);
+    hash_reader(BufReader::new(file), check_next)
+}
+fn hash_reader(mut reader: impl Read, check_next: impl Fn() -> Result<()>) -> Result<String> {
     let mut hasher = Sha256::new();
     let mut buffer = [0u8; 64 * 1024];
     loop {
@@ -167,7 +169,8 @@ fn db(project: &Path) -> Result<Connection> {
 #[derive(Clone, Debug, Serialize)]
 pub struct Project { id: String, name: String, path: String, created_at: String }
 #[derive(Clone, Debug, Serialize)]
-pub struct Dataset { id: String, name: String, path: String, size_bytes: u64, registered_at: String, fingerprint: String, status: String }
+pub struct Dataset { id: String, name: String, path: String, size_bytes: u64, registered_at: String, fingerprint: String, status: String,
+    project_relative_path: Option<Vec<String>> }
 #[derive(Debug, Serialize)]
 pub struct ProjectState {
     project: Project,
@@ -264,11 +267,13 @@ fn open_project_inner(path: &str) -> Result<ProjectState> {
     Ok(ProjectState { project, datasets, files })
 }
 fn load_datasets(conn: &Connection, limit: i64) -> Result<Vec<(Dataset, String)>> {
+    let project = conn.path().and_then(|path| Path::new(path).parent());
     let mut statement = conn.prepare("SELECT id,name,path,size_bytes,modified_ns,fingerprint,registered_at,status FROM datasets ORDER BY registered_at,id LIMIT ?1")
         .map_err(|_| storage_error())?;
     let mapped = statement.query_map([limit], |r| {
         let canonical: String = r.get(2)?;
         Ok((Dataset { id: r.get(0)?, name: r.get(1)?, path: shown(Path::new(&canonical)),
+            project_relative_path: project.and_then(|root| project_files::relative_source_path(root, Path::new(&canonical))),
             size_bytes: r.get(3)?, fingerprint: r.get(5)?, registered_at: r.get(6)?, status: r.get(7)? }, canonical, r.get::<_, String>(4)?))
     }).map_err(|_| storage_error())?;
     let mut result = Vec::new();
@@ -302,8 +307,20 @@ fn list_datasets_inner(conn: &Connection) -> Result<Vec<Dataset>> {
     }
     Ok(result)
 }
+#[cfg(test)]
 fn register_csv_inner(project: &Path, path: &str) -> Result<Dataset> {
+    register_selected_csv(project, path, || Ok(()))
+}
+fn register_selected_csv<G>(project: &Path, path: &str, claim: impl FnOnce() -> Result<G>) -> Result<Dataset> {
     let canonical = fs::canonicalize(path).map_err(|_| error("file_missing", "The selected CSV file does not exist."))?;
+    register_csv_with(project, &canonical, || {
+        let revision = source_info(&canonical)?;
+        scan_csv(&canonical, 1)?;
+        Ok(revision)
+    }, claim)
+}
+fn register_csv_with<G>(project: &Path, canonical: &Path,
+    validate: impl FnOnce() -> Result<(u64, u128, String)>, claim: impl FnOnce() -> Result<G>) -> Result<Dataset> {
     if !canonical.extension().is_some_and(|e| e.to_string_lossy().eq_ignore_ascii_case("csv")) {
         return Err(error("unsupported_file", "Only CSV files are supported in this version."));
     }
@@ -312,14 +329,16 @@ fn register_csv_inner(project: &Path, path: &str) -> Result<Dataset> {
     if conn.query_row("SELECT 1 FROM datasets WHERE path=?1", [&canonical_text], |r| r.get::<_, i64>(0)).is_ok() {
         return Err(error("duplicate_dataset", "This CSV file is already registered in the project."));
     }
-    let (size, modified, fingerprint) = source_info(&canonical)?;
-    let _ = scan_csv(&canonical, 1)?; // Reject malformed headers/rows within the bounded scan.
+    let (size, modified, fingerprint) = validate()?;
     let name = canonical.file_name().map(|v| v.to_string_lossy().to_string()).unwrap_or_else(|| "Dataset.csv".into());
     let dataset = Dataset { id: uuid::Uuid::new_v4().to_string(), name, path: shown(&canonical),
+        project_relative_path: project_files::relative_source_path(project, canonical),
         size_bytes: size, registered_at: now(), fingerprint, status: "ready".into() };
-    conn.execute("INSERT INTO datasets (id,name,path,size_bytes,modified_ns,fingerprint,registered_at,status)
-        VALUES (?1,?2,?3,?4,?5,?6,?7,'ready')", params![dataset.id, dataset.name, canonical_text,
+    let _scope = claim()?;
+    let inserted = conn.execute("INSERT INTO datasets (id,name,path,size_bytes,modified_ns,fingerprint,registered_at,status)
+        VALUES (?1,?2,?3,?4,?5,?6,?7,'ready') ON CONFLICT(path) DO NOTHING", params![dataset.id, dataset.name, canonical_text,
         dataset.size_bytes, modified.to_string(), dataset.fingerprint, dataset.registered_at]).map_err(|_| storage_error())?;
+    if inserted == 0 { return Err(error("duplicate_dataset", "This CSV file is already registered in the project.")); }
     Ok(dataset)
 }
 
@@ -375,6 +394,9 @@ struct Scan { columns: Vec<ColumnProfile>, rows: Vec<Vec<Option<String>>>, row_c
 fn scan_csv(path: &Path, limit: usize) -> Result<Scan> {
     let size = fs::metadata(path).map_err(|_| error("file_missing", "The source file is missing."))?.len();
     let file = File::open(path).map_err(|_| error("file_error", "The source file could not be opened."))?;
+    scan_csv_reader(file, size, limit)
+}
+fn scan_csv_reader(file: impl Read, size: u64, limit: usize) -> Result<Scan> {
     let mut csv = csv::ReaderBuilder::new().has_headers(true).flexible(false).from_reader(file.take(MAX_SCAN_BYTES));
     let headers = csv.headers().map_err(|_| error("malformed_csv", "Could not read CSV headers. Check the file encoding and quoting."))?.clone();
     if headers.is_empty() { return Err(error("malformed_csv", "The CSV is empty or has no header row.")); }
@@ -470,9 +492,14 @@ async fn open_project(path: String, state: State<'_, ActiveProject>, control: St
     Ok(result)
 }
 #[tauri::command]
-async fn register_csv(path: String, state: State<'_, ActiveProject>) -> Result<Dataset> {
-    let project = active(&state)?;
-    tauri::async_runtime::spawn_blocking(move || register_csv_inner(&project, &path)).await.map_err(|_| storage_error())?
+async fn register_csv(path: String, project_id: Option<String>, state: State<'_, ActiveProject>) -> Result<Dataset> {
+    let session = active_session(&state)?;
+    if project_id.as_deref().is_some_and(|id| session.project_id() != id) {
+        return Err(error("project_changed", "Open the selected project again."));
+    }
+    tauri::async_runtime::spawn_blocking(move || register_selected_csv(session.path(), &path,
+        || session.guard().map_err(|_| error("project_changed", "Open the selected project again."))
+    )).await.map_err(|_| storage_error())?
 }
 #[tauri::command]
 async fn list_datasets(state: State<'_, ActiveProject>) -> Result<Vec<Dataset>> {
@@ -1372,7 +1399,7 @@ pub fn run() {
         .manage(analytics::AnalyticsControl::default())
         .manage(python_kernel::PythonKernels::default())
         .manage(sql_completion::WorkLimit::default())
-        .invoke_handler(tauri::generate_handler![create_project, open_project, project_files::files_workspace_v1, project_files::files_list_v1, project_files::files_metadata_v1, register_csv, list_datasets, sql_completion_catalog_v1, sql_completion_schema_v1, unregister_source_v1, inspect_csv,
+        .invoke_handler(tauri::generate_handler![create_project, open_project, project_files::files_workspace_v1, project_files::files_list_v1, project_files::files_metadata_v1, project_files::files_register_source_v1, register_csv, list_datasets, sql_completion_catalog_v1, sql_completion_schema_v1, unregister_source_v1, inspect_csv,
             run_analytics, run_notebook_sql, list_named_results, explore_named_results, release_named_result, python_environments, inspect_python_environment, notebook_python_status, notebook_python_completion_v1, notebook_python_symbol_v1, notebook_python_variables_v1, run_notebook_python,
             interrupt_notebook_python, restart_notebook_python, close_notebook_python,
             list_executions, cancel_execution, active_execution, export_result,

@@ -1,5 +1,13 @@
 # DataForge progress
 
+## Files registration and Data Explorer (2026-12-20)
+
+The Files context menu registers an eligible CSV through the existing source registry. The host pins the verified source and its ancestors through validation, fingerprinting, and commit. Canonical path uniqueness continues to prevent duplicate registrations. The tree marks registered entries and opens their existing source IDs in Data Explorer. Registration stays explicit, and the native picker still supports external CSVs.
+
+Data Explorer opens from the shared inspector picker or its narrow dialog. Its searchable source list distinguishes project-local and external locators, exposes preview and source management actions, and reports changed and missing files. Session Results uses one disclosure and retains saved-result details and provenance. Crowded inspector tabs keep their icons and accessible names. [Design](DESIGN.md) · [Files specification](spec/PROJECT_FILES.md) · [Roadmap](tasks/ROADMAP.md#next-workspace-milestone--project-files-before-dashboard)
+
+The optimized build, TypeScript checks, and `node apps/desktop/tests/notebook-session-results.cjs` passed. `cargo test --locked --lib -- --test-threads=1` passed 258 tests with six opt-in tests ignored. `node apps/desktop/tests/project-files-native.cjs` passed on packaged WebView2 159 at 1,424 and 954 CSS px. It covered registration from Files, Shift+F10, the registered indicator, external registration, preserved IDs and fingerprints on duplicate attempts, source search and inspection, missing status, tab truncation, narrow access, and project switching. The harness supplied a disposable path in place of the OS picker result and ran the real Rust registration command.
+
 ## Project Files nested-project detection (2026-12-20)
 
 The affected `datasets` folder contains a genuine DataForge SQLite project. Its version-37 schema has the core project and dataset tables and the saved project ID differs from the parent. That boundary is intentional. The defect in the Rust detector was broader: any entry named `project.sqlite` returned `nested_project` before inspecting its type or schema.
