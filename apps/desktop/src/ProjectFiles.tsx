@@ -14,6 +14,7 @@ const reasonLabels: Record<string, string> = {
   hard_link: 'Hard link unavailable',
   invalid_path: 'Unsupported filename or path depth',
   nested_project: 'Open this project separately',
+  project_marker_unverified: 'Project marker could not be verified',
   reparse_point: 'Link or junction unavailable',
   stale_entry: 'Entry changed. Refresh the folder.',
 };
@@ -88,7 +89,7 @@ function FileRow({ tree, entry, level }: { tree: Tree; entry: FileEntry; level: 
   const Icon = folder ? (expanded ? FolderOpen : Folder) : reason ? Link2Off : fileIcon(entry.name);
   const row = <Button size="small" variant="ghost" tabIndex={-1} data-files-row
     className="project-files-row" style={indent(level)} onMouseDown={event => event.preventDefault()}
-    onClick={() => { tree.focus(id); if (key !== undefined) tree.model.select(key); }}>
+    onClick={() => { tree.focus(id); if (reference) tree.model.select(reference, kind === 'directory'); }}>
     <ChevronRight aria-hidden="true" className={folder ? 'project-files-chevron' : 'invisible'}/>
     <Icon aria-hidden="true"/><span className="project-files-name">{entry.name}</span>
   </Button>;

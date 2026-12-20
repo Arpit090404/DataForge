@@ -72,6 +72,7 @@ fn files_error(code: &'static str) -> AppError {
         "invalid_path" => "The name is outside the supported project-relative path format.",
         "protected_entry" => "The entry is reserved for DataForge storage.",
         "nested_project" => "Open this DataForge project separately to see its files.",
+        "project_marker_unverified" => "DataForge could not verify this folder's project marker.",
         "reparse_point" => "Links, junctions, and other reparse points are unavailable in Files.",
         "hard_link" => "Files does not expose multiply linked entries.",
         "unsupported_entry" => "This Windows name or filesystem entry is unavailable in Files.",

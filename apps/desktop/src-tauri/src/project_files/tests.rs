@@ -112,8 +112,7 @@ fn rejects_traversal_and_protects_app_storage_nested_projects_and_links() {
     fs::create_dir(fixture.0.join("analytics.duckdb.tmp")).unwrap();
     fs::create_dir(fixture.0.join("notebook_files")).unwrap();
     fs::create_dir(fixture.0.join("sources")).unwrap();
-    fs::create_dir(fixture.0.join("nested")).unwrap();
-    fs::write(fixture.0.join("nested/project.sqlite"), b"other project").unwrap();
+    crate::create_project_inner("nested", fixture.0.to_str().unwrap()).unwrap();
     fs::write(fixture.0.join("nested/secret.txt"), b"private").unwrap();
     fs::hard_link(
         fixture.0.join("project.sqlite"),
@@ -250,6 +249,69 @@ fn rejects_traversal_and_protects_app_storage_nested_projects_and_links() {
             .code,
         "protected_entry"
     );
+}
+
+#[test]
+fn checks_real_legacy_markers_without_confusing_ordinary_entries() {
+    let fixture = Fixture::new();
+    let root = &fixture.0;
+    for name in [
+        "Text",
+        "Ordinary SQLite",
+        "Directory Marker",
+        "Legacy",
+        "Unverified",
+    ] {
+        fs::create_dir_all(root.join(name).join("child")).unwrap();
+    }
+    fs::write(root.join("Text/project.sqlite"), b"ordinary notes").unwrap();
+    fs::create_dir(root.join("Directory Marker/project.sqlite")).unwrap();
+    let unrelated =
+        rusqlite::Connection::open(root.join("Ordinary SQLite/project.sqlite")).unwrap();
+    unrelated
+        .execute_batch(
+            "PRAGMA user_version=37;
+        CREATE TABLE project(id TEXT PRIMARY KEY, name TEXT NOT NULL, created_at TEXT NOT NULL);
+        CREATE TABLE datasets(id TEXT PRIMARY KEY, label TEXT);",
+        )
+        .unwrap();
+    drop(unrelated);
+    let legacy = rusqlite::Connection::open(root.join("Legacy/project.sqlite")).unwrap();
+    legacy.execute_batch("PRAGMA user_version=1;
+        CREATE TABLE project(id TEXT PRIMARY KEY, name TEXT NOT NULL, created_at TEXT NOT NULL);
+        CREATE TABLE datasets(id TEXT PRIMARY KEY, name TEXT NOT NULL, path TEXT NOT NULL COLLATE NOCASE UNIQUE,
+            size_bytes INTEGER NOT NULL, modified_ns TEXT NOT NULL, fingerprint TEXT NOT NULL,
+            registered_at TEXT NOT NULL, status TEXT NOT NULL);").unwrap();
+    drop(legacy);
+    fs::write(root.join("Unverified/project.sqlite"), b"SQLite format 3\0").unwrap();
+
+    let workspace = fixture.workspace("one");
+    let info = workspace.info().unwrap();
+    let project = fixture.project("one");
+    let listing = workspace
+        .list(&project, &info.scope, info.root, None)
+        .unwrap();
+    for name in ["Text", "Ordinary SQLite", "Directory Marker"] {
+        let parent = entry(&listing, name).entry.clone().unwrap();
+        let children = workspace.list(&project, &info.scope, parent, None).unwrap();
+        assert!(matches!(entry(&children, "child").kind, Kind::Directory));
+        assert!(entry(&children, "project.sqlite").entry.is_some());
+    }
+    for (name, expected) in [
+        ("Legacy", "nested_project"),
+        ("Unverified", "project_marker_unverified"),
+    ] {
+        assert!(
+            matches!(entry(&listing, name).kind, Kind::Unavailable { reason } if reason == expected)
+        );
+        assert_eq!(
+            workspace
+                .metadata(&info.scope, fake(&[name, "child"]))
+                .unwrap_err()
+                .code,
+            expected
+        );
+    }
 }
 
 #[test]
