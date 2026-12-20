@@ -1053,6 +1053,16 @@ if (fixtureMode.has('verify')) {
       check(button('Show project sidebar') === leftToggle && document.activeElement === leftToggle, 'Closing navigation moved or unfocused its toggle');
       leftToggle.click();
       (await waitFor('sidebar lifecycle project', () => button('Open project'))).click();
+      const search = await waitFor('conversation search ready', () => {
+        const input = document.querySelector<HTMLInputElement>('input[aria-label="Search conversations"]');
+        return input && !input.disabled && input;
+      });
+      const sidebar = search.closest('aside')!;
+      check(!sidebar.textContent?.includes('Session Results') && !sidebar.textContent?.includes('Sources'), 'Data tools appeared in conversation navigation');
+      type(search, 'unmatched conversation');
+      await waitFor('conversation filter shows no results', () => sidebar.textContent?.includes('No matching chats'));
+      search.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      await waitFor('clearing search restores the conversation', () => sidebar.textContent?.includes(summary.title));
       if (!document.querySelector('[data-slot="plan-tool"]')) {
         await openInspectorToolMenu();
         (await waitFor('sidebar lifecycle Plan menu', () => menuItem('Plan'))).click();

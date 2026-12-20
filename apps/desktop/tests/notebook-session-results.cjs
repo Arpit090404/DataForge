@@ -68,8 +68,10 @@ assert.match(app, /<NotebookSessionResults key=\{projectSession\}/);
 assert.match(app, /<IconButton label=\{auditInspectorHidden/);
 assert.match(app, /const auditInspectorHidden = notebookMode && auditReportOpen && inspectorTool === 'audit'/);
 assert.doesNotMatch(app, /sources-footer|NotebookDataExplorer/);
-assert.match(app, /Search sources and session results/);
-assert.match(app, /<InputGroupInput aria-label="Search sources and session results"/);
+assert.match(app, /<InputGroupInput aria-label="Search conversations"/);
+assert.doesNotMatch(app.match(/<Sidebar aria-label="Conversation navigation">[\s\S]*?<\/Sidebar>/)?.[0] ?? '', /NotebookSessionResults|Registered sources/);
+assert.match(app, /const dataExplorer = [\s\S]*?<NotebookSessionResults/);
+assert.match(app, /<DialogTitle>Data Explorer<\/DialogTitle>/);
 assert.doesNotMatch(app, /sidebarSearchOpen/);
 assert.match(sessionSource, /setSelectedId\(current => current === item.id \? null : item.id\)/);
 assert.match(app, /<SidebarResizeHandle side="right"/);
@@ -82,4 +84,4 @@ assert.match(styles, /\.session-result-name\{[^}]*color:var\(--color-text-second
 assert.match(styles, /\.session-result-meta\{[^}]*color:var\(--color-text-muted\)/);
 assert.match(styles, /\.session-result-select:hover \.session-result-name,\.session-result-select\[aria-expanded="true"\] \.session-result-name\{color:var\(--color-text\)\}/);
 assert.match(styles, /\.session-result-select:hover \.session-result-meta,\.session-result-select\[aria-expanded="true"\] \.session-result-meta\{color:var\(--color-text-secondary\)\}/);
-console.log('Shared sidebar session results, source glyphs, and search checks passed.');
+console.log('Data Explorer session results, source glyphs, and conversation search checks passed.');

@@ -1,4 +1,4 @@
-import { Badge, StatusMarker } from './components/ui/badge';
+import { Badge } from './components/ui/badge';
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell, TableEmpty } from './components/ui/table';
 import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
 import { invoke } from '@tauri-apps/api/core';
@@ -16,7 +16,7 @@ import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } 
 import { ConfirmationDialog, Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from './components/ui/dialog';
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from './components/ui/empty';
 import { Select } from './components/ui/select';
-import { Sidebar, SidebarContent, SidebarGroup, SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarMenuSub, SidebarMenuSubItem } from './components/ui/sidebar';
+import { Sidebar, SidebarContent, SidebarGroup, SidebarHeader, SidebarMenu } from './components/ui/sidebar';
 import { SidebarResizeHandle } from './components/ui/sidebar-resize-handle';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from './components/ui/tabs';
 import NotebookWorkspace from './Notebook';
@@ -25,7 +25,7 @@ import AIProvidersSettings from './AIProvidersSettings';
 import { startCodexCapabilityRefresh } from './codexCapabilities';
 import {
   Activity, Archive, ArrowRight, Download,
-  ChevronDown, CircleAlert, ClipboardCheck, Database, Ellipsis, FilePlus2, FileSpreadsheet, FolderOpen,
+  ChevronDown, CircleAlert, ClipboardCheck, Database, FilePlus2, FileSpreadsheet, FolderOpen,
   LayoutDashboard, ListChecks, MessageSquare, NotebookPen, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen,
   Plus, RefreshCw, Settings2, Table2, X, Minus, Square, Copy, Trash2,
 } from 'lucide-react';
@@ -151,7 +151,7 @@ export default function App() {
   const [citationTarget, setCitationTarget] = useState<{ serial: number; notebookId: string; cellId: string } | null>(null);
   const [resultTarget, setResultTarget] = useState<{ serial: number; id: string } | null>(null);
   const [sidebarSearch, setSidebarSearch] = useState('');
-  const [sourcesOpen, setSourcesOpen] = useState(true);
+  const [dataDialogOpen, setDataDialogOpen] = useState(false);
   useEffect(() => {
     const warn = (event: BeforeUnloadEvent) => { if (notebookDirty) { event.preventDefault(); event.returnValue = ''; } };
     window.addEventListener('beforeunload', warn);
@@ -227,6 +227,8 @@ export default function App() {
     setAuditReportOpen(false);
     setResultRevision(0);
     setSidebarSearch('');
+    setResultTarget(null);
+    setDataDialogOpen(false);
     setProject(state.project);
     setDatasets(state.datasets);
     setSelectedId(null);
@@ -290,6 +292,7 @@ export default function App() {
       const dataset = await invoke<Dataset>('register_csv', { path });
       const next = await invoke<Dataset[]>('list_datasets');
       setDatasets(next);
+      setDataDialogOpen(false);
       await selectDataset(dataset.id);
     } catch (e) { setError(errorMessage(e)); }
     finally { setBusy(null); }
@@ -310,7 +313,7 @@ export default function App() {
 
   async function selectDataset(id: string, keepMode = false) {
     const serial = ++requestSerial.current;
-    if (mode === 'Notebook' && !keepMode) setMode('Chat');
+    if (!keepMode) setMode('Chat');
     setSelectedId(id); setInspection(null); setInspectedExecution(null); setError(null);
     setBusy('Reading CSV');
     try {
@@ -331,8 +334,7 @@ export default function App() {
     const { selection, snapshot } = pin;
     if (selection.kind === 'dataset') { void selectDataset(selection.id); return; }
     if (selection.kind === 'analytical_result') {
-      setSidebarOpen(true); setSidebarSearch('');
-      setResultTarget(previous => ({ serial: (previous?.serial ?? 0) + 1, id: selection.id }));
+      openSessionResult(selection.id);
       return;
     }
     const notebookId = snapshot.notebook_id ?? pin.source_notebook_id;
@@ -365,7 +367,39 @@ export default function App() {
   const auditInspectorHidden = notebookMode && auditReportOpen && inspectorTool === 'audit';
   const inspectorAvailable = inspectorCanShow && !auditInspectorHidden;
   const inspectorVisible = inspectorAvailable && inspectorOpen;
-  const visibleDatasets = sidebarSearch ? datasets.filter(item => item.name.toLowerCase().includes(sidebarSearch.trim().toLowerCase())) : datasets;
+  function openDataExplorer() {
+    if (inspectorCanShow) openInspectorTool('data');
+    else setDataDialogOpen(true);
+  }
+
+  function openSessionResult(id: string) {
+    setResultTarget(previous => ({ serial: (previous?.serial ?? 0) + 1, id }));
+    openDataExplorer();
+  }
+
+  const dataExplorer = <div className="data-explorer-content">
+    <div className="audit-source-picker">
+      <div className="data-explorer-source-heading">
+        <h3>Registered sources</h3>
+        <IconButton label="Add CSV source" disabled={!project || !!busy} onClick={() => void registerCsv()}><FilePlus2 aria-hidden="true"/></IconButton>
+        <IconButton label="Refresh source status" disabled={!project || !!busy} onClick={() => void refreshDatasets()}><RefreshCw aria-hidden="true"/></IconButton>
+      </div>
+      <Select aria-label="Explorer source" value={selectedId ?? ''} disabled={!project || !!busy} onChange={event => {
+        if (event.target.value) void selectDataset(event.target.value, true);
+        else { requestSerial.current++; setSelectedId(null); setInspection(null); setBusy(null); }
+      }}><option value="">{datasets.length ? 'Select a source' : 'No registered sources'}</option>{datasets.map(dataset => <option key={dataset.id} value={dataset.id}>{dataset.name}</option>)}</Select>
+      {selected && <div className="data-explorer-source-actions">
+        <Button variant="ghost" size="small" disabled={!!busy} onClick={() => { setDataDialogOpen(false); void selectDataset(selected.id); }}>Open preview</Button>
+        <IconButton label="Remove source from project" disabled={!!busy} onClick={() => setPendingSource(selected)}><Trash2 aria-hidden="true"/></IconButton>
+      </div>}
+    </div>
+    <SidebarMenu>
+      <NotebookSessionResults key={projectSession} projectId={project?.id ?? null} datasets={datasets}
+        revision={resultRevision} search="" citationTarget={resultTarget} onReleased={() => setResultRevision(value => value + 1)}/>
+    </SidebarMenu>
+    {selected && <DatasetInspector dataset={selected} inspection={inspection} execution={inspectedExecution?.dataset_id === selected.id ? inspectedExecution : null}/>}
+  </div>;
+
   const welcome = <Empty className="welcome-state"><EmptyHeader><EmptyMedia variant="icon"><Table2 aria-hidden="true"/></EmptyMedia><EmptyTitle role="heading" aria-level={1}>Start with a project.</EmptyTitle><EmptyDescription>Create a local workspace for your data sources and analysis history. You can add a CSV after the project opens.</EmptyDescription></EmptyHeader><EmptyContent className="welcome-actions"><Button variant="secondary" size="xs" onClick={() => requestProject('new')}><Plus aria-hidden="true"/> Create project</Button><Button variant="secondary" size="xs" onClick={() => requestProject('open')}><FolderOpen aria-hidden="true"/> Open project</Button></EmptyContent></Empty>;
 
   return <ContextMenu><ContextMenuTrigger render={<Tabs value={mode} onValueChange={next => { if (next === 'Chat' || next === 'Notebook' || next === 'Dashboard') selectMode(next); }} className={`app-shell${notebookMode ? ' notebook-mode' : ''}${!sidebarOpen ? ' sidebar-closed' : ''}${resizingSidebar ? ' resizing-sidebar' : ''}`} style={{ '--sidebar-width': `${sidebarWidth}px`, '--inspector-width': `${inspectorWidth}px` } as CSSProperties}/>}>
@@ -382,6 +416,7 @@ export default function App() {
       <div className="top-actions">
         <IconButton label="New project" onClick={() => requestProject('new')}><Plus size={16}/></IconButton>
         <IconButton label="Open project" onClick={() => requestProject('open')}><FolderOpen size={16}/></IconButton>
+        {project && <IconButton label="Open Data Explorer" onClick={openDataExplorer}><Database aria-hidden="true"/></IconButton>}
         <IconButton label="AI Providers settings" onClick={() => setShowProviders(true)}><Settings2 size={16}/></IconButton>
         <IconButton label={auditInspectorHidden ? 'Audit inspector hidden while the report is open' : !inspectorCanShow ? 'Inspector unavailable at this window width' : inspectorVisible ? 'Hide inspector' : 'Show inspector'} aria-pressed={inspectorVisible} disabled={!inspectorAvailable} onClick={() => setInspectorOpen(open => !open)}>{inspectorVisible ? <PanelRightClose size={16}/> : <PanelRightOpen size={16}/>}</IconButton>
         <div className="window-controls" role="group" aria-label="Window controls">
@@ -392,43 +427,26 @@ export default function App() {
       </div>
     </header>
     <div className={`body-grid ${inspectorVisible ? '' : 'inspector-hidden'}${!sidebarOpen ? ' sidebar-hidden' : ''}`}>
-      {sidebarOpen && <Sidebar aria-label="Workspace navigation">
+      {sidebarOpen && <Sidebar aria-label="Conversation navigation">
         <SidebarHeader>
-          <div className="sidebar-project-name" title={project?.name ?? 'No project open'}>{project?.name ?? 'No project open'}</div>
+          <DropdownMenu>
+            <DropdownMenuTrigger render={<Button className="sidebar-project-switcher" size="small" variant="ghost" aria-label={`Switch project: ${project?.name ?? 'No project open'}`} title={project?.name ?? 'No project open'}/>}>
+              <FolderOpen aria-hidden="true"/><span>{project?.name ?? 'No project open'}</span><ChevronDown aria-hidden="true"/>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start">
+              <DropdownMenuItem disabled={!!busy} onClick={() => requestProject('new')}><Plus aria-hidden="true"/>New project</DropdownMenuItem>
+              <DropdownMenuItem disabled={!!busy} onClick={() => requestProject('open')}><FolderOpen aria-hidden="true"/>Open project…</DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
           <SearchInputGroup>
-            <InputGroupInput aria-label="Search sources and session results" value={sidebarSearch} onChange={event => setSidebarSearch(event.target.value)} onKeyDown={event => { if (event.key === 'Escape') setSidebarSearch(''); }} placeholder="Search" />
+            <InputGroupInput aria-label="Search conversations" value={sidebarSearch} disabled={!project} onChange={event => setSidebarSearch(event.target.value)}
+              onKeyDown={event => { if (event.key === 'Escape') setSidebarSearch(''); }} placeholder="Search chats"/>
           </SearchInputGroup>
         </SidebarHeader>
         <SidebarContent>
           <SidebarGroup>
-            <SidebarMenu>
-              <ChatSidebar key={`chats-${projectSession}`} chat={chat} enabled={!!project && !busy} visible={mode === 'Chat' && !selected}
-                onOpen={id => { selectMode('Chat'); void conversations.open(id); }} errorMessage={errorMessage}/>
-              <SidebarMenuItem>
-                <div className="sidebar-menu-row">
-                  <SidebarMenuButton aria-expanded={sourcesOpen} aria-controls="sidebar-sources" onClick={() => setSourcesOpen(value => !value)}><Database size={16}/><span>Sources</span></SidebarMenuButton>
-                  <DropdownMenu>
-                    <DropdownMenuTrigger render={<Button variant="icon" aria-label="Source actions" />}><Ellipsis size={16}/></DropdownMenuTrigger>
-                    <DropdownMenuContent>
-                      <DropdownMenuItem disabled={!project || !!busy} onClick={() => void registerCsv()}><Plus size={16} aria-hidden="true"/> Add CSV source</DropdownMenuItem>
-                      <DropdownMenuItem disabled={!project || !!busy} onClick={() => void refreshDatasets()}><RefreshCw size={16} aria-hidden="true"/> Refresh source status</DropdownMenuItem>
-                    </DropdownMenuContent>
-                  </DropdownMenu>
-                  <IconButton label={sourcesOpen ? 'Collapse sources' : 'Expand sources'} aria-expanded={sourcesOpen} aria-controls="sidebar-sources" onClick={() => setSourcesOpen(value => !value)}><ChevronDown size={16} className={sourcesOpen ? 'sidebar-chevron open' : 'sidebar-chevron'}/></IconButton>
-                </div>
-                <SidebarMenuSub id="sidebar-sources" hidden={!sourcesOpen}>
-                  {project ? datasets.length ? visibleDatasets.map(item => <SidebarMenuSubItem key={item.id}><ContextMenu><ContextMenuTrigger className="source-context-trigger"><Button variant="ghost" className={`source-item ${selectedId === item.id ? 'selected' : ''}`} onClick={() => selectDataset(item.id)}>
-                    <FileSpreadsheet size={16}/><span className="source-copy"><span className="source-name" title={item.name}>{item.name}</span><span className="source-meta">CSV · {byteSize(item.size_bytes)}</span></span>{item.status === 'ready' ? <StatusMarker status="ready"/> : <Badge marker variant={item.status} className="source-status">{item.status === 'changed' ? 'Changed' : 'Missing'}</Badge>}</Button></ContextMenuTrigger><ContextMenuContent>
-                      <ContextMenuItem onClick={() => selectDataset(item.id)}><FileSpreadsheet aria-hidden="true"/> Inspect source</ContextMenuItem>
-                      <ContextMenuItem destructive disabled={!!busy} onClick={() => setPendingSource(item)}><Trash2 aria-hidden="true"/> Remove from project</ContextMenuItem>
-                    </ContextMenuContent></ContextMenu></SidebarMenuSubItem>)
-                    : <SidebarMenuSubItem className="sidebar-menu-empty">No sources registered</SidebarMenuSubItem>
-                    : <SidebarMenuSubItem className="sidebar-menu-empty">No project open</SidebarMenuSubItem>}
-                  {project && datasets.length > 0 && visibleDatasets.length === 0 && <SidebarMenuSubItem className="sidebar-menu-empty">No matching sources</SidebarMenuSubItem>}
-                </SidebarMenuSub>
-              </SidebarMenuItem>
-              <NotebookSessionResults key={projectSession} projectId={project?.id ?? null} datasets={datasets} revision={resultRevision} search={sidebarSearch} citationTarget={resultTarget} onReleased={() => setResultRevision(value => value + 1)}/>
-            </SidebarMenu>
+            <ChatSidebar key={`chats-${projectSession}`} chat={{ ...chat, start: () => { setSidebarSearch(''); chat.start(); } }} enabled={!!project && !busy} visible={mode === 'Chat' && !selected}
+              search={sidebarSearch} onOpen={id => { selectMode('Chat'); void conversations.open(id); }} errorMessage={errorMessage}/>
           </SidebarGroup>
         </SidebarContent>
         <SidebarResizeHandle side="left" width={sidebarWidth} min={SIDEBAR_WIDTH_MIN} max={SIDEBAR_WIDTH_MAX}
@@ -448,8 +466,8 @@ export default function App() {
               }
             }} datasets={datasets} onAddSource={datasets.length ? undefined : registerCsv} onNavigateEvidence={navigateEvidence}
             onNotebookResult={(notebookId, blockId) => { setCitationTarget(previous => ({ serial: (previous?.serial ?? 0) + 1, notebookId, cellId: blockId })); setMode('Notebook'); }}
-            onOpenSessionResult={id => { setSidebarOpen(true); setSidebarSearch(''); setResultTarget(previous => ({ serial: (previous?.serial ?? 0) + 1, id })); }}
-            onSessionResultPublished={id => { setResultRevision(value => value + 1); setSidebarOpen(true); setSidebarSearch(''); setResultTarget(previous => ({ serial: (previous?.serial ?? 0) + 1, id })); }}/></div></>}</TabsContent>
+            onOpenSessionResult={openSessionResult}
+            onSessionResultPublished={id => { setResultRevision(value => value + 1); openSessionResult(id); }}/></div></>}</TabsContent>
           <TabsContent value="Notebook" keepMounted className="workspace-panel">{!project ? welcome : <div className="notebook-surface"><NotebookWorkspace key={projectSession} active={mode === 'Notebook'} projectId={project.id} projectName={project.name} citationTarget={citationTarget} auditInspectorTarget={inspectorVisible && inspectorTool === 'audit' ? auditInspectorTarget : null} onShowNotebook={() => setMode('Notebook')} onShowAudit={() => { if (!inspectorCanShow) return false; openInspectorTool('audit'); return true; }} sources={datasets} catalogRevision={resultRevision} auditReportOpen={auditReportOpen} setAuditReportOpen={setAuditReportOpen} onDirtyChange={setNotebookDirty} onResultsChange={() => setResultRevision(value => value + 1)} /></div>}</TabsContent>
           <TabsContent value="Dashboard" keepMounted className="workspace-panel">{!project ? welcome : <DashboardEmpty onAddSource={registerCsv} hasSources={datasets.length > 0} />}</TabsContent>
         </div>
@@ -483,11 +501,7 @@ export default function App() {
             </Button>)}
           </div>}
           {inspectorToolsState.open.includes('data') && <TabsContent value="data" keepMounted className="audit-inspector-panel">
-            <div className="audit-source-picker"><Select aria-label="Explorer source" value={selectedId ?? ''} disabled={!project} onChange={event => {
-              if (event.target.value) void selectDataset(event.target.value, true);
-              else { requestSerial.current++; setSelectedId(null); setInspection(null); setBusy(null); }
-            }}><option value="">Select a source</option>{datasets.map(dataset => <option key={dataset.id} value={dataset.id}>{dataset.name}</option>)}</Select></div>
-            {selected ? <DatasetInspector dataset={selected} inspection={inspection} execution={inspectedExecution?.dataset_id === selected.id ? inspectedExecution : null}/> : <p className="audit-source-picker">Choose a registered source to view its details.</p>}
+            {!dataDialogOpen && dataExplorer}
           </TabsContent>}
           {inspectorToolsState.open.includes('plan') && <TabsContent value="plan" keepMounted className="audit-inspector-panel">
             {chat.active ? <PlanTool key={`${projectSession}/${chat.active.id}`}
@@ -517,6 +531,13 @@ export default function App() {
       </aside>}
     </div>
     {showCreate && <ProjectDialog onClose={() => setShowCreate(false)} onCreate={createProject} busy={!!busy}/>}
+    {dataDialogOpen && <Dialog open onOpenChange={open => { if (!open) setDataDialogOpen(false); }}>
+      <DialogContent>
+        <DialogHeader><DialogTitle>Data Explorer</DialogTitle></DialogHeader>
+        <DialogBody>{error && <p className="inline-error" role="alert">{error}</p>}{dataExplorer}</DialogBody>
+        <DialogFooter><Button size="small" onClick={() => setDataDialogOpen(false)}>Close</Button></DialogFooter>
+      </DialogContent>
+    </Dialog>}
     {showProviders && <AIProvidersSettings onClose={() => setShowProviders(false)}/>}
     <ConfirmationDialog open={pendingProject !== null} title="Discard unsaved notebook edits?" description={`Your unsaved notebook edits will be lost if you ${pendingProject === 'new' ? 'create' : 'open'} another project.`} confirmLabel="Discard edits" destructive onCancel={() => setPendingProject(null)} onConfirm={confirmProject}/>
     <ConfirmationDialog open={pendingSource !== null} title="Remove source from project?" description={`${pendingSource?.name ?? 'This source'} will be removed from this project's source list. The original CSV file and saved execution history will remain. Re-adding it later creates a new registration.`} confirmLabel="Remove source" destructive busy={!!busy} onCancel={() => setPendingSource(null)} onConfirm={() => void removeSource()}/>

@@ -184,7 +184,7 @@ The interface bundles Inter Variable and uses it for controls, metadata, technic
 
 ## Layout
 
-The custom Windows title bar places the project sidebar toggle immediately before the DataForge logo on the left, a centered Chat / Notebook / Dashboard selector, and project and contextual actions on the right. In Chat, the left sidebar holds Chats above Sources, the center holds the conversation and composer, and a contextual 270 px inspector can occupy the right. Notebook keeps the same left sidebar: Chats collapses during the mode switch and Sources rises to fill its space. The composer and right inspector leave the Notebook workspace. A compact search row sits above Sources, and one Session Results row expands an inline list upward from the bottom of that rail. The Chats list opens saved conversations. An empty conversation centers the opening question and composer together. Once messages exist, the composer docks below the scrollable transcript.
+The custom Windows title bar places the project sidebar toggle immediately before the DataForge logo on the left, a centered Chat / Notebook / Dashboard selector, and project and contextual actions on the right. The shared left rail is dedicated to conversations. A compact project switcher opens the existing project actions. Conversation search, New chat, and a flat scrollable list fill the rail. Opening a conversation brings Chat into view. The active row uses a subtle semantic selection fill. Long titles truncate, and row actions appear on hover or keyboard focus. Open Data Explorer from the title bar to access registered datasets and saved Session Results. It uses the right inspector when there is room and a dialog at narrow widths. An empty conversation centers the opening question and composer together. Once messages exist, the composer docks below the scrollable transcript.
 
 The left sidebar defaults to 248 px and resizes between 210 and 340 px. The application uses a 4 px spacing scale from 4 to 48 px, with 12 px horizontal control padding, 16 px panel insets, 24 px section spacing, and 32 px page margins. The right inspector starts closed. At narrower widths it collapses first, and workspace container rules adapt content to the available center track. The Tauri window minimum is 900 × 600 px.
 
@@ -257,7 +257,7 @@ Typing @ opens a Sources list across the width of the composer. The panel shows 
 
 ### Navigation
 
-The mode selector uses the shadcn Base Tabs `line` variant with Lucide icons before Chat, Notebook, and Dashboard labels, centered in the title bar. Its active underline identifies the mode without a filled selection or enclosing border. Source rows retain their surface when selected, with names and status readable without relying on color alone. The sidebar resize separator is keyboard accessible and retains its width as a shell preference.
+The mode selector uses the shadcn Base Tabs `line` variant with Lucide icons before Chat, Notebook, and Dashboard labels, centered in the title bar. Its active underline identifies the mode without a filled selection or enclosing border. The sidebar resize separator is keyboard accessible and retains its width as a shell preference.
 
 ### Badges, menus, and overlays
 

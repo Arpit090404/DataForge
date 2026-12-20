@@ -1,5 +1,13 @@
 # DataForge progress
 
+## Conversation sidebar and Data Explorer (2026-12-20)
+
+The left rail now holds project switching, conversation search, New chat, and a flat chat list with contextual row actions. The existing sidebar resize and collapse controls stay in place. Registered sources and Session Results are available through Data Explorer from any workspace. Narrow windows open the same content in a dialog. Chat links to saved results route there, with the existing schema, provenance, reference copy, and release controls.
+
+The roadmap specifies a filesystem-backed Files tool using the shadcn Base UI File Tree and the global right-inspector tabs. Files navigation and analytical source registration remain separate.
+
+`node apps/desktop/tests/notebook-session-results.cjs` and all 79 scenarios in `node apps/desktop/tests/chat-components.cjs` passed. The optimized Windows build passed its frontend checks. Native WebView2 159 verified the project switcher, conversation filtering, keyboard resize and collapse, and theme-token overrides. It also verified Data Explorer at 1360 × 800 and 900 × 600 using a disposable registered CSV and a saved Notebook result, including source preview, result provenance, and access from Notebook.
+
 ## Codex model and effort discovery (2026-12-19)
 
 The old Chat allowlist discarded provider-reported efforts beyond Extra High and forced Low for new selections. AI Providers used a separate Low-only list and could silently replace a retired Audit preference. The signed-in Codex CLI 0.177.3 returned nine visible models via official App Server stdio. Its `/model` picker and `model/list` agree that GPT-6.2 Sol supports Low, Medium, High, Extra High, Max, and Ultra, with Low as the catalog default. Instant was absent. The installed protocol accepts `instant` as a configuration string, which does not establish that the model supports it. The reported Fast tier is `priority`.
