@@ -23,9 +23,11 @@ import NotebookWorkspace from './Notebook';
 import NotebookSessionResults from './NotebookSessionResults';
 import AIProvidersSettings from './AIProvidersSettings';
 import { startCodexCapabilityRefresh } from './codexCapabilities';
+import { ProjectFiles } from './ProjectFiles';
+import { useProjectFiles } from './useProjectFiles';
 import {
   Activity, Archive, ArrowRight, Download,
-  ChevronDown, CircleAlert, ClipboardCheck, Database, FilePlus2, FileSpreadsheet, FolderOpen,
+  ChevronDown, CircleAlert, ClipboardCheck, Database, FilePlus2, FileSpreadsheet, FolderOpen, FolderTree,
   LayoutDashboard, ListChecks, MessageSquare, NotebookPen, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen,
   Plus, RefreshCw, Settings2, Table2, X, Minus, Square, Copy, Trash2,
 } from 'lucide-react';
@@ -38,6 +40,7 @@ const modeTabs = [
 ] as const;
 const inspectorTools = [
   { id: 'data', label: 'Data Explorer', icon: Database },
+  { id: 'files', label: 'Files', icon: FolderTree },
   { id: 'audit', label: 'Audit', icon: ClipboardCheck },
   { id: 'plan', label: 'Plan', icon: ListChecks },
 ] as const;
@@ -152,6 +155,9 @@ export default function App() {
   const [resultTarget, setResultTarget] = useState<{ serial: number; id: string } | null>(null);
   const [sidebarSearch, setSidebarSearch] = useState('');
   const [dataDialogOpen, setDataDialogOpen] = useState(false);
+  const [filesDialogOpen, setFilesDialogOpen] = useState(false);
+  const narrowToolsTrigger = useRef<HTMLButtonElement>(null);
+  const filesDialogClose = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     const warn = (event: BeforeUnloadEvent) => { if (notebookDirty) { event.preventDefault(); event.returnValue = ''; } };
     window.addEventListener('beforeunload', warn);
@@ -163,6 +169,7 @@ export default function App() {
   const inspectorTool = inspectorToolsState.selected;
   const [auditInspectorTarget, setAuditInspectorTarget] = useState<HTMLDivElement | null>(null);
   const inspectorCanShow = useSyncExternalStore(subscribeInspectorWidth, inspectorFits);
+  useEffect(() => { if (inspectorCanShow) setFilesDialogOpen(false); }, [inspectorCanShow]);
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [maximized, setMaximized] = useState(false);
   const [pendingClose, setPendingClose] = useState(false);
@@ -229,6 +236,7 @@ export default function App() {
     setSidebarSearch('');
     setResultTarget(null);
     setDataDialogOpen(false);
+    if (!inspectorCanShow) setFilesDialogOpen(false);
     setProject(state.project);
     setDatasets(state.datasets);
     setSelectedId(null);
@@ -371,6 +379,12 @@ export default function App() {
     if (inspectorCanShow) openInspectorTool('data');
     else setDataDialogOpen(true);
   }
+  function openFiles() {
+    openInspectorTool('files');
+    if (!inspectorCanShow) setFilesDialogOpen(true);
+  }
+  const filesInDialog = !inspectorCanShow && filesDialogOpen;
+  const filesModel = useProjectFiles(project?.id, projectSession, inspectorToolsState.open.includes('files'));
 
   function openSessionResult(id: string) {
     setResultTarget(previous => ({ serial: (previous?.serial ?? 0) + 1, id }));
@@ -418,7 +432,14 @@ export default function App() {
         <IconButton label="Open project" onClick={() => requestProject('open')}><FolderOpen size={16}/></IconButton>
         {project && <IconButton label="Open Data Explorer" onClick={openDataExplorer}><Database aria-hidden="true"/></IconButton>}
         <IconButton label="AI Providers settings" onClick={() => setShowProviders(true)}><Settings2 size={16}/></IconButton>
-        <IconButton label={auditInspectorHidden ? 'Audit inspector hidden while the report is open' : !inspectorCanShow ? 'Inspector unavailable at this window width' : inspectorVisible ? 'Hide inspector' : 'Show inspector'} aria-pressed={inspectorVisible} disabled={!inspectorAvailable} onClick={() => setInspectorOpen(open => !open)}>{inspectorVisible ? <PanelRightClose size={16}/> : <PanelRightOpen size={16}/>}</IconButton>
+        {inspectorAvailable ? <IconButton label={inspectorVisible ? 'Hide inspector' : 'Show inspector'} aria-pressed={inspectorVisible} onClick={() => setInspectorOpen(open => !open)}>{inspectorVisible ? <PanelRightClose size={16}/> : <PanelRightOpen size={16}/>}</IconButton> :
+          <DropdownMenu>
+            <DropdownMenuTrigger render={<Button ref={narrowToolsTrigger} variant="icon" aria-label="Open sidebar tool" title="Open sidebar tool"/>}><PanelRightOpen aria-hidden="true"/></DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem onClick={openDataExplorer}><Database aria-hidden="true"/>Data Explorer</DropdownMenuItem>
+              <DropdownMenuItem onClick={openFiles}><FolderTree aria-hidden="true"/>Files</DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>}
         <div className="window-controls" role="group" aria-label="Window controls">
           <Button variant="icon" type="button" aria-label="Minimize window" onClick={() => windowAction(getCurrentWindow().minimize())}><Minus size={16}/></Button>
           <Button variant="icon" type="button" aria-label={maximized ? 'Restore window' : 'Maximize window'} onClick={() => windowAction(getCurrentWindow().toggleMaximize())}>{maximized ? <Copy size={14}/> : <Square size={14}/>}</Button>
@@ -477,7 +498,8 @@ export default function App() {
         <SidebarResizeHandle side="right" width={inspectorWidth} min={INSPECTOR_WIDTH_MIN} max={INSPECTOR_WIDTH_MAX}
           defaultWidth={INSPECTOR_WIDTH_DEFAULT} onWidth={setInspectorWidth} onResize={setResizingSidebar}/>
         <Tabs value={inspectorTool} onValueChange={value => {
-          if (value === 'data' || value === 'audit' || value === 'plan') setInspectorToolsState(previous => ({ ...previous, selected: value }));
+          const tool = inspectorTools.find(item => item.id === value);
+          if (tool) setInspectorToolsState(previous => ({ ...previous, selected: tool.id }));
         }} className="audit-inspector-tabs">
           <div className="notebook-tool-bar">
             {!!inspectorToolsState.open.length && <TabsList variant="line" className="notebook-tool-tabs" aria-label="Open inspector tools">
@@ -502,6 +524,9 @@ export default function App() {
           </div>}
           {inspectorToolsState.open.includes('data') && <TabsContent value="data" keepMounted className="audit-inspector-panel">
             {!dataDialogOpen && dataExplorer}
+          </TabsContent>}
+          {inspectorToolsState.open.includes('files') && <TabsContent value="files" keepMounted className="audit-inspector-panel project-files-panel">
+            <ProjectFiles key={projectSession} model={filesModel} projectName={project?.name} active={inspectorTool === 'files'}/>
           </TabsContent>}
           {inspectorToolsState.open.includes('plan') && <TabsContent value="plan" keepMounted className="audit-inspector-panel">
             {chat.active ? <PlanTool key={`${projectSession}/${chat.active.id}`}
@@ -536,6 +561,13 @@ export default function App() {
         <DialogHeader><DialogTitle>Data Explorer</DialogTitle></DialogHeader>
         <DialogBody>{error && <p className="inline-error" role="alert">{error}</p>}{dataExplorer}</DialogBody>
         <DialogFooter><Button size="small" onClick={() => setDataDialogOpen(false)}>Close</Button></DialogFooter>
+      </DialogContent>
+    </Dialog>}
+    {filesInDialog && <Dialog open onOpenChange={open => { if (!open) setFilesDialogOpen(false); }}>
+      <DialogContent className="project-files-dialog" initialFocus={filesDialogClose} finalFocus={narrowToolsTrigger}>
+        <DialogHeader><DialogTitle>Files</DialogTitle></DialogHeader>
+        <DialogBody><ProjectFiles key={projectSession} model={filesModel} projectName={project?.name} active/></DialogBody>
+        <DialogFooter><Button ref={filesDialogClose} size="small" onClick={() => setFilesDialogOpen(false)}>Close</Button></DialogFooter>
       </DialogContent>
     </Dialog>}
     {showProviders && <AIProvidersSettings onClose={() => setShowProviders(false)}/>}

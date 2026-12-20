@@ -1,0 +1,248 @@
+// Run on Windows after building the release executable. All project data is disposable.
+const assert = require('node:assert/strict');
+const { spawn, execFileSync } = require('node:child_process');
+const fs = require('node:fs');
+const net = require('node:net');
+const os = require('node:os');
+const path = require('node:path');
+
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+async function until(read, label) {
+  for (let attempt = 0; attempt < 300; attempt++) {
+    const value = await read();
+    if (value) return value;
+    await sleep(50);
+  }
+  throw Error('Timed out waiting for ' + label);
+}
+
+async function main() {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dataforge-files-ui-'));
+  const server = net.createServer();
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const port = server.address().port;
+  await new Promise(resolve => server.close(resolve));
+  const exe = path.resolve(__dirname, '../src-tauri/target/release/dataforge.exe');
+  const app = spawn(exe, [], { windowsHide: true, env: {
+    ...process.env,
+    WEBVIEW2_USER_DATA_FOLDER: path.join(directory, 'webview'),
+    WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '--remote-debugging-port=' + port,
+  } });
+  let socket;
+  try {
+    const endpoint = await until(async () => {
+      try {
+        const response = await fetch('http://127.0.0.1:' + port + '/json/list');
+        return (await response.json()).find(target => target.type === 'page')?.webSocketDebuggerUrl;
+      } catch { return null; }
+    }, 'WebView2 debugger');
+    socket = new WebSocket(endpoint);
+    await new Promise((resolve, reject) => {
+      socket.addEventListener('open', resolve, { once: true });
+      socket.addEventListener('error', reject, { once: true });
+    });
+    const requests = new Map();
+    let nextId = 0;
+    socket.addEventListener('message', event => {
+      const message = JSON.parse(event.data);
+      if (!requests.has(message.id)) return;
+      const { resolve, reject } = requests.get(message.id);
+      requests.delete(message.id);
+      if (message.error) reject(Error(message.error.message));
+      else resolve(message.result);
+    });
+    const cdp = (method, params = {}) => new Promise((resolve, reject) => {
+      const id = ++nextId;
+      requests.set(id, { resolve, reject });
+      socket.send(JSON.stringify({ id, method, params }));
+    });
+    const evaluate = async expression => {
+      const result = await cdp('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
+      if (result.exceptionDetails) throw Error(result.exceptionDetails.exception?.description ?? result.exceptionDetails.text);
+      return result.result.value;
+    };
+    const query = selector => 'document.querySelector(' + JSON.stringify(selector) + ')';
+    const click = selector => evaluate(query(selector) + '.click()');
+    const waitFor = selector => until(() => evaluate('!!' + query(selector)), selector);
+    const waitForText = label => until(() => evaluate('document.body.innerText.includes(' + JSON.stringify(label) + ')'), label);
+    const row = name => '[role="treeitem"][aria-label="' + name + '"]';
+    const clickRow = name => click(row(name) + ' > [data-files-row]');
+    const button = name => 'button[aria-label="' + name + '"]';
+    const textButton = text => evaluate('[...document.querySelectorAll("button")].find(button => button.textContent.trim() === ' + JSON.stringify(text) + ').click()');
+    const menu = name => evaluate('[...document.querySelectorAll("[role=menuitem]")].find(item => item.textContent.trim() === ' + JSON.stringify(name) + ').click()');
+    const key = async name => {
+      const code = { ArrowUp: 38, ArrowDown: 40, ArrowLeft: 37, ArrowRight: 39, Home: 36, End: 35, Enter: 13, Escape: 27 }[name];
+      await cdp('Input.dispatchKeyEvent', { type: 'keyDown', key: name, code: name, windowsVirtualKeyCode: code });
+      await cdp('Input.dispatchKeyEvent', { type: 'keyUp', key: name, code: name, windowsVirtualKeyCode: code });
+    };
+    const resize = (width, height) => execFileSync('powershell.exe', ['-NoProfile', '-Command', [
+      'Add-Type \'using System; using System.Runtime.InteropServices; public static class Native { [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr w, int x, int y, int width, int height, bool repaint); }\'',
+      '$p=Get-Process -Id ' + app.pid,
+      'if (![Native]::MoveWindow($p.MainWindowHandle, 12, 12, ' + width + ', ' + height + ', $true)) { exit 1 }',
+    ].join('; ')], { windowsHide: true });
+
+    await waitFor(button('Open project'));
+    const setup = await evaluate('(async () => {' +
+      'const api = window.__TAURI_INTERNALS__; const invoke = api.invoke.bind(api);' +
+      'const location = ' + JSON.stringify(directory) + ';' +
+      'const a = await invoke("create_project", { name: "Files A", location });' +
+      'const b = await invoke("create_project", { name: "Files B", location });' +
+      'window.filesTest = { path: a.project.path, calls: [], held: false };' +
+      'const webview = window.chrome.webview;' +
+      'const postNative = webview.postMessage.bind(webview);' +
+      'webview.postMessage = message => {' +
+      ' const ipc = JSON.parse(message);' +
+      ' if (ipc.cmd === "plugin:dialog|open") { api.runCallback(ipc.callback, window.filesTest.path); return; }' +
+      ' if (ipc.cmd === "files_list_v1") {' +
+      '   const relativePath = ipc.payload.directory.relative_path; window.filesTest.calls.push(relativePath);' +
+      '   if (relativePath[0] === "Deferred") {' +
+      '     const original = api.callbacks.get(ipc.callback);' +
+      '     api.callbacks.set(ipc.callback, result => { window.filesTest.release = () => original(result); window.filesTest.held = true; });' +
+      '   }' +
+      ' } postNative(message);' +
+      '};' +
+      'const fetchNative = window.fetch.bind(window);' +
+      'const dialogUrl = api.convertFileSrc("plugin:dialog|open", "ipc");' +
+      'const listUrl = api.convertFileSrc("files_list_v1", "ipc");' +
+      'window.fetch = async (url, options) => {' +
+      ' if (url === dialogUrl) return new Response(JSON.stringify(window.filesTest.path), { headers: { "Tauri-Response": "ok", "Content-Type": "application/json" } });' +
+      ' const relativePath = url === listUrl ? JSON.parse(options.body).directory.relative_path : undefined;' +
+      ' if (relativePath) window.filesTest.calls.push(relativePath);' +
+      ' const response = await fetchNative(url, options);' +
+      ' if (relativePath?.[0] === "Deferred") {' +
+      '   await new Promise(resolve => { window.filesTest.release = resolve; window.filesTest.held = true; });' +
+      ' } return response;' +
+      '};' +
+      'return [a.project.path, b.project.path]; })()');
+    const [first, second] = setup;
+    for (const name of ['Deep', 'Deferred', 'Empty', 'Large', 'Oversize', 'NestedProject']) fs.mkdirSync(path.join(first, name));
+    fs.writeFileSync(path.join(first, 'Deferred', 'old-response.txt'), '');
+    fs.writeFileSync(path.join(first, 'NestedProject', 'project.sqlite'), '');
+    fs.writeFileSync(path.join(second, 'only-project-b.txt'), '');
+    for (let i = 0; i < 205; i++) fs.writeFileSync(path.join(first, 'Large', 'file-' + String(i).padStart(3, '0') + '.csv'), '');
+    for (let i = 0; i < 5001; i++) fs.writeFileSync(path.join(first, 'Oversize', String(i)), '');
+    let deep = path.join(first, 'Deep');
+    for (let i = 1; i <= 14; i++) {
+      deep = path.join(deep, 'Level ' + i);
+      fs.mkdirSync(deep);
+    }
+    const longName = 'résumé-' + 'long-file-name-'.repeat(12) + 'नोट.ipynb';
+    fs.writeFileSync(path.join(deep, longName), '');
+
+    resize(1440, 850);
+    const normalWidth = await until(async () => {
+      const width = await evaluate('innerWidth');
+      return width > 1100 && width;
+    }, 'normal viewport');
+    await click(button('Open project'));
+    try {
+      await waitFor(button('Switch project: Files A'));
+    } catch (error) {
+      throw Error(error.message + '\n' + await evaluate('document.body.innerText'));
+    }
+    await click(button('Show inspector'));
+    await textButton('Files');
+    await waitFor(row('Deep'));
+    assert.deepEqual(await evaluate('filesTest.calls'), [[]]);
+    assert.equal(await evaluate('document.querySelector("[role=tree]").getAttribute("aria-label")'), 'Project files');
+    assert.equal(await evaluate('!!document.querySelector(' + JSON.stringify(row('NestedProject, Open this project separately') + '[aria-disabled="true"]') + ')'), true);
+    assert.equal(await evaluate('!!document.querySelector(' + JSON.stringify(row('project.sqlite')) + ')'), false);
+
+    await evaluate('document.querySelector("[role=tree]").focus()');
+    await key('Home');
+    await key('ArrowRight');
+    await waitFor(row('Level 1'));
+    await key('ArrowRight');
+    assert.equal(await evaluate('document.getElementById(document.querySelector("[role=tree]").getAttribute("aria-activedescendant")).getAttribute("aria-label")'), 'Level 1');
+    await key('ArrowLeft');
+    assert.equal(await evaluate('document.getElementById(document.querySelector("[role=tree]").getAttribute("aria-activedescendant")).getAttribute("aria-label")'), 'Deep');
+    for (let i = 1; i <= 14; i++) {
+      await waitFor(row('Level ' + i));
+      await clickRow('Level ' + i);
+    }
+    await waitFor(row(longName));
+    await key('ArrowRight');
+    await key('Enter');
+    assert.equal(await evaluate(query(row(longName)) + '.getAttribute("aria-selected")'), 'true');
+    assert.equal(await evaluate('(() => { const name = ' + query(row(longName) + ' .project-files-name') + '; return name.scrollWidth > name.clientWidth; })()'), true);
+    const selectedUsesTheme = await evaluate('(() => { const root = document.documentElement; ' +
+      'const button = ' + query(row(longName) + ' > [data-files-row]') + '; button.style.transition = "none"; ' +
+      'root.style.setProperty("--color-selected", "rgb(47, 58, 69)"); ' +
+      'const color = getComputedStyle(button).backgroundColor; ' +
+      'root.style.removeProperty("--color-selected"); button.style.transition = ""; return color; })()');
+    assert.equal(selectedUsesTheme, 'rgb(47, 58, 69)');
+    if (process.env.DATAFORGE_FILES_SCREENSHOT) {
+      const capture = await cdp('Page.captureScreenshot', { format: 'png' });
+      fs.writeFileSync(process.env.DATAFORGE_FILES_SCREENSHOT.replace(/\.png$/, '-wide.png'), Buffer.from(capture.data, 'base64'));
+    }
+
+    await click(button('Open sidebar tool'));
+    await menu('Data Explorer');
+    await waitFor('[role="tab"][aria-label="Files"]');
+    await click('[role="tab"][aria-label="Files"]');
+    assert.equal(await evaluate(query(row(longName)) + '.getAttribute("aria-selected")'), 'true');
+    for (const mode of ['Notebook', 'Dashboard', 'Chat']) {
+      await evaluate('[...document.querySelectorAll(".mode-switch [role=tab]")].find(tab => tab.textContent.trim() === ' + JSON.stringify(mode) + ').click()');
+      assert.equal(await evaluate(query(row(longName)) + '.getAttribute("aria-selected")'), 'true');
+    }
+    await click(button('Collapse all folders'));
+    assert.equal(await evaluate('!!' + query(row(longName))), false);
+    await clickRow('Empty');
+    await waitForText('This folder is empty.');
+    await clickRow('Large');
+    await waitFor(row('file-199.csv'));
+    assert.equal(await evaluate('!!' + query(row('file-200.csv'))), false);
+    await textButton('Load more');
+    await waitFor(row('file-204.csv'));
+    assert.equal(await evaluate('(() => { const view = document.querySelector("[data-slot=scroll-area-viewport]"); return view.scrollHeight > view.clientHeight; })()'), true);
+    await clickRow('Oversize');
+    await waitForText('5,000-entry limit');
+    await clickRow('Deferred');
+    await until(() => evaluate('filesTest.held'), 'pending response');
+    await evaluate('filesTest.path = ' + JSON.stringify(second));
+    await click(button('Open project'));
+    await waitFor(button('Switch project: Files B'));
+    await waitFor(row('only-project-b.txt'));
+    await evaluate('filesTest.release()');
+    await sleep(100);
+    assert.equal(await evaluate('!!' + query(row('old-response.txt'))), false);
+    await clickRow('only-project-b.txt');
+    fs.writeFileSync(path.join(second, 'refresh-found.txt'), '');
+    await click(button('Refresh files'));
+    await waitFor(row('refresh-found.txt'));
+    assert.equal(await evaluate(query(row('only-project-b.txt')) + '.getAttribute("aria-selected")'), 'true');
+    await click(button('Close active sidebar tab'));
+    await until(() => evaluate('!' + query('[role=tab][aria-label="Files"]')), 'Files tab closure');
+
+    resize(970, 680);
+    const narrowWidth = await until(async () => {
+      const width = await evaluate('innerWidth');
+      return width < 1101 && width;
+    }, 'narrow viewport');
+    await click(button('Open sidebar tool'));
+    await menu('Files');
+    await waitFor('[role="dialog"] ' + row('only-project-b.txt'));
+    assert.equal(await evaluate('!!document.querySelector("aside[aria-label=\\"Context inspector\\"]")'), false);
+    if (process.env.DATAFORGE_FILES_SCREENSHOT) {
+      const capture = await cdp('Page.captureScreenshot', { format: 'png' });
+      fs.writeFileSync(process.env.DATAFORGE_FILES_SCREENSHOT, Buffer.from(capture.data, 'base64'));
+    }
+    try {
+      await until(() => evaluate('document.querySelector("[role=dialog]").contains(document.activeElement)'), 'dialog focus');
+    } catch (error) {
+      throw Error(error.message + ': ' + await evaluate('document.activeElement.outerHTML.slice(0, 500)'));
+    }
+    await key('Escape');
+    await until(() => evaluate('!document.querySelector("[role=dialog]")'), 'Files dialog dismissal');
+    await until(() => evaluate('document.activeElement.getAttribute("aria-label") === "Open sidebar tool"'), 'tool picker focus restoration');
+    console.log('Packaged Windows viewport widths:', normalWidth, narrowWidth, await evaluate('navigator.userAgent'));
+    console.log('Project Files native checks passed.');
+  } finally {
+    socket?.close();
+    app.kill();
+    await sleep(300);
+    try { fs.rmSync(directory, { recursive: true, force: true, maxRetries: 4, retryDelay: 200 }); } catch { /* WebView2 may still be leaving its isolated profile. */ }
+  }
+}
+
+main().catch(error => { console.error(error); process.exitCode = 1; });
