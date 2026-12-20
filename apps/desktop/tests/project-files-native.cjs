@@ -66,7 +66,14 @@ async function main() {
     const waitFor = selector => until(() => evaluate('!!' + query(selector)), selector);
     const waitForText = label => until(() => evaluate('document.body.innerText.includes(' + JSON.stringify(label) + ')'), label);
     const row = name => '[role="treeitem"][aria-label="' + name + '"]';
-    const clickRow = name => click(row(name) + ' > [data-files-row]');
+    const clickRow = async name => {
+      const selector = row(name) + ' > [data-files-row]';
+      const { x, y } = await evaluate('(() => { const row = ' + query(selector) + '; row.scrollIntoView({ block: "nearest" });' +
+        'const bounds = row.getBoundingClientRect(); return { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 }; })()');
+      await cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
+      await cdp('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 });
+      await cdp('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 });
+    };
     const button = name => 'button[aria-label="' + name + '"]';
     const textButton = text => evaluate('[...document.querySelectorAll("button")].find(button => button.textContent.trim() === ' + JSON.stringify(text) + ').click()');
     const menu = name => evaluate('[...document.querySelectorAll("[role=menuitem]")].find(item => item.textContent.trim() === ' + JSON.stringify(name) + ').click()');
@@ -115,9 +122,15 @@ async function main() {
       '};' +
       'return [a.project.path, b.project.path]; })()');
     const [first, second] = setup;
-    for (const name of ['Deep', 'Deferred', 'Empty', 'Large', 'Oversize', 'NestedProject']) fs.mkdirSync(path.join(first, name));
+    for (const name of ['Deep', 'Deferred', 'Empty', 'Large', 'Oversize', 'NestedProject', 'Paged']) fs.mkdirSync(path.join(first, name));
+    for (let i = 0; i < 201; i++) fs.mkdirSync(path.join(first, 'Paged', 'Branch ' + String(i).padStart(3, '0')));
+    const pagedBranch = path.join(first, 'Paged', 'Branch 200');
+    fs.writeFileSync(path.join(pagedBranch, 'keep-selected.txt'), '');
     fs.writeFileSync(path.join(first, 'Deferred', 'old-response.txt'), '');
-    fs.writeFileSync(path.join(first, 'NestedProject', 'project.sqlite'), '');
+    fs.copyFileSync(path.join(second, 'project.sqlite'), path.join(first, 'NestedProject', 'project.sqlite'));
+    fs.mkdirSync(path.join(first, 'OrdinaryMarker', 'OrdinaryChild'), { recursive: true });
+    fs.writeFileSync(path.join(first, 'OrdinaryMarker', 'project.sqlite'), 'Ordinary file');
+    fs.writeFileSync(path.join(first, 'OrdinaryMarker', 'OrdinaryChild', 'ordinary-child.txt'), '');
     fs.writeFileSync(path.join(second, 'only-project-b.txt'), '');
     for (let i = 0; i < 205; i++) fs.writeFileSync(path.join(first, 'Large', 'file-' + String(i).padStart(3, '0') + '.csv'), '');
     for (let i = 0; i < 5001; i++) fs.writeFileSync(path.join(first, 'Oversize', String(i)), '');
@@ -128,6 +141,8 @@ async function main() {
     }
     const longName = 'résumé-' + 'long-file-name-'.repeat(12) + 'नोट.ipynb';
     fs.writeFileSync(path.join(deep, longName), '');
+    fs.mkdirSync(path.join(first, 'Deep', 'Level 1', 'Sibling'));
+    fs.writeFileSync(path.join(first, 'Deep', 'Level 1', 'Sibling', 'sibling.txt'), '');
 
     resize(1440, 850);
     const normalWidth = await until(async () => {
@@ -185,10 +200,44 @@ async function main() {
       await evaluate('[...document.querySelectorAll(".mode-switch [role=tab]")].find(tab => tab.textContent.trim() === ' + JSON.stringify(mode) + ').click()');
       assert.equal(await evaluate(query(row(longName)) + '.getAttribute("aria-selected")'), 'true');
     }
+    assert.equal(await evaluate('filesTest.calls.some(path => path.includes("Sibling"))'), false);
+    await clickRow('Sibling');
+    await waitFor(row('sibling.txt'));
+    assert.equal(await evaluate(query(row('sibling.txt')) + '.getAttribute("aria-level")'), '4');
+    assert.ok(await evaluate('!!' + query(row(longName))));
+    await clickRow('Sibling');
+    assert.equal(await evaluate('!!' + query(row('sibling.txt'))), false);
+    await clickRow('OrdinaryMarker');
+    await waitFor(row('OrdinaryChild'));
+    await clickRow('OrdinaryChild');
+    await waitFor(row('ordinary-child.txt'));
     await click(button('Collapse all folders'));
     assert.equal(await evaluate('!!' + query(row(longName))), false);
     await clickRow('Empty');
     await waitForText('This folder is empty.');
+    await clickRow('Paged');
+    await waitFor(row('Branch 199'));
+    await textButton('Load more');
+    await waitFor(row('Branch 200'));
+    await clickRow('Branch 200');
+    await waitFor(row('keep-selected.txt'));
+    await clickRow('keep-selected.txt');
+    await clickRow('Paged');
+    assert.equal(await evaluate('!!' + query(row('keep-selected.txt'))), false);
+    await clickRow('Paged');
+    await waitFor(row('keep-selected.txt'));
+    const selectionAfterReopen = await evaluate(query(row('keep-selected.txt')) + '.getAttribute("aria-selected")');
+    fs.writeFileSync(path.join(pagedBranch, 'updated-nested.txt'), '');
+    const callsBeforeRefresh = await evaluate('filesTest.calls.length');
+    await click(button('Refresh files'));
+    await waitFor(row('updated-nested.txt'));
+    assert.equal(selectionAfterReopen, 'true', 'collapse and reopen preserve descendant selection');
+    assert.equal(await evaluate(query(row('keep-selected.txt')) + '.getAttribute("aria-selected")'), 'true');
+    const refreshPaths = await evaluate('filesTest.calls.slice(' + callsBeforeRefresh + ')');
+    assert.equal(refreshPaths.filter(path => path.length === 1 && path[0] === 'Paged').length, 2);
+    assert.ok(refreshPaths.some(path => path.join('/') === 'Paged/Branch 200'));
+    assert.ok(!refreshPaths.some(path => path[0] === 'Deep' || path[0] === 'Large'));
+    await clickRow('Paged');
     await clickRow('Large');
     await waitFor(row('file-199.csv'));
     assert.equal(await evaluate('!!' + query(row('file-200.csv'))), false);
@@ -211,6 +260,39 @@ async function main() {
     await click(button('Refresh files'));
     await waitFor(row('refresh-found.txt'));
     assert.equal(await evaluate(query(row('only-project-b.txt')) + '.getAttribute("aria-selected")'), 'true');
+    if (process.env.DATAFORGE_FILES_AFFECTED_PROJECT) {
+      const affected = path.resolve(process.env.DATAFORGE_FILES_AFFECTED_PROJECT);
+      const nested = path.join(affected, 'datasets');
+      const openFixture = async folder => {
+        await evaluate('filesTest.path = ' + JSON.stringify(folder));
+        await click(button('Open project'));
+      };
+      await openFixture(affected);
+      await waitFor(row('datasets, Open this project separately') + '[aria-disabled="true"]');
+      await clickRow('datasets, Open this project separately');
+      assert.equal(await evaluate('filesTest.calls.some(path => path[0] === "datasets")'), false);
+      await openFixture(nested);
+      const expectedFiles = fs.readdirSync(nested).filter(name => /\.csv$/i.test(name)).length;
+      assert.ok(expectedFiles > 0);
+      await until(() => evaluate('[...document.querySelectorAll("[role=treeitem][aria-level=\\"1\\"]")].filter(row => /\\.csv$/i.test(row.getAttribute("aria-label"))).length === ' + expectedFiles), 'affected CSV entries');
+      assert.equal(await evaluate('!!' + query(row('project.sqlite'))), false);
+
+      // The original nested root has no deeper folders. Exercise recursion on a disposable copy of its metadata.
+      const copied = path.join(directory, 'Affected project copy');
+      const deepFixture = path.join(copied, 'Verify A', 'Verify B', 'Verify C', 'Verify D');
+      fs.mkdirSync(deepFixture, { recursive: true });
+      fs.copyFileSync(path.join(nested, 'project.sqlite'), path.join(copied, 'project.sqlite'));
+      fs.writeFileSync(path.join(deepFixture, 'deep-verification.txt'), '');
+      await openFixture(copied);
+      for (const name of ['Verify A', 'Verify B', 'Verify C', 'Verify D']) {
+        await waitFor(row(name));
+        await clickRow(name);
+      }
+      await waitFor(row('deep-verification.txt'));
+      await openFixture(second);
+      await waitFor(row('only-project-b.txt'));
+      console.log('Affected project stayed isolated in its parent and listed', expectedFiles, 'CSV files when opened directly. Four-level navigation passed on its disposable copy.');
+    }
     await click(button('Close active sidebar tab'));
     await until(() => evaluate('!' + query('[role=tab][aria-label="Files"]')), 'Files tab closure');
 

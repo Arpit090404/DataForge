@@ -1,5 +1,21 @@
 # DataForge progress
 
+## Project Files nested-project detection (2026-12-20)
+
+The affected `datasets` folder contains a genuine DataForge SQLite project. Its version-37 schema has the core project and dataset tables and the saved project ID differs from the parent. That boundary is intentional. The defect in the Rust detector was broader: any entry named `project.sqlite` returned `nested_project` before inspecting its type or schema.
+
+Files now probes the bounded SQLite marker through a confined, read-only, no-follow handle. Core table definitions and a positive schema version identify current and legacy projects. Ordinary files, directories, and unrelated databases with that name stay browsable. Unverifiable markers get a separate unavailable reason. The existing shadcn File Tree and the project boundary remain in place. [Specification](spec/PROJECT_FILES.md)
+
+All six focused Rust filesystem tests passed, along with `npm exec -- tsc --noEmit`, the optimized Windows build, and `node tests/project-files-native.cjs` on packaged WebView2 159 at 1,424 and 954 CSS px. The actual parent kept `datasets` isolated, and opening that folder directly listed all five CSVs. The original nested project has no subdirectories, so its disposable copy was used to exercise four-level expansion. Both original SQLite metadata files were byte-identical after verification.
+
+## Project Files nested navigation (2026-12-20)
+
+The previous release opened ordinary nested NTFS directories through the existing Rust commands. A pointer-driven regression reproduced two faults in the renderer. The shadcn File Tree trigger selected the ancestor on collapse or reopen, overwriting its selected descendant. Refresh also reset every directory to page one, making branches opened from later pages unreachable until the user paged in again.
+
+Ancestor toggles now keep descendant selection. Refresh reloads previously viewed pages using fresh cursors and restores expanded branches as their references become available. Collapsed branches still load on demand. The Rust path validation, protected entries, and project-scope checks are unchanged. [Specification](spec/PROJECT_FILES.md)
+
+The optimized Windows build and its TypeScript checks passed. `node apps/desktop/tests/project-files-native.cjs` passed on packaged WebView2 159 at 1,424 and 954 CSS px using real NTFS project fixtures. Coverage included pointer and keyboard navigation through 14 nested folders, sibling and empty directories, selection across ancestor collapse and reopen, and refresh of a page-two branch without fetching collapsed branches. `cargo test --locked --lib project_files::tests -- --nocapture` passed all five filesystem tests.
+
 ## Project Files read-only UI (2026-12-20)
 
 Files is a global closable inspector tool in Chat, Notebook, and Dashboard. The same shadcn AI Elements Base UI File Tree opens from the narrow-window tool picker in a dialog. The shared Collapsible, Button, Scroll Area, Tooltip, and Spinner provide folder rows, filename truncation, scroll containment, and inline branch feedback. The tree lazily reads directory pages through the Rust host, preserves expansion and selection across inspector and workspace modes, and discards replies from ended project sessions. Refresh preserves matching entry identities. File opening, mutations, and watching remain scheduled after this read-only task. [Specification](spec/PROJECT_FILES.md) · [Roadmap](tasks/ROADMAP.md#next-workspace-milestone--project-files-before-dashboard)

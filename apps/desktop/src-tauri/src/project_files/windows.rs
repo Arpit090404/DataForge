@@ -1,8 +1,9 @@
 use super::{files_error, invalid_path, Result};
 use crate::AppError;
+use rusqlite::{Connection, MAIN_DB};
 use std::{
     fs::{File, OpenOptions},
-    io,
+    io::{self, Read},
     mem::{offset_of, size_of, MaybeUninit},
     os::windows::{
         fs::OpenOptionsExt,
@@ -205,11 +206,66 @@ pub(super) fn nested(directory: &File) -> Result<bool> {
     if case.Flags != 0 {
         return Err(files_error("unsupported_entry"));
     }
-    match open_child_raw(directory, "project.sqlite", 0, 0, SHARE | FILE_SHARE_DELETE) {
-        Ok(_) => Ok(true),
-        Err(2 | 3) => Ok(false),
-        Err(error) => Err(io_error(error)),
+    let unverified = || files_error("project_marker_unverified");
+    // Keep the same confined handle for the probe and exclude writers during the read.
+    let mut marker = match open_child_raw(
+        directory,
+        "project.sqlite",
+        FILE_READ_DATA | FILE_READ_ATTRIBUTES,
+        0,
+        FILE_SHARE_READ,
+    ) {
+        Ok(file) => file,
+        Err(2 | 3) => return Ok(false),
+        Err(_) => return Err(unverified()),
+    };
+    let details = metadata(&marker).map_err(|_| unverified())?;
+    if details.directory {
+        return Ok(false);
     }
+    const SQLITE_MAGIC: &[u8; 16] = b"SQLite format 3\0";
+    let mut header = [0; SQLITE_MAGIC.len()];
+    match marker.read_exact(&mut header) {
+        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(false),
+        Err(_) => return Err(unverified()),
+        Ok(()) if &header != SQLITE_MAGIC => return Ok(false),
+        Ok(()) => {}
+    }
+    const MAX_MARKER_BYTES: u64 = 16 * 1024 * 1024;
+    if !(100..=MAX_MARKER_BYTES).contains(&details.size) {
+        return Err(unverified());
+    }
+    let mut image = vec![0; details.size as usize];
+    image[..header.len()].copy_from_slice(&header);
+    marker
+        .read_exact(&mut image[header.len()..])
+        .map_err(|_| unverified())?;
+    // The in-memory probe never opens a pathname, reads a sidecar, or inspects project rows.
+    let mut probe = Connection::open_in_memory().map_err(|_| unverified())?;
+    probe
+        .pragma_update(None, "trusted_schema", false)
+        .map_err(|_| unverified())?;
+    probe
+        .deserialize_read_exact(MAIN_DB, image.as_slice(), image.len(), true)
+        .map_err(|_| unverified())?;
+    let version: i64 = probe
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .map_err(|_| unverified())?;
+    if version <= 0 {
+        return Ok(false);
+    }
+    probe.query_row(
+        "SELECT
+            (SELECT count(*) FROM sqlite_schema WHERE type='table' AND name IN ('project','datasets')) = 2
+            AND (SELECT count(*) FROM pragma_table_info('project')
+                 WHERE (name='id' AND type='TEXT' AND pk=1)
+                    OR (name IN ('name','created_at') AND type='TEXT' AND [notnull]=1)) = 3
+            AND (SELECT count(*) FROM pragma_table_info('datasets')
+                 WHERE (name='id' AND type='TEXT' AND pk=1)
+                    OR (name IN ('name','path','modified_ns','fingerprint','registered_at','status') AND type='TEXT' AND [notnull]=1)
+                    OR (name='size_bytes' AND type='INTEGER' AND [notnull]=1)) = 8",
+        [], |row| row.get(0),
+    ).map_err(|_| unverified())
 }
 
 pub(super) fn protected_identity(root: &File, name: &str) -> Result<Option<Identity>> {
