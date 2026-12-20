@@ -106,13 +106,20 @@ Run [the consolidated four-request acceptance script](PHASE_8_7_ACCEPTANCE.md) o
 | 10.13 Optional output export | 10.12 | If included, validate a bounded allowlist of selected plain-text and static image snapshots. Display historical status and omitted outputs. Core interchange has independent acceptance. |
 | 10.14 Integrated Notebook acceptance | 10.1–10.12 | Run focused renderer and locked/offline host suites, Chat chart regressions, disposable real Python checks, and native WebView2 acceptance at normal and minimum sizes using a near-limit Notebook. Exercise project reopen, evidence navigation and offline language assistance. |
 
-## Future workspace tool — Files explorer
+## Next workspace milestone — Project Files before Dashboard
 
-**Status:** Planned. Build a VS Code-style, filesystem-backed Files explorer for an explicitly opened project folder. Use the [shadcn AI Elements Base UI File Tree](https://ui.shadcn.com/docs/ai-elements/base/file-tree) as the preferred foundation, adapted to DataForge tokens and existing shared controls. Add Files to the existing right-inspector tool picker and tab system as a global, closable tool in Chat, Notebook, and Dashboard.
+**Status:** Specification drafted. Implement and accept Files before starting Dashboard development. Follow [Project Files](../spec/PROJECT_FILES.md) and [ADR 0017](../spec/DECISIONS/0017-project-files-boundary.md). Existing Chat and Notebook acceptance and deferred motion work remain tracked.
 
-1. **Host directory contract:** Scope directory reads to the active project root. Bound listings, handle unavailable or changed entries, and test traversal, links that resolve outside the project, and project-switch isolation.
-2. **Tree and interaction:** Show real nested folders and files with file-type icons, keyboard selection, folder expansion and collapse, and contextual actions. Keep file navigation independent of analytical source registration. Opening or selecting a file leaves the analytical registry unchanged. Any future action to register a file goes through the existing explicit source workflow.
-3. **Shell integration and acceptance:** Verify opening and closing the tab, keyboard and pointer navigation, focus restoration, theme and narrow-window behavior, and native WebView2. Verify that filesystem errors preserve usable navigation and that source and result access still use Data Explorer.
+1. **F1 — native boundary proof:** Demonstrate handle-bound project isolation and safe path operations on Windows.
+2. **F2 — typed lazy browsing:** Implement session-scoped bounded listings, protected entries, and pagination.
+3. **F3 — global Files tool:** Add the real tree to the shared right-inspector tabs with a narrow-window fallback.
+4. **F4 — open actions:** Add bounded script previews and existing explicit dataset and Notebook workflows.
+5. **F5 — file mutations:** Add exclusive create, no-overwrite rename/move, and confirmed deletion with registered-source protection.
+6. **F6 — external changes and acceptance:** Add bounded watch coverage, validate stale and changed state, and pass Windows host and packaged WebView2 acceptance.
+
+## Subsequent workspace milestone — Dashboard
+
+Begin Dashboard after Files F1–F6 acceptance. Continue from the shared chart renderer and persisted analytical artifacts in the [Dashboard design](../spec/REDESIGN_SPEC.md#6-future-dashboard-workspace).
 
 ## Advancement gates
 

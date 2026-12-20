@@ -1,5 +1,11 @@
 # DataForge progress
 
+## Project Files architecture (2026-12-20)
+
+Prioritized Files before Dashboard. [Project Files](spec/PROJECT_FILES.md) and [proposed ADR 0017](spec/DECISIONS/0017-project-files-boundary.md) define the project root and host-storage exclusions, typed Rust commands, Windows containment proof, lazy listings, file mutations, external changes, typed opening paths, and the global right-inspector tab. The [roadmap](tasks/ROADMAP.md#next-workspace-milestone--project-files-before-dashboard) splits the work into six independently verifiable tasks.
+
+Reviewed the current project/session, source registry, Notebook persistence and import, and inspector implementations alongside the component and Windows documentation. Planning only. Application code and runtime behavior remain unchanged. Windows filesystem and native WebView2 acceptance are implementation gates.
+
 ## Conversation sidebar and Data Explorer (2026-12-20)
 
 The left rail now holds project switching, conversation search, New chat, and a flat chat list with contextual row actions. The existing sidebar resize and collapse controls stay in place. Registered sources and Session Results are available through Data Explorer from any workspace. Narrow windows open the same content in a dialog. Chat links to saved results route there, with the existing schema, provenance, reference copy, and release controls.
