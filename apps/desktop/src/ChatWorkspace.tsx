@@ -32,7 +32,7 @@ import { Bubble, BubbleContent } from './components/ui/bubble';
 import { Message, MessageContent, MessageFooter } from './components/ui/message';
 import { Tooltip, TooltipContent, TooltipTrigger } from './components/ui/tooltip';
 import { MessageScroller, MessageScrollerContent, MessageScrollerItem, MessageScrollerProvider, MessageScrollerViewport } from './components/ui/message-scroller';
-import { SidebarMenuButton, SidebarMenuItem, SidebarMenuSub, SidebarMenuSubItem } from './components/ui/sidebar';
+import { SidebarMenu, SidebarMenuButton, SidebarMenuItem } from './components/ui/sidebar';
 import { TurnActivityTrace, type SavedRationale } from './ChatTurnTrace';
 
 type ChatActions = Conversations & { start: () => void };
@@ -94,14 +94,14 @@ function MessageActions({ text, createdAt, user, canEdit, canRegenerate, onEdit,
   </MessageFooter>;
 }
 
-export function ChatSidebar({ chat, enabled, visible, onOpen, errorMessage }: {
+export function ChatSidebar({ chat, enabled, visible, search, onOpen, errorMessage }: {
   chat: ChatActions;
   enabled: boolean;
   visible: boolean;
+  search: string;
   onOpen: (id: string) => void;
   errorMessage: (error: unknown) => string;
 }) {
-  const [expanded, setExpanded] = useState(true);
   const [edit, setEdit] = useState<Edit | null>(null);
   const [title, setTitle] = useState('');
   const [error, setError] = useState('');
@@ -115,20 +115,18 @@ export function ChatSidebar({ chat, enabled, visible, onOpen, errorMessage }: {
   const close = () => setEdit(null);
   const failed = (cause: unknown) => setError(errorMessage(cause));
 
-  return <SidebarMenuItem>
+  const term = search.trim().toLowerCase();
+  const matches = chat.list.filter(item => item.title.toLowerCase().includes(term));
+
+  return <>
     <div className="sidebar-menu-row">
-      <SidebarMenuButton aria-expanded={expanded} aria-controls="sidebar-chats" onClick={() => setExpanded(value => !value)}>
-        <MessageSquare aria-hidden="true"/><span>Chats</span>
-      </SidebarMenuButton>
-      <IconButton label="New conversation" disabled={!enabled || chat.pending} onClick={() => { setExpanded(true); chat.start(); }}><Plus aria-hidden="true"/></IconButton>
-      <IconButton label={expanded ? 'Collapse chats' : 'Expand chats'} aria-expanded={expanded} aria-controls="sidebar-chats" onClick={() => setExpanded(value => !value)}>
-        <ChevronDown aria-hidden="true" className={`sidebar-chevron${expanded ? ' open' : ''}`}/>
-      </IconButton>
+      <h2 className="chat-sidebar-heading">Chats</h2>
+      <Button size="small" variant="ghost" aria-label="New conversation" disabled={!enabled || chat.pending} onClick={chat.start}><Plus aria-hidden="true"/>New chat</Button>
     </div>
-    <SidebarMenuSub id="sidebar-chats" hidden={!expanded}>
-      {chat.list.map(item => {
+    <SidebarMenu aria-label="Conversations">
+      {matches.map(item => {
         const current = visible && item.id === chat.active?.id;
-        return <ContextMenu key={item.id}><ContextMenuTrigger render={<SidebarMenuSubItem/>} className={`chat-sidebar-item${current ? ' selected' : ''}`}>
+        return <ContextMenu key={item.id}><ContextMenuTrigger render={<SidebarMenuItem/>} className={`chat-sidebar-item${current ? ' selected' : ''}`}>
           <SidebarMenuButton aria-current={current ? 'true' : undefined} title={item.title} disabled={chat.pending} onClick={() => onOpen(item.id)}>
             <span>{item.title}</span>
           </SidebarMenuButton>
@@ -145,10 +143,10 @@ export function ChatSidebar({ chat, enabled, visible, onOpen, errorMessage }: {
           <ContextMenuItem destructive onClick={() => editConversation('delete', item)}>Delete</ContextMenuItem>
         </ContextMenuContent></ContextMenu>;
       })}
-      {!chat.list.length && <SidebarMenuSubItem className="sidebar-menu-empty">
-        {chat.pending ? 'Loading chats…' : chat.loadError ? 'Chats unavailable' : 'No conversations yet'}
-      </SidebarMenuSubItem>}
-    </SidebarMenuSub>
+      {!matches.length && <SidebarMenuItem className="sidebar-menu-empty">
+        {chat.pending ? 'Loading chats…' : chat.loadError ? 'Chats unavailable' : term ? 'No matching chats' : 'No conversations yet'}
+      </SidebarMenuItem>}
+    </SidebarMenu>
     <Dialog open={edit?.kind === 'rename'} onOpenChange={open => { if (!open && !chat.pending) close(); }}>
       <DialogContent>
         <form onSubmit={event => {
@@ -171,7 +169,7 @@ export function ChatSidebar({ chat, enabled, visible, onOpen, errorMessage }: {
       description={error || `“${edit?.item.title ?? ''}” and its saved messages will be permanently deleted.`}
       confirmLabel="Delete conversation" destructive busy={chat.pending} onCancel={close}
       onConfirm={() => { if (edit) chat.remove(edit.item.id, close, failed); }}/>
-  </SidebarMenuItem>;
+  </>;
 }
 
 type TimelineEntry =

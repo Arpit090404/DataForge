@@ -106,6 +106,14 @@ Run [the consolidated four-request acceptance script](PHASE_8_7_ACCEPTANCE.md) o
 | 10.13 Optional output export | 10.12 | If included, validate a bounded allowlist of selected plain-text and static image snapshots. Display historical status and omitted outputs. Core interchange has independent acceptance. |
 | 10.14 Integrated Notebook acceptance | 10.1–10.12 | Run focused renderer and locked/offline host suites, Chat chart regressions, disposable real Python checks, and native WebView2 acceptance at normal and minimum sizes using a near-limit Notebook. Exercise project reopen, evidence navigation and offline language assistance. |
 
+## Future workspace tool — Files explorer
+
+**Status:** Planned. Build a VS Code-style, filesystem-backed Files explorer for an explicitly opened project folder. Use the [shadcn AI Elements Base UI File Tree](https://ui.shadcn.com/docs/ai-elements/base/file-tree) as the preferred foundation, adapted to DataForge tokens and existing shared controls. Add Files to the existing right-inspector tool picker and tab system as a global, closable tool in Chat, Notebook, and Dashboard.
+
+1. **Host directory contract:** Scope directory reads to the active project root. Bound listings, handle unavailable or changed entries, and test traversal, links that resolve outside the project, and project-switch isolation.
+2. **Tree and interaction:** Show real nested folders and files with file-type icons, keyboard selection, folder expansion and collapse, and contextual actions. Keep file navigation independent of analytical source registration. Opening or selecting a file leaves the analytical registry unchanged. Any future action to register a file goes through the existing explicit source workflow.
+3. **Shell integration and acceptance:** Verify opening and closing the tab, keyboard and pointer navigation, focus restoration, theme and narrow-window behavior, and native WebView2. Verify that filesystem errors preserve usable navigation and that source and result access still use Data Explorer.
+
 ## Advancement gates
 
 The 2026-12-12 adaptive progression pass reconfirmed Continue, Revise, and Conclude, exact investigation and revision binding, limits, and separate approvals. Phase 8.6 adds synthetic synthesis verification. Native WebView2 acceptance and separately authorized live evaluation remain under 8.7.
