@@ -1,5 +1,11 @@
 # DataForge progress
 
+## Project Files read-only UI (2026-12-20)
+
+Files is a global closable inspector tool in Chat, Notebook, and Dashboard. The same shadcn AI Elements Base UI File Tree opens from the narrow-window tool picker in a dialog. The shared Collapsible, Button, Scroll Area, Tooltip, and Spinner provide folder rows, filename truncation, scroll containment, and inline branch feedback. The tree lazily reads directory pages through the Rust host, preserves expansion and selection across inspector and workspace modes, and discards replies from ended project sessions. Refresh preserves matching entry identities. File opening, mutations, and watching remain scheduled after this read-only task. [Specification](spec/PROJECT_FILES.md) · [Roadmap](tasks/ROADMAP.md#next-workspace-milestone--project-files-before-dashboard)
+
+The optimized Tauri release build, `npm exec -- tsc --noEmit` from `apps/desktop`, and `node apps/desktop/tests/notebook-session-results.cjs` passed. `node apps/desktop/tests/project-files-native.cjs` passed against packaged WebView2 159 at 1,424 and 954 CSS px. Coverage included 14 nested levels, a truncated Unicode filename selected by keyboard, semantic selection color, 205 entries across pages, the 5,001-entry limit state, refresh, tool closure and mode preservation, project switching with a delayed old response, and Escape with focus restoration in the narrow dialog. The native test substituted the picker result with disposable fixture paths and used the real Rust host for project and filesystem operations.
+
 ## Project Files read-only host (2026-12-20)
 
 The Rust host provides session-scoped workspace, paginated directory listing, and entry metadata commands. Handles pin the verified Windows NTFS root and path ancestors while reading. The host rejects traversal and stale sessions, hides application storage, and marks linked and nested-project entries unavailable. Listings sort folders first, return up to 200 entries per page, and return an explicit limit state above 5,000 entries. The source registry remains authoritative for dataset identity and provenance. [Project Files](spec/PROJECT_FILES.md) · [ADR 0017](spec/DECISIONS/0017-project-files-boundary.md)

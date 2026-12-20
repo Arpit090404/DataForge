@@ -1,6 +1,6 @@
 # Project Files explorer
 
-**Status:** The read-only Rust foundation is implemented. [ADR 0017](DECISIONS/0017-project-files-boundary.md) records the boundary decision. The sidebar, file opening, mutations, and watching remain scheduled before Dashboard.
+**Status:** The read-only Rust foundation and global Files tool are implemented. [ADR 0017](DECISIONS/0017-project-files-boundary.md) records the boundary decision. File opening, mutations, and watching remain scheduled before Dashboard.
 
 ## Existing seams
 
@@ -100,9 +100,9 @@ A follow-on explicit **Locate moved source** action belongs in Data Explorer. De
 
 ## UI and delivery
 
-Use the existing global Inspector tool picker and tab strip. Files opens as a closable tab, stays available in Chat, Notebook and the Dashboard shell, and keeps view state across mode changes in the same project. The current inspector remains closed at startup. Clear file state on project change. On narrow windows, expose Files through the inspector tool picker or its shell fallback and render the same tree in a dialog, following Data Explorer. Preserve shell resizing, focus restoration, escape, and theme semantics.
+Files uses the global Inspector picker and closable tab strip across Chat, Notebook and the Dashboard shell. The inspector starts closed. At narrow widths a title-bar tool picker opens the same Files view in a dialog. Tool and workspace changes preserve the active project's expansion and selection. Changing project sessions resets both and discards outstanding replies from the old session. Refresh reloads the root and descendants that remain expanded and discoverable in the fetched pages. Selection remains tied to the entry stamp.
 
-Use [shadcn AI Elements Base UI File Tree](https://ui.shadcn.com/docs/ai-elements/base/file-tree) as the preferred tree composition. Its Base UI example composes Collapsible and Button, so add tree semantics and keyboard behavior for this tool. Show filename and semantic file-type icon with truncation and full-name tooltip. Use single selection, arrow keys to navigate and expand folders, Enter to open, and Shift+F10 for contextual actions. Use the existing Context Menu, Collapsible, Scroll Area, AlertDialog, Tooltip and semantic tokens. Keep the tree independent of conversation search and the source registry. Show loading, empty, unavailable, stale-list and workspace-closed states, and restore focus after actions. Add the tab when the real listing is ready.
+The tree follows the [shadcn AI Elements Base UI File Tree](https://ui.shadcn.com/docs/ai-elements/base/file-tree) Collapsible and Button composition. The section has single selection, file-type icons, and full-name tooltips. Arrow keys navigate and expand or collapse folders. Enter and Space toggle folders, select files, and activate pagination and recovery rows. The read-only tool shows loading, empty, unavailable, stale-list, and limit states using the shared Scroll Area, Spinner, Tooltip, and semantic tokens. Future contextual actions can add Context Menu and confirmation through AlertDialog.
 
 | Task | Independently testable outcome |
 | --- | --- |
