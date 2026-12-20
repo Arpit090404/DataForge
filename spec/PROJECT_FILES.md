@@ -1,10 +1,10 @@
 # Project Files explorer
 
-**Status:** Proposed for implementation before Dashboard. [ADR 0017](DECISIONS/0017-project-files-boundary.md) records the boundary decision. This specification defines proposed contracts and release gates.
+**Status:** The read-only Rust foundation is implemented. [ADR 0017](DECISIONS/0017-project-files-boundary.md) records the boundary decision. The sidebar, file opening, mutations, and watching remain scheduled before Dashboard.
 
 ## Existing seams
 
-- The Rust host creates a folder under a canonicalized location and opens existing projects through their metadata database. `ActiveProject` holds a fresh `ProjectSession` on each open. The current display path passes through `shown()`; retain the native canonical root during project activation for Files. Bind file work to the host session, in addition to the renderer's existing project generation. [Project host](../apps/desktop/src-tauri/src/lib.rs) · [Project session](../apps/desktop/src-tauri/src/conversation_grants.rs)
+- The Rust host creates a folder under a canonicalized location and opens existing projects through their metadata database. The Files host pins the native root while loading the project and retains its identity independently of the display path. Each project activation owns a fresh Files scope. The future renderer also checks its existing project generation before applying results. [Project host](../apps/desktop/src-tauri/src/lib.rs) · [Project session](../apps/desktop/src-tauri/src/conversation_grants.rs)
 - CSV registration stores a UUID, canonical absolute location, size, modification time, and fingerprint. Explicit registration already accepts paths outside the project. The status refresh checks the existing record and reports changes without replacing the registration. Notebook documents are SQLite records. Source-only `.ipynb` import creates a separate Notebook. Scripts remains a future workspace. [Source registration](../apps/desktop/src-tauri/src/lib.rs) · [Notebook storage](../apps/desktop/src-tauri/src/notebook.rs) · [Notebook 2.0](NOTEBOOK_2_0.md)
 - The shell owns Inspector tool IDs, open tabs, active tab, and resize/collapse state. Data Explorer already has a narrow-window dialog fallback. Reuse this shell and its tool lifecycle. [Inspector implementation](../apps/desktop/src/App.tsx)
 
@@ -21,7 +21,7 @@ The **Files workspace** is the user-file portion of the active DataForge project
 | Nested DataForge projects and indirections | Treat nested project directories as opaque, using the presence of the project metadata marker as a conservative boundary. Display symlinks, junctions, mount points, and other reparse entries as unavailable and leave their targets unread. Do not traverse or mutate them in v1. |
 | External registered sources | Keep their existing Data Explorer access and stable IDs. They lie outside Files even if a link inside the tree points to them. |
 
-Inventory existing host-owned paths in one Rust module as an implementation gate. Check both normalized entry names and protected object identities. In v1, treat multiply linked files as unavailable for open and mutation, including hard links to app storage. An unavailable entry still identifies its visible name and the reason it is unavailable. Storage ownership stays with the existing host modules. Files is an analyst-facing local tool and exposes no agent or provider filesystem capability. This is a boundary for Files commands and does not expand the guarantees of trusted Notebook Python or existing worker isolation.
+The read-only host blocks the two root databases, SQLite journals, WAL and SHM files, the DuckDB WAL and spill directory, and exact UUID-shaped temporary names from Notebook and result exports. It checks normalized names and reserved object identities and marks reparse points, multiply linked files, and opaque nested projects unavailable without reading their contents. An unavailable row has a visible name and reason but no actionable entry reference. Storage ownership stays with the existing host modules. Files is an analyst-facing local tool and exposes no agent or provider filesystem capability. This boundary applies to Files commands and does not expand the guarantees of trusted Notebook Python or existing worker isolation.
 
 ## Rust interface and validation
 
@@ -34,8 +34,8 @@ struct FilesScope { project_id: ProjectId, session: FilesSessionToken }
 struct ProjectRelativePath(Vec<Segment>); // [] identifies only the root
 struct EntryRef { relative_path: ProjectRelativePath, stamp: EntryStamp }
 enum EntryKind { File, Directory, Unavailable { reason: FilesErrorCode } }
-struct Entry { entry: EntryRef, name: String, kind: EntryKind, size_bytes: Option<u64> }
-struct DirectoryPage { listing: ListingId, entries: Vec<Entry>, next: Option<Cursor>, omitted: u32 }
+struct Entry { entry: Option<EntryRef>, name: String, kind: EntryKind, size_bytes: Option<DecimalString>, modified_windows_ticks: Option<DecimalString> }
+struct DirectoryPage { listing: ListingId, entries: Vec<Entry>, next: Option<Cursor>, limit_reached: bool }
 enum FileIntent { Preview, InspectSource, RegisterCsv, ImportNotebook }
 enum OpenOutcome { PlainText(Preview), RegisteredSource(DatasetId), ImportedNotebook(NotebookId), Details(FileDetails) }
 enum Mutation {
@@ -48,8 +48,9 @@ enum Mutation {
 
 | Command | Request and response |
 | --- | --- |
-| `files_workspace_v1` | Takes the active project ID. Returns the current scope, verified root entry, and available features. Use no renderer-supplied root. |
-| `files_list_v1` | Takes a scope, directory reference, and optional cursor. Returns one sorted directory page. |
+| `files_workspace_v1` | Implemented. Takes the active project ID and returns the current scope and verified root reference. The root is host-owned. |
+| `files_list_v1` | Implemented. Takes a scope, directory reference, and optional cursor. Returns one sorted directory page. |
+| `files_metadata_v1` | Implemented. Takes a scope and current entry reference. Returns verified entry type, file size, and last-write time. Uses decimal strings for lossless IPC and reads only metadata. |
 | `files_open_v1` | Takes a scope, current file reference, and explicit intent. Returns a bounded preview, existing workflow ID, or typed details. |
 | `files_prepare_delete_v1` | Takes a scope and current entry. Returns a short-lived, single-use review tied to the exact entry, its verified parent, and its current eligibility. |
 | `files_mutate_v1` | Takes a scope and typed mutation. Returns affected parents and a new entry reference when applicable. |
@@ -65,7 +66,7 @@ Return bounded error codes such as `project_closed`, `stale_entry`, `invalid_pat
 
 ## Listing, refresh, and external changes
 
-- List the root when Files opens. Fetch only expanded directories, with folders first and a deterministic filename order. Start with pages of 200 and at most 5,000 inspected entries per directory, including entries later filtered out. Detect overflow by observing at most one entry beyond the cap and show a directory-limit state. Cap serialized responses, per-session retained listings, and concurrent tasks. Cursors refer to short-lived bounded listings and bind the session, directory, and listing version. Reject expired, invalidated, or mismatched cursors and restart the listing. Never enumerate the whole project or hash source contents for tree rows.
+- List the root when Files opens. Fetch only expanded directories, with folders first and names in case-sensitive lexical order. Pages contain up to 200 rows. Enumeration inspects at most 5,001 entries, including entries later filtered out. A directory over 5,000 entries returns a limit state and an empty page to avoid presenting an arbitrary subset. The host permits four concurrent requests and retains two paginated snapshots per scope for up to 30 seconds. Single-use cursors bind the session, directory identity, and directory revision. A directory reference survives changes to its contents. A file reference is invalidated by changes to its identity or observed metadata. Rerun the listing when a cursor goes stale. Tree rows use filesystem metadata and never hash source contents.
 - Watch the verified root and visible expanded directories only, non-recursively, while Files is visible. Bound active handles and buffer size. Try the existing Windows dependency with `ReadDirectoryChangesW` and asynchronous cancellation. Coalesce notifications and send only session-scoped directory invalidations and a full-refresh signal for overflow, watch loss, or ambiguous changes. On root loss, invalidate the Files session and require reopening the project. A watcher event never authorizes an action, remaps a selected path to a different file, or proves a source move.
 - Re-list affected expanded branches and preserve valid expansion and selection. A replaced selected entry needs a new selection. Mark pre-existing previews stale until refreshed. Refresh on focus and allow manual Refresh. If monitoring is unavailable or capped, say so and keep those refresh paths available. Cancel the watcher when closing Files or switching projects. [Windows directory notifications](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-readdirectorychangesw)
 

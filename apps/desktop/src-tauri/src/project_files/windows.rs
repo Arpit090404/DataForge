@@ -1,0 +1,356 @@
+use super::{files_error, invalid_path, Result};
+use crate::AppError;
+use std::{
+    fs::{File, OpenOptions},
+    io,
+    mem::{offset_of, size_of, MaybeUninit},
+    os::windows::{
+        fs::OpenOptionsExt,
+        io::{AsRawHandle, FromRawHandle},
+    },
+    path::{Component, Path, Prefix},
+    ptr::null_mut,
+};
+use windows_sys::{
+    Wdk::{
+        Foundation::OBJECT_ATTRIBUTES,
+        Storage::FileSystem::{
+            NtOpenFile, FILE_DIRECTORY_FILE, FILE_OPEN_REPARSE_POINT, FILE_SYNCHRONOUS_IO_NONALERT,
+        },
+    },
+    Win32::{
+        Foundation::{
+            GetLastError, RtlNtStatusToDosError, HANDLE, OBJ_CASE_INSENSITIVE, UNICODE_STRING,
+        },
+        Globalization::{CompareStringOrdinal, CSTR_EQUAL},
+        Storage::FileSystem::*,
+        System::IO::IO_STATUS_BLOCK,
+    },
+};
+
+const SHARE: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE;
+const REPARSE: u32 = FILE_ATTRIBUTE_REPARSE_POINT;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Identity {
+    pub volume: u64,
+    pub file: [u8; 16],
+    pub created: i64,
+}
+
+pub(super) struct Metadata {
+    pub identity: Identity,
+    pub changed: i64,
+    pub written: i64,
+    pub directory: bool,
+    pub size: u64,
+}
+
+pub(super) fn io_error(raw: i32) -> AppError {
+    match raw {
+        2 | 3 | 303 => files_error("stale_entry"),
+        5 | 32 | 33 | 65 => files_error("access_denied"),
+        _ => files_error("filesystem_error"),
+    }
+}
+
+fn last_error() -> AppError {
+    io_error(unsafe { GetLastError() } as i32)
+}
+
+fn query<T: Default>(file: &File, class: FILE_INFO_BY_HANDLE_CLASS) -> Result<T> {
+    let mut info = T::default();
+    // Each caller pairs the requested class with its corresponding Windows struct.
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            class,
+            (&mut info as *mut T).cast(),
+            size_of::<T>() as u32,
+        )
+    };
+    if ok == 0 {
+        Err(last_error())
+    } else {
+        Ok(info)
+    }
+}
+
+pub(super) fn attributes(file: &File) -> Result<u32> {
+    Ok(query::<FILE_ATTRIBUTE_TAG_INFO>(file, FileAttributeTagInfo)?.FileAttributes)
+}
+
+pub(super) fn metadata(file: &File) -> Result<Metadata> {
+    let basic: FILE_BASIC_INFO = query(file, FileBasicInfo)?;
+    if basic.FileAttributes & REPARSE != 0 {
+        return Err(files_error("reparse_point"));
+    }
+    let standard: FILE_STANDARD_INFO = query(file, FileStandardInfo)?;
+    if standard.DeletePending {
+        return Err(files_error("stale_entry"));
+    }
+    if !standard.Directory && standard.NumberOfLinks != 1 {
+        return Err(files_error("hard_link"));
+    }
+    let id: FILE_ID_INFO = query(file, FileIdInfo)?;
+    Ok(Metadata {
+        identity: Identity {
+            volume: id.VolumeSerialNumber,
+            file: id.FileId.Identifier,
+            created: basic.CreationTime,
+        },
+        changed: basic.ChangeTime,
+        written: basic.LastWriteTime,
+        directory: standard.Directory,
+        size: standard.EndOfFile.max(0) as u64,
+    })
+}
+
+pub(super) fn equal_name(left: &str, right: &str) -> bool {
+    let left: Vec<_> = left.encode_utf16().collect();
+    let right: Vec<_> = right.encode_utf16().collect();
+    unsafe {
+        CompareStringOrdinal(
+            left.as_ptr(),
+            left.len() as i32,
+            right.as_ptr(),
+            right.len() as i32,
+            1,
+        ) == CSTR_EQUAL
+    }
+}
+
+fn open_child_raw(
+    parent: &File,
+    name: &str,
+    access: u32,
+    options: u32,
+    share: u32,
+) -> std::result::Result<File, i32> {
+    let mut name: Vec<_> = name.encode_utf16().collect();
+    let length = (name.len() * size_of::<u16>()) as u16;
+    let mut name = UNICODE_STRING {
+        Length: length,
+        MaximumLength: length,
+        Buffer: name.as_mut_ptr(),
+    };
+    let attributes = OBJECT_ATTRIBUTES {
+        Length: size_of::<OBJECT_ATTRIBUTES>() as u32,
+        RootDirectory: parent.as_raw_handle(),
+        ObjectName: &mut name,
+        Attributes: OBJ_CASE_INSENSITIVE,
+        SecurityDescriptor: null_mut(),
+        SecurityQualityOfService: null_mut(),
+    };
+    let mut handle: HANDLE = null_mut();
+    let mut status_block = MaybeUninit::<IO_STATUS_BLOCK>::uninit();
+    // Relative single-component open. Reparse points are opened as objects and never followed.
+    let status = unsafe {
+        NtOpenFile(
+            &mut handle,
+            access | SYNCHRONIZE,
+            &attributes,
+            status_block.as_mut_ptr(),
+            share,
+            options | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT,
+        )
+    };
+    if status < 0 {
+        return Err(unsafe { RtlNtStatusToDosError(status) } as i32);
+    }
+    // NtOpenFile transferred a new owning handle on success.
+    Ok(unsafe { File::from_raw_handle(handle) })
+}
+
+pub(super) fn child(parent: &File, name: &str, list: bool) -> Result<File> {
+    let access = FILE_READ_ATTRIBUTES | if list { FILE_LIST_DIRECTORY } else { 0 };
+    let options = if list { FILE_DIRECTORY_FILE } else { 0 };
+    let file = open_child_raw(parent, name, access, options, SHARE).map_err(io_error)?;
+    if attributes(&file)? & REPARSE != 0 {
+        return Err(files_error("reparse_point"));
+    }
+    // Require the exact name returned by enumeration. This also rejects NTFS short-name aliases.
+    let mut buffer = vec![0u16; 512];
+    loop {
+        let length = unsafe {
+            GetFinalPathNameByHandleW(
+                file.as_raw_handle(),
+                buffer.as_mut_ptr(),
+                buffer.len() as u32,
+                FILE_NAME_NORMALIZED | VOLUME_NAME_DOS,
+            )
+        } as usize;
+        if length == 0 {
+            return Err(last_error());
+        }
+        if length >= 32_768 {
+            return Err(invalid_path());
+        }
+        if length >= buffer.len() {
+            buffer.resize(length + 1, 0);
+            continue;
+        }
+        let final_name = buffer[..length]
+            .rsplit(|unit| *unit == u16::from(b'\\'))
+            .next();
+        if !final_name.is_some_and(|actual| actual.iter().copied().eq(name.encode_utf16())) {
+            return Err(files_error("unsupported_entry"));
+        }
+        return Ok(file);
+    }
+}
+
+pub(super) fn nested(directory: &File) -> Result<bool> {
+    let case: FILE_CASE_SENSITIVE_INFO = query(directory, FileCaseSensitiveInfo)?;
+    if case.Flags != 0 {
+        return Err(files_error("unsupported_entry"));
+    }
+    match open_child_raw(directory, "project.sqlite", 0, 0, SHARE | FILE_SHARE_DELETE) {
+        Ok(_) => Ok(true),
+        Err(2 | 3) => Ok(false),
+        Err(error) => Err(io_error(error)),
+    }
+}
+
+pub(super) fn protected_identity(root: &File, name: &str) -> Result<Option<Identity>> {
+    let object = match open_child_raw(
+        root,
+        name,
+        FILE_READ_ATTRIBUTES,
+        0,
+        SHARE | FILE_SHARE_DELETE,
+    ) {
+        Ok(file) => file,
+        Err(2 | 3 | 303) => return Ok(None),
+        Err(code) => return Err(io_error(code)),
+    };
+    let basic: FILE_BASIC_INFO = query(&object, FileBasicInfo)?;
+    let id: FILE_ID_INFO = query(&object, FileIdInfo)?;
+    Ok(Some(Identity {
+        volume: id.VolumeSerialNumber,
+        file: id.FileId.Identifier,
+        created: basic.CreationTime,
+    }))
+}
+
+pub(super) fn pin_root(path: &Path, list: bool) -> Result<Vec<File>> {
+    let mut parts = path.components();
+    let drive = match parts.next() {
+        Some(Component::Prefix(prefix)) => match prefix.kind() {
+            Prefix::VerbatimDisk(letter) => letter as char,
+            _ => return Err(files_error("unsupported_volume")),
+        },
+        _ => return Err(files_error("unsupported_volume")),
+    };
+    if parts.next() != Some(Component::RootDir) {
+        return Err(files_error("unsupported_volume"));
+    }
+    let drive_path = format!(r"\\?\{drive}:\");
+    let drive_wide: Vec<_> = drive_path.encode_utf16().chain([0]).collect();
+    // DRIVE_FIXED is the local fixed-disk Win32 drive type.
+    if unsafe { GetDriveTypeW(drive_wide.as_ptr()) } != 3 {
+        return Err(files_error("unsupported_volume"));
+    }
+    let drive = OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .share_mode(SHARE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(drive_path)
+        .map_err(|error: io::Error| io_error(error.raw_os_error().unwrap_or_default()))?;
+    if attributes(&drive)? & REPARSE != 0 {
+        return Err(files_error("unsupported_volume"));
+    }
+    let mut format = [0u16; 16];
+    let ok = unsafe {
+        GetVolumeInformationByHandleW(
+            drive.as_raw_handle(),
+            null_mut(),
+            0,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            format.as_mut_ptr(),
+            format.len() as u32,
+        )
+    };
+    if ok == 0 || format[..5] != [78, 84, 70, 83, 0] {
+        return Err(files_error("unsupported_volume"));
+    }
+    let mut handles = vec![drive];
+    let mut parts = parts.peekable();
+    while let Some(part) = parts.next() {
+        let Component::Normal(part) = part else {
+            return Err(invalid_path());
+        };
+        let name = part.to_str().ok_or_else(invalid_path)?;
+        super::validate_segment(name)?;
+        let next = child(
+            handles.last().unwrap(),
+            name,
+            list && parts.peek().is_none(),
+        )?;
+        if attributes(&next)? & FILE_ATTRIBUTE_DIRECTORY == 0 {
+            return Err(files_error("stale_entry"));
+        }
+        handles.push(next);
+    }
+    if handles.len() == 1 {
+        return Err(files_error("unsupported_volume"));
+    }
+    Ok(handles)
+}
+
+pub(super) fn enumerate(
+    directory: &File,
+    mut visit: impl FnMut(&[u16], u32) -> Result<bool>,
+) -> Result<()> {
+    // The buffer is aligned for the variable-length directory records.
+    let mut buffer = [0u64; 4096];
+    let size = size_of::<[u64; 4096]>();
+    let base = buffer.as_mut_ptr().cast::<u8>();
+    let mut class = FileFullDirectoryRestartInfo;
+    loop {
+        let success = unsafe {
+            GetFileInformationByHandleEx(directory.as_raw_handle(), class, base.cast(), size as u32)
+        };
+        if success == 0 {
+            return if unsafe { GetLastError() } == 18 {
+                Ok(())
+            } else {
+                Err(last_error())
+            };
+        }
+        class = FileFullDirectoryInfo;
+        let mut offset = 0;
+        loop {
+            let name_offset = offset + offset_of!(FILE_FULL_DIR_INFO, FileName);
+            if name_offset > size {
+                return Err(files_error("filesystem_error"));
+            }
+            let read =
+                |field: usize| unsafe { base.add(offset + field).cast::<u32>().read_unaligned() };
+            let next = read(offset_of!(FILE_FULL_DIR_INFO, NextEntryOffset)) as usize;
+            let bytes = read(offset_of!(FILE_FULL_DIR_INFO, FileNameLength)) as usize;
+            let flags = read(offset_of!(FILE_FULL_DIR_INFO, FileAttributes));
+            let record_end = if next == 0 { size } else { offset + next };
+            if record_end > size || bytes == 0 || bytes % 2 != 0 || name_offset + bytes > record_end
+            {
+                return Err(files_error("filesystem_error"));
+            }
+            // FileName stores exactly FileNameLength bytes and has no terminating NUL.
+            let name = unsafe {
+                std::slice::from_raw_parts(base.add(name_offset).cast::<u16>(), bytes / 2)
+            };
+            if name != [46] && name != [46, 46] && !visit(name, flags)? {
+                return Ok(());
+            }
+            if next == 0 {
+                break;
+            }
+            if next % align_of::<u64>() != 0 {
+                return Err(files_error("filesystem_error"));
+            }
+            offset = record_end;
+        }
+    }
+}
