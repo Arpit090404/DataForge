@@ -1,0 +1,115 @@
+# Project Files explorer
+
+**Status:** Proposed for implementation before Dashboard. [ADR 0017](DECISIONS/0017-project-files-boundary.md) records the boundary decision. This specification defines proposed contracts and release gates.
+
+## Existing seams
+
+- The Rust host creates a folder under a canonicalized location and opens existing projects through their metadata database. `ActiveProject` holds a fresh `ProjectSession` on each open. The current display path passes through `shown()`; retain the native canonical root during project activation for Files. Bind file work to the host session, in addition to the renderer's existing project generation. [Project host](../apps/desktop/src-tauri/src/lib.rs) · [Project session](../apps/desktop/src-tauri/src/conversation_grants.rs)
+- CSV registration stores a UUID, canonical absolute location, size, modification time, and fingerprint. Explicit registration already accepts paths outside the project. The status refresh checks the existing record and reports changes without replacing the registration. Notebook documents are SQLite records. Source-only `.ipynb` import creates a separate Notebook. Scripts remains a future workspace. [Source registration](../apps/desktop/src-tauri/src/lib.rs) · [Notebook storage](../apps/desktop/src-tauri/src/notebook.rs) · [Notebook 2.0](NOTEBOOK_2_0.md)
+- The shell owns Inspector tool IDs, open tabs, active tab, and resize/collapse state. Data Explorer already has a narrow-window dialog fallback. Reuse this shell and its tool lifecycle. [Inspector implementation](../apps/desktop/src/App.tsx)
+
+## Workspace boundary
+
+The **Files workspace** is the user-file portion of the active DataForge project directory. A project picker opens a DataForge project as it does today. There is no second root picker, multi-root view, extra trust grant, or migration that relocates user files.
+
+| Entry | Files behavior |
+| --- | --- |
+| Regular user files and directories under the active root | Enumerate on demand. Enable only supported actions for the entry type. |
+| `project.sqlite`, `analytics.duckdb` and their generated sidecars | Exclude from the tree and reject direct access or mutation. The host inventory covers SQLite journal/WAL/SHM, the DuckDB WAL, and any active storage-owned sibling or subtree discovered during implementation. |
+| `notebook_files/` | Show user-created contents. Protect the scratch root from rename, move, and deletion. |
+| User folders named `sources`, `artifacts`, `staging`, or `backups` | Treat as ordinary folders unless the host has actually reserved the exact location for application storage. ADR 0009's proposed layout creates no reservation for existing user directories. |
+| Nested DataForge projects and indirections | Treat nested project directories as opaque, using the presence of the project metadata marker as a conservative boundary. Display symlinks, junctions, mount points, and other reparse entries as unavailable and leave their targets unread. Do not traverse or mutate them in v1. |
+| External registered sources | Keep their existing Data Explorer access and stable IDs. They lie outside Files even if a link inside the tree points to them. |
+
+Inventory existing host-owned paths in one Rust module as an implementation gate. Check both normalized entry names and protected object identities. In v1, treat multiply linked files as unavailable for open and mutation, including hard links to app storage. An unavailable entry still identifies its visible name and the reason it is unavailable. Storage ownership stays with the existing host modules. Files is an analyst-facing local tool and exposes no agent or provider filesystem capability. This is a boundary for Files commands and does not expand the guarantees of trusted Notebook Python or existing worker isolation.
+
+## Rust interface and validation
+
+Implement one host-owned Files module with a small Tauri command interface. Keep path resolution, policy, and per-session state behind that interface. Use existing Serde, Tauri blocking workers and channels, UUIDs and `windows-sys`. Enable only needed Windows features after the handle proof. Use the installed shell and shared components on the renderer side. No additional filesystem plugin or AI SDK is required.
+
+Proposed Rust contract (types below are schematic; all commands and event messages use a versioned serialized contract):
+
+```rust
+struct FilesScope { project_id: ProjectId, session: FilesSessionToken }
+struct ProjectRelativePath(Vec<Segment>); // [] identifies only the root
+struct EntryRef { relative_path: ProjectRelativePath, stamp: EntryStamp }
+enum EntryKind { File, Directory, Unavailable { reason: FilesErrorCode } }
+struct Entry { entry: EntryRef, name: String, kind: EntryKind, size_bytes: Option<u64> }
+struct DirectoryPage { listing: ListingId, entries: Vec<Entry>, next: Option<Cursor>, omitted: u32 }
+enum FileIntent { Preview, InspectSource, RegisterCsv, ImportNotebook }
+enum OpenOutcome { PlainText(Preview), RegisteredSource(DatasetId), ImportedNotebook(NotebookId), Details(FileDetails) }
+enum Mutation {
+    CreateFile { parent: EntryRef, name: Segment },
+    CreateDirectory { parent: EntryRef, name: Segment },
+    Move { source: EntryRef, parent: EntryRef, name: Segment }, // same-parent move is rename
+    Delete { review: DeleteReviewToken },
+}
+```
+
+| Command | Request and response |
+| --- | --- |
+| `files_workspace_v1` | Takes the active project ID. Returns the current scope, verified root entry, and available features. Use no renderer-supplied root. |
+| `files_list_v1` | Takes a scope, directory reference, and optional cursor. Returns one sorted directory page. |
+| `files_open_v1` | Takes a scope, current file reference, and explicit intent. Returns a bounded preview, existing workflow ID, or typed details. |
+| `files_prepare_delete_v1` | Takes a scope and current entry. Returns a short-lived, single-use review tied to the exact entry, its verified parent, and its current eligibility. |
+| `files_mutate_v1` | Takes a scope and typed mutation. Returns affected parents and a new entry reference when applicable. |
+| `files_watch_v1` / `files_unwatch_v1` | Watch takes a scope, verified expanded-directory references, and a Tauri channel. It returns a subscription ID. Unwatch cancels that subscription. Replacing watch coverage first releases the old subscription. |
+
+Every request checks the active project ID, exact per-open session, and liveness. Tokens, stamps, cursors, and path segments are untrusted. An entry stamp binds the listed object identity and observed revision for stale-action detection. It grants no additional permission. Mutations and import/registration commits recheck the session at the action boundary and serialize that boundary with project closure. Finish or cancel an already-claimed operation under its original project; reopening even the same project rejects its old tokens. Do not hold the active-project lock during directory walks. Cancel queued work on close, discard late responses in the renderer, and use bounded work slots for host requests and event delivery.
+
+Validate individual segments. Reject empty segments, dot entries, parent traversal, separators, absolute/drive-relative/UNC/device paths, colons and alternate data streams, reserved DOS names, invalid Windows characters, controls, and trailing dots or spaces. Bound input bytes, segment lengths and path depth before filesystem work. Use Windows filesystem comparison when matching paths, collisions, and reserved names. Never treat hand-written case folding, a string prefix, or a display path as authority. Unsupported name encodings and alias ambiguities fail closed. Resolve the canonical native root once as part of the active project and verify its identity before issuing capabilities. The first release targets local Windows NTFS. Unproved volumes and path forms return an explicit unavailable state.
+
+For browsing, reads, and writes, resolve one component at a time against verified directory handles with no reparse traversal. Check entry type, protected identity, resolved name and object identity before using a handle. Keep the root and needed ancestry pinned against replacement or relocation through the authoritative operation, including both parents of a move. Verify that the operation remains confined even when a component is renamed or swapped concurrently. Use handle-based operations wherever they are required to keep validation and use bound to the same object. A later path-based reopen discards that guarantee. Prove the exact Windows APIs and share modes in the target environment before enabling each feature. A path check followed by `std::fs` mutation is inadequate for this contract. [Windows reparse handling](https://learn.microsoft.com/en-us/windows/win32/fileio/reparse-point-operations) · [Relative directory handles](https://learn.microsoft.com/en-us/windows/win32/api/winternl/nf-winternl-ntcreatefile) · [Handle-based rename](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_rename_info)
+
+Return bounded error codes such as `project_closed`, `stale_entry`, `invalid_path`, `protected_entry`, `unsupported_entry`, `source_registered`, `already_exists`, `directory_not_empty`, `access_denied`, `busy`, `limit_exceeded`, and `unsupported_volume`. Include actionable text without exposing external targets or raw host errors. Files authority stays separate from Tauri's existing permission to use native file dialogs.
+
+## Listing, refresh, and external changes
+
+- List the root when Files opens. Fetch only expanded directories, with folders first and a deterministic filename order. Start with pages of 200 and at most 5,000 inspected entries per directory, including entries later filtered out. Detect overflow by observing at most one entry beyond the cap and show a directory-limit state. Cap serialized responses, per-session retained listings, and concurrent tasks. Cursors refer to short-lived bounded listings and bind the session, directory, and listing version. Reject expired, invalidated, or mismatched cursors and restart the listing. Never enumerate the whole project or hash source contents for tree rows.
+- Watch the verified root and visible expanded directories only, non-recursively, while Files is visible. Bound active handles and buffer size. Try the existing Windows dependency with `ReadDirectoryChangesW` and asynchronous cancellation. Coalesce notifications and send only session-scoped directory invalidations and a full-refresh signal for overflow, watch loss, or ambiguous changes. On root loss, invalidate the Files session and require reopening the project. A watcher event never authorizes an action, remaps a selected path to a different file, or proves a source move.
+- Re-list affected expanded branches and preserve valid expansion and selection. A replaced selected entry needs a new selection. Mark pre-existing previews stale until refreshed. Refresh on focus and allow manual Refresh. If monitoring is unavailable or capped, say so and keep those refresh paths available. Cancel the watcher when closing Files or switching projects. [Windows directory notifications](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-readdirectorychangesw)
+
+## File actions
+
+| Action | Contract |
+| --- | --- |
+| New File / New Folder | Create an empty named file or directory inside a verified parent. Exclusive create, with collisions reported. No content templates. |
+| Rename / Move | One no-overwrite host operation under the open root. Same-parent rename and a move to a verified directory share the mutation command. Reject cross-volume movement, existing destinations, and moving a directory into itself or a descendant. Defer ambiguous case-only renames until verified. Use an explicit destination picker over the same listings. Drag and drop can follow the same contract later. |
+| Delete | One regular file or empty directory after a shared AlertDialog states the exact name, relative location, and permanent effect. Review expires after 60 seconds. Revalidate identity, emptiness, source protection, and session at commit, before disposing of the exact verified object. Reject non-empty directories and mixed selections. No recursive deletion, overwrite, or silent fallback to another deletion method. |
+
+Block mutation of a registered source and moving, renaming, or deleting any directory containing a registered path, including a presently missing source. Compare against authoritative source records during the operation. Coordinate the registration check and Files mutation in the host so an in-app registration cannot race past the check. Leave all source records untouched. Handle permission failures and sharing violations directly. Refresh on errors where an external operation may have changed the visible tree. Do not retry a mutation automatically after an ambiguous outcome, and do not combine filesystem changes with an implicit SQLite write.
+
+## Opening files
+
+| Entry | Default and explicit behavior |
+| --- | --- |
+| Already registered CSV | Open its existing Data Explorer record via stable Dataset ID. The resolver matches the verified location against the registry and preserves the registered revision. Existing freshness and preview checks still run. |
+| Unregistered CSV | Show file details and **Register CSV**. Explicitly selecting Register invokes the existing validation, fingerprinting, and registration workflow, then opens Data Explorer. Merely selecting or opening a file creates no registration. |
+| `.ipynb` | Offer **Import into Notebook**. Use the existing bounded source-only reader, create a separate SQLite Notebook, and leave source file and outputs inert. Built-in Notebooks stay in the Notebook workspace. |
+| `.py` or `.sql` | Open a read-only UTF-8 preview with the shared Notebook highlighting. Cap the read at 256 KiB and report oversize, binary or invalid encoding, and changed-file states. Keep execution and writing for an explicit future Scripts workflow. |
+| Other file types | Show safe metadata and an unsupported-preview state. No automatic OS application launch, executable handling, browser HTML rendering, or archive traversal. |
+
+For the CSV and `.ipynb` bridges, consume verified handles or bounded data from those handles through the existing parsing/storage logic. Existing broad dialog commands keep their explicit user-picked semantics. The Files route must never send a renderer-derived pathname to a broad existing command, hand it off for an unchecked reopen, or expose a filesystem URL. Defer bridge actions that cannot keep the checked object bound to the operation.
+
+## Source identity, revisions, and recovery
+
+The registry remains the sole owner of each registered dataset identity. A Files path or operating-system file ID is never a Dataset ID. After an external rename or delete, keep the original record and show missing at its registered location. After external edits or unverified replacement, allow the existing resolver to report changed or unverifiable; preserve the stored fingerprint and identity. Recheck with the current source verification logic before analysis or provider admission. File notifications may mark displayed source status for refresh, but neither select a replacement nor renew any approval. Existing Notebook references, saved results, pinned evidence, audit snapshots, fingerprints, and historical consent stay bound to recorded revisions. This policy also applies when the new location has an identical filename or seemingly identical bytes.
+
+A follow-on explicit **Locate moved source** action belongs in Data Explorer. Design it as a registry action rather than a Files mutation. It must verify the full retained fingerprint and matching source format, reject a conflicting registered path, keep the UUID, and record the previous locator. Files-in-root candidates use the confined opener. A new location requires fresh current-source and consent review even if bytes match; prove invalidation of any pending approvals or grants that could reuse the old location. Different bytes require a separately reviewed source revision workflow. Neither recovery path rewrites prior evidence. This follow-on is independent of the first Files release and its Dashboard handoff.
+
+## UI and delivery
+
+Use the existing global Inspector tool picker and tab strip. Files opens as a closable tab, stays available in Chat, Notebook and the Dashboard shell, and keeps view state across mode changes in the same project. The current inspector remains closed at startup. Clear file state on project change. On narrow windows, expose Files through the inspector tool picker or its shell fallback and render the same tree in a dialog, following Data Explorer. Preserve shell resizing, focus restoration, escape, and theme semantics.
+
+Use [shadcn AI Elements Base UI File Tree](https://ui.shadcn.com/docs/ai-elements/base/file-tree) as the preferred tree composition. Its Base UI example composes Collapsible and Button, so add tree semantics and keyboard behavior for this tool. Show filename and semantic file-type icon with truncation and full-name tooltip. Use single selection, arrow keys to navigate and expand folders, Enter to open, and Shift+F10 for contextual actions. Use the existing Context Menu, Collapsible, Scroll Area, AlertDialog, Tooltip and semantic tokens. Keep the tree independent of conversation search and the source registry. Show loading, empty, unavailable, stale-list and workspace-closed states, and restore focus after actions. Add the tab when the real listing is ready.
+
+| Task | Independently testable outcome |
+| --- | --- |
+| F1. Native boundary proof | Verify root, ancestry protection, alias and reparse denial, handle-relative list/read and mutation candidates, and project-switch races on local NTFS. Keep unproved actions unavailable. |
+| F2. Typed lazy browsing | Implement scope and list contracts, protected-path inventory, bounded sorted pagination, errors, and concurrency limits. Test empty/large/unreadable directories, invalid or stale cursors, boundaries, and cancellation. |
+| F3. Files tool | Integrate the read-only tree with shared Inspector tabs and narrow fallback. Verify keyboard use, accessible names, switching, focus, all states, theme, and old Data Explorer flows. |
+| F4. Open actions | Add bounded script previews and safe handoffs for registered CSVs, explicit registration, and source-only Notebook import. Test malformed, replaced, foreign and unsupported files with no execution or automatic registration. |
+| F5. File mutations | Add exclusive creation, no-overwrite rename/move, and reviewed deletion with source protection. Test collisions, moves into descendants, sharing violations, stale confirmations, race resistance, and registered ancestor protection. |
+| F6. External changes and release acceptance | Add bounded watch coverage and refresh recovery. Verify overflow, root loss, repeated open/close, project switch, source freshness and evidence preservation. Exercise the packaged WebView2 build at normal and minimum width. |
+
+Test on disposable Windows projects, including actual symlinks, junctions and hard links, nested projects, app sidecars and aliases, concurrent replacement of path components, and two sessions for the same project ID. Run focused Rust and renderer regressions, TypeScript and the Windows release build. Verify that normal Chat source/result links, Notebook import, and Data Explorer still use the same IDs and that Files cannot read or mutate protected or external entries. File watching cannot substitute for these checks. Schedule Dashboard after F1–F6 acceptance.
