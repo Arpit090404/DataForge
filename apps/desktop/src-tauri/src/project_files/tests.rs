@@ -38,6 +38,296 @@ fn fake(segments: &[&str]) -> EntryRef {
     }
 }
 
+#[test]
+fn mutations_confine_create_rename_move_and_confirmed_delete() {
+    use super::mutations::Mutation::*;
+    let fixture = Fixture::new();
+    let state = crate::create_project_inner("target", fixture.0.to_str().unwrap()).unwrap();
+    let root = std::path::Path::new(&state.project.path);
+    let project = crate::attach_project_session(&state);
+    let workspace = project.files().unwrap().as_ref().unwrap();
+    let info = workspace.info().unwrap();
+    let mutate = |operation| workspace.mutate(&project, &info.scope, operation);
+    let new_file = |parent: &EntryRef, name: &str| CreateFile {
+        parent: parent.clone(),
+        name: name.into(),
+    };
+    let new_dir = |parent: &EntryRef, name: &str| CreateDirectory {
+        parent: parent.clone(),
+        name: name.into(),
+    };
+    let relocate = |source: &EntryRef, parent: &EntryRef, name: &str| Move {
+        source: source.clone(),
+        parent: parent.clone(),
+        name: name.into(),
+    };
+    let folder = mutate(new_dir(&info.root, "work")).unwrap().entry.unwrap();
+    let subdir = mutate(new_dir(&folder, "child")).unwrap().entry.unwrap();
+    let destination = mutate(new_dir(&info.root, "destination"))
+        .unwrap()
+        .entry
+        .unwrap();
+    let original = mutate(new_file(&subdir, "Résumé.csv"))
+        .unwrap()
+        .entry
+        .unwrap();
+    assert!(fs::read(root.join("work/child/Résumé.csv"))
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        mutate(new_file(&subdir, "Résumé.csv")).unwrap_err().code,
+        "already_exists"
+    );
+    assert_eq!(
+        mutate(new_file(&folder, "../escape.csv")).unwrap_err().code,
+        "invalid_path"
+    );
+    assert_eq!(
+        mutate(new_file(&info.root, "notebook_files"))
+            .unwrap_err()
+            .code,
+        "protected_entry"
+    );
+    assert_eq!(
+        mutate(new_file(&info.root, "project.sqlite"))
+            .unwrap_err()
+            .code,
+        "protected_entry"
+    );
+    assert_eq!(
+        mutate(relocate(&folder, &subdir, "bad")).unwrap_err().code,
+        "invalid_destination"
+    );
+    assert_eq!(
+        workspace
+            .prepare_delete(&info.scope, folder.clone())
+            .unwrap_err()
+            .code,
+        "directory_not_empty"
+    );
+    let renamed = mutate(relocate(&original, &subdir, "data.csv"))
+        .unwrap()
+        .entry
+        .unwrap();
+    assert!(root.join("work/child/data.csv").exists());
+    assert!(!root.join("work/child/Résumé.csv").exists());
+    mutate(new_file(&destination, "occupied.csv")).unwrap();
+    assert_eq!(
+        mutate(relocate(&renamed, &destination, "occupied.csv"))
+            .unwrap_err()
+            .code,
+        "already_exists"
+    );
+    let moved = mutate(relocate(&renamed, &destination, "moving.csv"))
+        .unwrap()
+        .entry
+        .unwrap();
+    assert_eq!(moved.relative_path, ["destination", "moving.csv"]);
+    assert!(!root.join("work/child/data.csv").exists());
+    assert!(root.join("destination/moving.csv").exists());
+    let reviewed = workspace.prepare_delete(&info.scope, moved).unwrap();
+    mutate(Delete {
+        review: reviewed.review.clone(),
+    })
+    .unwrap();
+    assert!(!root.join("destination/moving.csv").exists());
+    assert_eq!(
+        mutate(Delete {
+            review: reviewed.review
+        })
+        .unwrap_err()
+        .code,
+        "stale_review"
+    );
+    // Folder moves include nested user directories.
+    let moved_folder = mutate(relocate(&folder, &destination, "relocated"))
+        .unwrap()
+        .entry
+        .unwrap();
+    assert!(root.join("destination/relocated/child").is_dir());
+    let listing = workspace
+        .list(&project, &info.scope, moved_folder, None)
+        .unwrap();
+    let child = entry(&listing, "child").entry.clone().unwrap();
+    let review = workspace.prepare_delete(&info.scope, child).unwrap();
+    mutate(Delete {
+        review: review.review,
+    })
+    .unwrap();
+    assert!(!root.join("destination/relocated/child").exists());
+}
+
+#[test]
+fn mutations_reject_replaced_registry_even_with_same_project_id() {
+    use super::mutations::Mutation;
+    let fixture = Fixture::new();
+    let state = crate::create_project_inner("target", fixture.0.to_str().unwrap()).unwrap();
+    let root = std::path::Path::new(&state.project.path);
+    let project = crate::attach_project_session(&state);
+    let workspace = project.files().unwrap().as_ref().unwrap();
+    let info = workspace.info().unwrap();
+    let registry = root.join("project.sqlite");
+    let original = root.join("registry-original.sqlite");
+    fs::rename(&registry, &original).unwrap();
+    fs::copy(&original, &registry).unwrap();
+    assert_eq!(
+        workspace
+            .mutate(
+                &project,
+                &info.scope,
+                Mutation::CreateFile {
+                    parent: info.root,
+                    name: "blocked.txt".into(),
+                }
+            )
+            .unwrap_err()
+            .code,
+        "root_changed"
+    );
+    assert!(!root.join("blocked.txt").exists());
+}
+
+#[test]
+fn mutations_preserve_sources_nested_projects_and_session_boundaries() {
+    use super::mutations::Mutation::*;
+    let fixture = Fixture::new();
+    let state = crate::create_project_inner("target", fixture.0.to_str().unwrap()).unwrap();
+    let root = std::path::Path::new(&state.project.path);
+    let project = crate::attach_project_session(&state);
+    let workspace = project.files().unwrap().as_ref().unwrap();
+    let info = workspace.info().unwrap();
+    let mutate = |operation| workspace.mutate(&project, &info.scope, operation);
+    fs::create_dir_all(root.join("outer/inner")).unwrap();
+    crate::create_project_inner("nested-project", root.join("outer/inner").to_str().unwrap())
+        .unwrap();
+    fs::create_dir(root.join("sources")).unwrap();
+    let path = root.join("sources/source.csv");
+    fs::write(&path, b"a\n123\n").unwrap();
+    let registered = crate::register_csv_inner(root, path.to_str().unwrap()).unwrap();
+    let outside = Fixture::new();
+    let junction = root.join("junction");
+    assert!(Command::new("cmd")
+        .args(["/d", "/c", "mklink", "/J"])
+        .arg(&junction)
+        .arg(&outside.0)
+        .output()
+        .unwrap()
+        .status
+        .success());
+    let root_page = workspace
+        .list(&project, &info.scope, info.root.clone(), None)
+        .unwrap();
+    let get = |name| entry(&root_page, name).entry.clone().unwrap();
+    let sources = get("sources");
+    let children = workspace
+        .list(&project, &info.scope, sources.clone(), None)
+        .unwrap();
+    let source = entry(&children, "source.csv").entry.clone().unwrap();
+    let move_into_root = |source, name: &str| Move {
+        source,
+        parent: info.root.clone(),
+        name: name.into(),
+    };
+    assert_eq!(
+        workspace
+            .prepare_delete(&info.scope, source.clone())
+            .unwrap_err()
+            .code,
+        "source_registered"
+    );
+    assert_eq!(
+        mutate(move_into_root(source, "source.csv"))
+            .unwrap_err()
+            .code,
+        "source_registered"
+    );
+    assert_eq!(
+        mutate(move_into_root(get("outer"), "relocated"))
+            .unwrap_err()
+            .code,
+        "nested_project"
+    );
+    assert_eq!(
+        mutate(CreateFile {
+            parent: fake(&["junction"]),
+            name: "outside.csv".into()
+        })
+        .unwrap_err()
+        .code,
+        "reparse_point"
+    );
+    assert!(!outside.0.join("outside.csv").exists());
+    fs::remove_file(&path).unwrap();
+    assert_eq!(
+        mutate(move_into_root(sources.clone(), "relocated"))
+            .unwrap_err()
+            .code,
+        "source_registered"
+    );
+    assert_eq!(
+        mutate(CreateFile {
+            parent: sources,
+            name: "source.csv".into()
+        })
+        .unwrap_err()
+        .code,
+        "source_registered"
+    );
+    let persisted = crate::list_datasets_inner(&crate::db(root).unwrap())
+        .unwrap()
+        .pop()
+        .unwrap();
+    assert_eq!(persisted.id, registered.id);
+    assert_eq!(persisted.fingerprint, registered.fingerprint);
+    assert_eq!(persisted.status, "missing");
+    let file = mutate(CreateFile {
+        parent: info.root.clone(),
+        name: "delete-reviewed.txt".into(),
+    })
+    .unwrap()
+    .entry
+    .unwrap();
+    let review = workspace.prepare_delete(&info.scope, file).unwrap();
+    project.close().unwrap();
+    assert_eq!(
+        mutate(Delete {
+            review: review.review
+        })
+        .unwrap_err()
+        .code,
+        "project_closed"
+    );
+    assert!(root.join("delete-reviewed.txt").exists());
+}
+
+#[test]
+fn mutations_reject_a_replaced_project_registry() {
+    use super::mutations::Mutation;
+    let fixture = Fixture::new();
+    let state = crate::create_project_inner("target", fixture.0.to_str().unwrap()).unwrap();
+    let foreign = crate::create_project_inner("foreign", fixture.0.to_str().unwrap()).unwrap();
+    let root = std::path::Path::new(&state.project.path);
+    let project = crate::attach_project_session(&state);
+    let workspace = project.files().unwrap().as_ref().unwrap();
+    let info = workspace.info().unwrap();
+    fs::rename(root.join("project.sqlite"), root.join("backup.sqlite")).unwrap();
+    fs::copy(
+        std::path::Path::new(&foreign.project.path).join("project.sqlite"),
+        root.join("project.sqlite"),
+    )
+    .unwrap();
+    let result = workspace.mutate(
+        &project,
+        &info.scope,
+        Mutation::CreateFile {
+            parent: info.root,
+            name: "untouched.txt".into(),
+        },
+    );
+    assert_eq!(result.unwrap_err().code, "root_changed");
+    assert!(!root.join("untouched.txt").exists());
+}
+
 fn entry<'a>(page: &'a DirectoryPage, name: &str) -> &'a Entry {
     page.entries
         .iter()
@@ -506,6 +796,11 @@ fn registers_only_current_confined_csv_handles_in_the_existing_registry() {
         &["Sources", "données.csv"]
     );
     assert_eq!(registered.fingerprint, crate::hash_file(&csv).unwrap());
+    let conn = crate::db(root).unwrap();
+    let columns = crate::source_schema::cached(&conn, &registered.id, &registered.fingerprint)
+        .unwrap().unwrap().unwrap();
+    assert!(!columns.is_empty());
+    drop(conn);
     assert_eq!(
         crate::inspect_csv_inner(root, &registered.id, 1)
             .unwrap()

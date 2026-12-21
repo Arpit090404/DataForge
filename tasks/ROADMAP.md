@@ -110,11 +110,11 @@ Run [the consolidated four-request acceptance script](PHASE_8_7_ACCEPTANCE.md) o
 
 **Status:** Specification drafted. Implement and accept Files before starting Dashboard development. Follow [Project Files](../spec/PROJECT_FILES.md) and [ADR 0017](../spec/DECISIONS/0017-project-files-boundary.md). Existing Chat and Notebook acceptance and deferred motion work remain tracked.
 
-1. **F1 — native boundary proof:** Read-only enumeration and metadata verified on local Windows NTFS. Prove content opening and mutation candidates before enabling those actions.
+1. **F1 — native boundary proof:** Enumeration, metadata, and file mutations verified on local Windows NTFS. Verify the remaining content-opening actions before enabling them.
 2. **F2 — typed lazy browsing (verified):** Session-scoped workspace, listing and metadata commands support protected entries, bounded pagination, and stale-session rejection.
-3. **F3 — global Files tool (verified):** The read-only Base UI File Tree is a closable right-inspector tab with a narrow dialog fallback, keyboard navigation, and project-scoped state. Normal and narrow layouts passed on packaged WebView2.
+3. **F3 — global Files tool (verified):** The Base UI File Tree is a closable right-inspector tab with a narrow dialog fallback, keyboard navigation, and project-scoped state. Normal and narrow layouts passed on packaged WebView2.
 4. **F4 — open actions:** Files-to-registry CSV registration and the Data Explorer source list are implemented. Bounded script previews and the source-only Notebook import handoff remain planned.
-5. **F5 — file mutations:** Add exclusive create, no-overwrite rename/move, and confirmed deletion with registered-source protection.
+5. **F5 — file mutations (verified):** Exclusive create, no-overwrite rename and move, and confirmed deletion with registered-source protection. The Windows host and packaged WebView2 gates passed.
 6. **F6 — external changes and acceptance:** Add bounded watch coverage, validate stale and changed state, and pass Windows host and packaged WebView2 acceptance.
 
 ## Subsequent workspace milestone — Dashboard

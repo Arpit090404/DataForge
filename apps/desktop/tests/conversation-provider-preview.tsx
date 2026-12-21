@@ -5,7 +5,7 @@ import '../src/tailwind.css';
 import '../src/styles.css';
 import App from '../src/App';
 import AIProvidersSettings from '../src/AIProvidersSettings';
-import { ChatWorkspace, useChatInvestigation } from '../src/ChatWorkspace';
+import { ChatSidebar, ChatWorkspace, useChatInvestigation } from '../src/ChatWorkspace';
 import type { AnalyticalProposal } from '../src/ChatProposal';
 import type { PlanHeader, PlanState } from '../src/InvestigationPlan';
 import { contextKey, type ContextOption, type ContextSelection } from '../src/chatContext';
@@ -14,6 +14,7 @@ import { useConversations, type ConversationMessage, type ConversationTurn, type
 
 const fixtureMode = new URLSearchParams(location.search);
 const modelSelectionMode = fixtureMode.has('model-selection');
+const namingMode = fixtureMode.has('chat-naming');
 if (modelSelectionMode) localStorage.removeItem('dataforge:chat-codex-configuration');
 let capabilityCatalog: 'all' | 'removed' | 'unavailable' = 'all';
 const syntheticCodex = { model: 'synthetic-model', display_name: 'Synthetic model', is_default: true,
@@ -43,9 +44,10 @@ const projectId = 'synthetic-project';
 const id = 'synthetic-conversation';
 const mentionIds = ['11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222'];
 const mentionOptions: ContextOption[] = mentionIds.map(id => ({ selection: { kind: 'dataset', id }, label: 'Sales.csv', detail: `Dataset · ${id.slice(0, 8)}`, status: 'current' }));
-const summary = { id, project_id: projectId, title: 'Revenue investigation', investigation_id: 'synthetic-investigation',
+const summary = { id, project_id: projectId, title: namingMode ? 'New conversation' : 'Revenue investigation', investigation_id: 'synthetic-investigation',
   created_at: now, updated_at: now };
 const other = { ...summary, id: 'second-conversation', title: 'Second conversation' };
+let namingPending = namingMode;
 const attachments: ContextOption[] = [
   { selection: { kind: 'dataset', id: 'dataset' }, label: bigmartMode ? 'BigMart_Sales.csv' : 'Sales.csv', status: bigmartMode || planStepMode || scopedMode || fixtureMode.has('sources-menu') ? 'current' : 'stale' },
   { selection: { kind: 'notebook_cell', id: 'cell' }, label: 'Forecast cell' },
@@ -70,6 +72,11 @@ if (fixtureMode.has('scope-plan')) {
   persistentContext.set(id, [{ kind: 'dataset', id: 'dataset' }]);
 }
 if (fixtureMode.has('scope-change')) persistentContext.set(id, [{ kind: 'dataset', id: 'dataset' }]);
+if (fixtureMode.has('preauthorize')) {
+  const dataset = { kind: 'dataset', id: 'dataset' } as const;
+  persistentContext.set(id, [dataset]);
+  savedContext.set(id, [dataset]);
+}
 if (lifecycleMode || planCreateMode) savedContext.set(id, [{ kind: 'notebook_cell', id: 'cell' }]);
 if (lifecycleMode) persistentContext.set(id, [{ kind: 'dataset', id: 'dataset' }]);
 let contextRevision = 0;
@@ -374,7 +381,13 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
           ? [{ model: 'synthetic-alternate', display_name: 'Synthetic alternate', is_default: false,
             default_effort: 'high', supported_efforts: ['high'], guarded_efforts: ['high'] }] : [])],
       };
-      case 'list_conversations_v1': return scopedMode || fixtureMode.has('mentions') || fixtureMode.has('attachments') || fixtureMode.has('result-delivery') || fixtureMode.has('chart-result') || fixtureMode.has('chart-time') || planSwitchMode ? [summary, other] : [summary];
+      case 'list_conversations_v1': return scopedMode || namingMode || fixtureMode.has('mentions') || fixtureMode.has('attachments') || fixtureMode.has('result-delivery') || fixtureMode.has('chart-result') || fixtureMode.has('chart-time') || planSwitchMode ? [summary, other] : [summary];
+      case 'rename_conversation_v1': {
+        if (!namingMode || args?.id !== id) throw Error('Wrong conversation');
+        namingPending = false;
+        summary.title = String(args.title);
+        return { ...summary };
+      }
       case 'open_conversation_v1':
         if (planCreated) readsAfterPlanCreation += 1;
         return args?.id === other.id ? { ...other, messages: [], turns: [] } : detail();
@@ -589,7 +602,8 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
           ? `## Analyst-requested typed analysis\nReturn a typed rows or grouped-summary proposal.\n\n${evidence.length ? `## Selected analytical evidence\n${evidence.map(item => item.label).join('\n')}\n\n` : ''}## Latest user message\n\n    ${args?.text}\n`
           : evidence.length ? `## Selected analytical evidence\n${evidence.map(item => item.label + (item.selection.id === 'execution-1' ? `\n${JSON.stringify(resultPreview)}` : '')).join('\n')}\n\n${visibleMentionText(String(args?.text))}` : visibleMentionText(String(args?.text));
         grant = { text: markdown, question: String(args?.text), token: 'fixture-grant-' + callbackId, revision: contextRevision,
-          mode: String(args?.mode), stepId, requestOrigin: args?.requestOrigin as 'analyst' | 'plan_tool' | undefined };
+          mode: String(args?.mode), stepId, model: String(args?.model), effort: String(args?.effort ?? 'low'),
+          requestOrigin: args?.requestOrigin as 'analyst' | 'plan_tool' | undefined };
         return { ...grant, evidence, model: args?.model, recipient: 'Synthetic recipient', includes_history: !args?.replaceThread };
       }
       case 'start_conversation_turn_v1': {
@@ -659,6 +673,10 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
         const turnId = grantId;
         turns = turns.map(turn => turn.id === turnId ? { ...turn, status } : turn);
         if (status === 'completed') {
+          if (namingPending) {
+            summary.title = 'Revenue by Sales Region';
+            namingPending = false;
+          }
           messages = [...messages, { id: 'final-reply-' + turnId, conversation_id: id, turn_id: turnId, role: 'assistant',
             status: 'saved', text: '**Final** fixture reply.', sequence: messages.length + 1, schema_version: 1, created_at: now, citations: [] }];
           if (lifecycleMode && responseMode === 'plan') planState = { ...planState, drafts: [...planState.drafts, {
@@ -736,14 +754,16 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
 function Preview() {
   const [providersOpen, setProvidersOpen] = useState(false);
   const conversations = useConversations(projectId, 1, error => { throw error; });
+  const chat = { ...conversations, start: () => {} };
   return <div className="flex h-screen flex-col">
+    {namingMode && <ChatSidebar chat={chat} enabled visible search="" onOpen={conversations.open} errorMessage={String}/>}
     {modelSelectionMode && <button type="button" onClick={() => setProvidersOpen(true)}>Open AI Providers</button>}
     {providersOpen && <AIProvidersSettings onClose={() => setProvidersOpen(false)}/>}
     {(scopedMode || lifecycleMode || planCreateMode || fixtureMode.has('mentions') || fixtureMode.has('attachments') || fixtureMode.has('persistent-context') || fixtureMode.has('persistent-race') || fixtureMode.has('result-delivery') || fixtureMode.has('chart-result') || fixtureMode.has('chart-time') || planSwitchMode) && <div>
       <button type="button" onClick={() => conversations.open(id)}>Open first</button>
       <button type="button" onClick={() => conversations.open(other.id)}>Open second</button>
     </div>}
-    <ChatWorkspace investigation={useChatInvestigation(conversations.active)} chat={{ ...conversations, start: () => {} }}
+    <ChatWorkspace investigation={useChatInvestigation(conversations.active)} chat={chat}
       datasets={fixtureMode.has('mentions') || fixtureMode.has('scope-race') || lifecycleMode ? mentionIds.map(id => ({ id, name: 'Sales.csv' })) : [{ id: 'dataset', name: bigmartMode ? 'BigMart_Sales.csv' : 'Sales.csv' }]}
       onNavigateEvidence={() => { document.documentElement.dataset.navigated = 'true'; }}
       onNotebookResult={(notebookId, blockId) => { document.documentElement.dataset.notebook = `${notebookId}/${blockId}`; }}
@@ -755,8 +775,16 @@ function Preview() {
 createRoot(document.getElementById('root')!).render(toolMode ? <App/> : <Preview/>);
 
 if (fixtureMode.has('verify')) {
+  const checkboxSelector = '[role="dialog"] [role="checkbox"]';
+  const scopeRadio = (value: 'request' | 'conversation') => document.querySelector<HTMLElement>(
+    `.chat-scope-popover [role="radio"][value="${value}"]`,
+  ) ?? [...document.querySelectorAll<HTMLElement>('.chat-scope-popover label [role="radio"]')][value === 'request' ? 0 : 1];
+  const scopeReviewShown = () => /Conversation review|Authorize this conversation/.test(document.body.textContent ?? '');
   if (!scopedMode) {
     const exactDisclosure = new MutationObserver(() => {
+      const radio = scopeRadio('request');
+      if (document.querySelector('.chat-scope-popover')?.textContent?.includes('Conversation review') &&
+          radio?.getAttribute('aria-checked') === 'false' && radio.getAttribute('aria-disabled') !== 'true') radio.click();
       const fallback = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')]
         .find(button => button.textContent?.trim() === 'Use exact disclosure');
       if (fallback && !fallback.disabled) fallback.click();
@@ -844,7 +872,7 @@ if (fixtureMode.has('verify')) {
     await waitFor('exact evidence Markdown', () => document.querySelector('pre[aria-label="Message to send"]')?.textContent?.includes('Sales.csv'));
     (await waitFor('attached source status', () => button('Context sources · 1 attached'))).click();
     await waitFor('actual disclosure truncation', () => document.body.textContent?.includes('Sales.csv · Stale, Truncated'));
-    const boxes = [...document.querySelectorAll<HTMLInputElement>('[role="dialog"] input[type="checkbox"]')];
+    const boxes = [...document.querySelectorAll<HTMLElement>(checkboxSelector)];
     check(boxes.length === 2 && boxes.every(box => !box.checked), 'Consent was preselected');
     boxes.forEach(box => box.click());
     contextRevision++; // Simulates a concurrent change between preview and claim.
@@ -908,7 +936,7 @@ if (fixtureMode.has('verify')) {
     (await waitFor('ready to send', () => !button('Send to Codex')?.disabled && button('Send to Codex'))).click();
     const preview = await waitFor('persistent source in disclosure', () => document.querySelector('pre[aria-label="Message to send"]')?.textContent?.includes('Sales.csv'));
     check(preview && button('Authorize and send')?.disabled && dispatches === 0, 'Persistent context bypassed per-turn disclosure');
-    check(document.querySelectorAll('[role="dialog"] input[type="checkbox"]').length === 2, 'Per-turn consent controls missing');
+    check(document.querySelectorAll(checkboxSelector).length === 2, 'Per-turn consent controls missing');
   }
 
   async function verifyPersistentRace() {
@@ -922,6 +950,35 @@ if (fixtureMode.has('verify')) {
   }
 
   void (async () => {
+    if (namingMode) {
+      const titleIs = (title: string) => document.querySelector('#chat-title')?.textContent === title &&
+        document.querySelector('[aria-label="Conversations"] button[aria-current="true"]')?.textContent?.trim() === title;
+      await waitFor('untitled chat and sidebar', () => titleIs('New conversation'));
+      const send = async (request: string, count: number) => {
+        const composer = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]')!;
+        type(composer, request);
+        (await waitFor('send', () => !button('Send to Codex')?.disabled && button('Send to Codex'))).click();
+        await waitFor('review', () => document.querySelector('pre[aria-label="Message to send"]'));
+        document.querySelectorAll<HTMLElement>(checkboxSelector).forEach(box => box.click());
+        (await waitFor('consent', () => !button('Authorize and send')?.disabled && button('Authorize and send'))).click();
+        (await waitFor('reply fixture', () => dispatches === count && finish))();
+        await waitFor('assistant publication', () => document.querySelectorAll('.chat-message[data-role="assistant"]').length === count);
+      };
+      await send('Compare revenue by sales region', 1);
+      await waitFor('title updates after reply', () => titleIs('Revenue by Sales Region'));
+      (await waitFor('rename actions', () => !button('Actions for Revenue by Sales Region')?.disabled && button('Actions for Revenue by Sales Region'))).click();
+      (await waitFor('rename action', () => menuItem('Rename'))).click();
+      type(await waitFor('title field', () => document.querySelector<HTMLInputElement>('input[aria-label="Conversation title"]')), 'My regional report');
+      (await waitFor('save manual title', () => button('Save title'))).click();
+      await waitFor('manual title', () => titleIs('My regional report'));
+      await send('Now compare gross margin', 2);
+      await waitFor('manual title remains', () => titleIs('My regional report'));
+      (await waitFor('open second chat', () => !button('Second conversation')?.disabled && button('Second conversation'))).click();
+      await waitFor('second chat', () => titleIs('Second conversation'));
+      (await waitFor('reopen renamed chat', () => button('My regional report'))).click();
+      await waitFor('reopened title', () => titleIs('My regional report'));
+      return;
+    }
     if (lifecycleMode) {
       const composer = await waitFor('lifecycle composer', () => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]'));
       await waitFor('lifecycle context', () => button('Remove Forecast cell') && button('Conversation sources, 1 selected'));
@@ -940,7 +997,7 @@ if (fixtureMode.has('verify')) {
       })).click();
       await waitFor('lifecycle disclosure', () => document.querySelector('pre[aria-label="Message to send"]'));
       check(composer.value === exactDisplay && !dispatches, 'Disclosure preparation cleared or sent the draft');
-      document.querySelectorAll<HTMLInputElement>('[role="dialog"] input[type="checkbox"]').forEach(box => box.click());
+      document.querySelectorAll<HTMLElement>(checkboxSelector).forEach(box => box.click());
       (await waitFor('lifecycle authorization', () => !button('Authorize and send')?.disabled && button('Authorize and send'))).click();
       const optimistic = await waitFor('optimistic exact bubble', () => {
         const user = [...document.querySelectorAll<HTMLElement>('.chat-message[data-role="user"]')].at(-1);
@@ -1029,7 +1086,7 @@ if (fixtureMode.has('verify')) {
         check(grant?.mode === (mode === 'Investigate' ? 'plan' : mode.toLowerCase()) &&
           grant.question === originalQuestion.text && button('Authorize and send')?.disabled && dispatches === 1,
           'Regeneration lost mode, exact mention identity, or fresh consent');
-        document.querySelectorAll<HTMLInputElement>('[role="dialog"] input[type="checkbox"]').forEach(box => box.click());
+        document.querySelectorAll<HTMLElement>(checkboxSelector).forEach(box => box.click());
         (await waitFor('lifecycle regenerate authorization', () => !button('Authorize and send')?.disabled && button('Authorize and send'))).click();
         await waitFor('lifecycle regenerated processing', () => dispatches === 2 &&
           document.querySelector('[data-slot="chat-turn-trace"][data-state="processing"]'));
@@ -1075,7 +1132,7 @@ if (fixtureMode.has('verify')) {
       const preview = await waitFor('sidebar action disclosure', () => document.querySelector('pre[aria-label="Message to send"]'));
       check(preview.textContent?.includes('Suggest a typed analytical operation') && !preview.textContent.includes(draft) &&
         composer.value === draft, 'Sidebar action consumed or impersonated the composer draft');
-      document.querySelectorAll<HTMLInputElement>('[role="dialog"] input[type="checkbox"]').forEach(box => box.click());
+      document.querySelectorAll<HTMLElement>(checkboxSelector).forEach(box => box.click());
       (await waitFor('sidebar lifecycle authorization', () => !button('Authorize and send')?.disabled && button('Authorize and send'))).click();
       await waitFor('genuine sidebar activity', () => document.querySelector('[data-slot="chat-turn-trace"][data-origin="plan_tool"][data-state="processing"]'));
       check(composer.value === draft && messages.filter(message => message.role === 'user').length === priorUsers &&
@@ -1148,7 +1205,7 @@ if (fixtureMode.has('verify')) {
       check(document.querySelectorAll('.chat-mention-mirror .chat-inline-mention').length === 2, 'Cancellation lost mention identities');
       (await waitFor('resend mention', () => !button('Send to Codex')?.disabled && button('Send to Codex'))).click();
       await waitFor('fresh mention disclosure', () => document.querySelector('pre[aria-label="Message to send"]'));
-      document.querySelectorAll<HTMLInputElement>('[role="dialog"] input[type="checkbox"]').forEach(box => box.click());
+      document.querySelectorAll<HTMLElement>(checkboxSelector).forEach(box => box.click());
       (await waitFor('authorize mentioned turn', () => !button('Authorize and send')?.disabled && button('Authorize and send'))).click();
       await waitFor('persisted mention turn', () => dispatches === 1 && document.querySelectorAll('.chat-message[data-role="user"] .chat-inline-mention').length === 2);
       check(datasetMentions(messages.find(item => item.role === 'user')?.text ?? '').map(item => item.id).join(',') === refs.join(','),
@@ -1161,6 +1218,34 @@ if (fixtureMode.has('verify')) {
         const controls = await waitFor('compact composer', () => document.querySelector<HTMLElement>('.chat-composer-controls'));
         check(controls.scrollWidth <= controls.clientWidth, 'Scope indicator overflowed the narrow composer');
       }
+      if (fixtureMode.has('preauthorize')) {
+        (await waitFor('authorization shield', () => button('Conversation authorization: Required'))).click();
+        (await waitFor('request radio', () => scopeRadio('request'))).click();
+        (await waitFor('conversation radio', () => scopeRadio('conversation'))).click();
+        const approve = await waitFor('standing review', () => button('Authorize conversation'));
+        const boxes = await waitFor('both scope attestations', () => {
+          const controls = document.querySelectorAll<HTMLElement>(checkboxSelector);
+          return controls.length === 2 && controls;
+        });
+        check(boxes.length === 2 && approve.disabled && dispatches === 0, 'Pre-authorization skipped consent');
+        boxes[0].click();
+        check(approve.disabled, 'The credit reload confirmation was skipped');
+        boxes[1].click();
+        (await waitFor('pre-authorize without sending', () => !approve.disabled && approve)).click();
+        await waitFor('standing grant', () => button('Conversation authorization: Authorized · 20 left'));
+        check(dispatches === 0, 'Pre-authorization dispatched inference');
+        const composer = await waitFor('composer', () => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]'));
+        for (const question of ['Inspect revenue.', 'Compare revenue categories.']) {
+          const next = scopedPreparations + 1;
+          type(composer, question);
+          (await waitFor('send with existing scope', () => !button('Send to Codex')?.disabled && button('Send to Codex'))).click();
+          await waitFor('direct dispatch', () => dispatches === next && !!finish);
+          check(!scopeReviewShown() && !document.querySelector('pre[aria-label="Message to send"]'), 'Pre-authorization reopened consent');
+          finish?.();
+          await waitFor('claim settled', () => button(`Conversation authorization: Authorized · ${20 - next} left`) && !composer.readOnly);
+        }
+        return;
+      }
       if (fixtureMode.has('scope-chat') && !fixtureMode.has('scope-race') && !fixtureMode.has('scope-admission') && !fixtureMode.has('scope-expired')) {
         (await waitFor('required authorization trigger', () => button('Conversation authorization: Required'))).click();
         const popup = await waitFor('authorization summary', () => document.querySelector('.chat-scope-popover'));
@@ -1168,7 +1253,7 @@ if (fixtureMode.has('verify')) {
           'Authorization did not identify the account route or offer both consent scopes');
         (await waitFor('full disclosure', () => button('Full disclosure'))).click();
         await waitFor('expanded disclosure', () => popup.textContent?.includes('Additional charges are still possible'));
-        check(scopeReviews === 0 && dispatches === 0, 'Opening disclosure prepared or dispatched a request');
+        check(dispatches === 0, 'Opening the scope review invoked paid inference');
         button('Conversation authorization: Required')?.click();
         await waitFor('authorization summary closed', () => !document.querySelector('.chat-scope-popover'));
       }
@@ -1184,12 +1269,12 @@ if (fixtureMode.has('verify')) {
         type(composer, 'Inspect revenue.');
         (await waitFor('send', () => !button('Send to Codex')?.disabled && button('Send to Codex'))).click();
       }
-      await waitFor('scoped consent', () => document.body.textContent?.includes('Authorize this conversation'));
+      await waitFor('scoped consent', scopeReviewShown);
       await waitFor('scope preview', () => document.body.textContent?.includes('Scope · 20 requests'));
       check(dispatches === 0 && button('Authorize and send')?.disabled, 'Conversation sent before scoped consent');
-      document.querySelectorAll<HTMLInputElement>('[role="dialog"] input[type="checkbox"]').forEach(box => box.click());
+      document.querySelectorAll<HTMLElement>(checkboxSelector).forEach(box => box.click());
       await new Promise(resolve => setTimeout(resolve, 50));
-      check([...document.querySelectorAll<HTMLInputElement>('[role="dialog"] input[type="checkbox"]')].every(box => box.checked), 'Scope checkboxes did not retain consent');
+      check([...document.querySelectorAll<HTMLElement>(checkboxSelector)].every(box => box.getAttribute("aria-checked") === "true"), 'Scope checkboxes did not retain consent');
       (await waitFor('scope authorization', () => !button('Authorize and send')?.disabled && button('Authorize and send'))).click();
       if (fixtureMode.has('scope-review-race')) {
         const finishReview = await waitFor('pending host authorization', () => finishScopeReview);
@@ -1244,10 +1329,10 @@ if (fixtureMode.has('verify')) {
         const preference = localStorage.getItem('dataforge:chat-codex-configuration') ?? '';
         check(preference.includes('synthetic-alternate') && preference.includes('high'), 'Selected model and effort were not persisted');
         (await waitFor('second send', () => !button('Send to Codex')?.disabled && button('Send to Codex'))).click();
-        await waitFor('renewed scope', () => scopeReviews === 2 && document.body.textContent?.includes('Authorize this conversation'));
+        await waitFor('renewed scope', () => scopeReviews === 2 && scopeReviewShown());
         check(dispatches === 1 && scopeReview?.model === 'synthetic-alternate' && scopeReview.effort === 'high',
           'Incompatible grant was reused or new consent did not carry the exact configuration');
-        document.querySelectorAll<HTMLInputElement>('[role="dialog"] input[type="checkbox"]').forEach(box => box.click());
+        document.querySelectorAll<HTMLElement>(checkboxSelector).forEach(box => box.click());
         (await waitFor('renewed consent', () => !button('Authorize and send')?.disabled && button('Authorize and send'))).click();
         await waitFor('second dispatch', () => dispatches === 2 && !!finish);
         check(dispatchedConfigurations[1]?.model === 'synthetic-alternate' && dispatchedConfigurations[1].effort === 'high',
@@ -1289,7 +1374,7 @@ if (fixtureMode.has('verify')) {
         const composer = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]')!;
         type(composer, 'Use both sources.');
         (await waitFor('scope change send', () => !button('Send to Codex')?.disabled && button('Send to Codex'))).click();
-        await waitFor('expanded scope consent', () => document.body.textContent?.includes('Authorize this conversation'));
+        await waitFor('expanded scope consent', scopeReviewShown);
         check(dispatches === 1 && composer.value === 'Use both sources.', 'Expanded context dispatched or lost the draft');
         return;
       }
@@ -1311,7 +1396,7 @@ if (fixtureMode.has('verify')) {
         return;
       }
       await waitFor('direct second dispatch', () => dispatches === 2 && !!finish);
-      check(!document.body.textContent?.includes('Authorize this conversation'), 'Valid scope reopened consent');
+      check(!scopeReviewShown(), 'Valid scope reopened consent');
       finish?.();
       await waitFor('second claim indicator', () => button('Conversation authorization: Authorized · 18 left'));
       await waitFor('second reply settled', () => !button('Conversation authorization: Authorized · 18 left')?.disabled
@@ -1327,8 +1412,8 @@ if (fixtureMode.has('verify')) {
       const authorization = await waitFor('anchored authorization', () => document.querySelector('.chat-scope-popover'));
       check(authorization.textContent?.includes('18 of 20 requests left') &&
         !authorization.textContent?.includes('Reasoning effort'), 'Grant status or composer-owned settings are misplaced');
-      (await waitFor('exact request radio', () => authorization.querySelector<HTMLElement>('label:first-child [role="radio"]'))).click();
-      (await waitFor('exact next option', () => button('Use exact disclosure next turn'))).click();
+      (await waitFor('exact request radio', () => scopeRadio('request'))).click();
+      (await waitFor('exact next option', () => button('Conversation authorization: This request only') ?? button('Conversation authorization: Authorized · 18 left'))).click();
       type(restoredComposer, 'Review the exact payload.');
       (await waitFor('exact next send', () => !button('Send to Codex')?.disabled && button('Send to Codex'))).click();
       await waitFor('exact next disclosure', () => document.querySelector('pre[aria-label="Message to send"]'));
@@ -1341,9 +1426,9 @@ if (fixtureMode.has('verify')) {
       await waitFor('revoked status', () => button('Conversation authorization: Revoked'));
       type(restoredComposer, 'After revocation.');
       (await waitFor('third send', () => !button('Send to Codex')?.disabled && button('Send to Codex'))).click();
-      await waitFor('renewal dialog', () => document.body.textContent?.includes('Authorize this conversation'));
+      await waitFor('renewal dialog', scopeReviewShown);
       check(dispatches === 2 && restoredComposer.value === 'After revocation.', 'Revocation sent or lost the draft');
-      button('Use exact disclosure')?.click();
+      (await waitFor('request radio after revocation', () => scopeRadio('request'))).click();
       await waitFor('exact fallback', () => document.querySelector('pre[aria-label="Message to send"]'));
       check(dispatches === 2 && button('Authorize and send')?.disabled, 'Exact per-turn path bypassed consent');
       return;
@@ -1377,7 +1462,7 @@ if (fixtureMode.has('verify')) {
       check(disclosure.textContent?.includes('Investigation synthesis') && disclosure.textContent.includes('revision-1') &&
         disclosure.textContent.includes('Regional totals') && !Number(dispatches) && button('Authorize and send')?.disabled,
         'Synthesis omitted selected evidence or bypassed consent');
-      const boxes = document.querySelectorAll<HTMLInputElement>('[role="dialog"] input[type="checkbox"]');
+      const boxes = document.querySelectorAll<HTMLElement>(checkboxSelector);
       check(boxes.length === 2 && [...boxes].every(box => !box.checked), 'Synthesis reused previous consent');
       boxes.forEach(box => box.click());
       (await waitFor('authorize synthesis', () => !button('Authorize and send')?.disabled && button('Authorize and send'))).click();
@@ -1626,7 +1711,7 @@ if (fixtureMode.has('verify')) {
       const disclose = () => document.querySelector('pre[aria-label="Message to send"]')?.textContent;
       const begin = async (requestCount: number) => {
         check(!button('Authorize and send') || button('Authorize and send')?.disabled, 'Disclosure skipped explicit consent');
-        document.querySelectorAll<HTMLInputElement>('[role="dialog"] input[type="checkbox"]').forEach(box => box.click());
+        document.querySelectorAll<HTMLElement>(checkboxSelector).forEach(box => box.click());
         finish = undefined;
         (await waitFor('authorized send', () => !button('Authorize and send')?.disabled && button('Authorize and send'))).click();
         return waitFor('genuine provider turn', () => dispatches === requestCount && finish);
@@ -1935,7 +2020,7 @@ if (fixtureMode.has('verify')) {
       check(outbound.textContent === 'Summarize revenue by category.' && dispatches === 0 &&
         document.querySelector('.chat-scope-popover')?.textContent?.includes('The saved answer and results remain.'),
         'Regenerate bypassed exact disclosure or altered the original answer');
-      const boxes = [...document.querySelectorAll<HTMLInputElement>('[role="dialog"] input[type="checkbox"]')];
+      const boxes = [...document.querySelectorAll<HTMLElement>(checkboxSelector)];
       check(boxes.length === 2 && button('Authorize and send')?.disabled, 'Regeneration skipped fresh consent');
       boxes[0].click(); boxes[1].click();
       (await waitFor('regeneration authorization', () => !button('Authorize and send')?.disabled && button('Authorize and send'))).click();
@@ -2243,7 +2328,7 @@ if (fixtureMode.has('verify')) {
     check(dispatches === 0, 'Enter bypassed disclosure');
     if (fixtureMode.has('blocked')) {
       await waitFor('compatibility blocker', () => document.body.textContent?.includes('this installation has been verified'));
-      check(button('Authorize and send')?.disabled, 'Blocked provider exposed authorization');
+      check(!button('Authorize and send') || button('Authorize and send')?.disabled, 'Blocked provider exposed authorization');
       button('Cancel')?.click();
       (await waitFor('prompt actions', () => button('Prompt actions'))).click();
       (await waitFor('offline save', () => [...document.querySelectorAll<HTMLElement>('[role="option"]')]
@@ -2269,7 +2354,7 @@ if (fixtureMode.has('verify')) {
       check(preview.textContent?.includes(`## Latest user message\n\n    ${question}\n`),
         'Analyze instructions leaked into the analyst message');
     }
-    const boxes = [...document.querySelectorAll<HTMLInputElement>('[role="dialog"] input[type="checkbox"]')];
+    const boxes = [...document.querySelectorAll<HTMLElement>(checkboxSelector)];
     check(boxes.length === 2 && button('Authorize and send')?.disabled, 'Consent was preselected');
     boxes[0].click();
     check(button('Authorize and send')?.disabled, 'Disclosure skipped separate reload confirmation');

@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
+const { DatabaseSync } = require('node:sqlite');
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function until(read, label) {
@@ -14,6 +15,42 @@ async function until(read, label) {
     await sleep(50);
   }
   throw Error('Timed out waiting for ' + label);
+}
+
+// Exercise the packaged consent controls without contacting a provider.
+function authorizationFixture() {
+  const config = { model: 'fixture-model', effort: 'low' };
+  const reviews = new Map();
+  const scopes = new Map();
+  const methods = {
+    probe_audit_codex_v1: () => ({ installed: true, authentication: 'chatgpt', route: 'native_chatgpt',
+      catalog_status: 'reported', blocking_reasons: [], usage_windows: [], models: [{ model: config.model,
+        display_name: 'Fixture model', is_default: true, default_effort: config.effort,
+        supported_efforts: [config.effort], guarded_efforts: [config.effort] }] }),
+    get_conversation_scope_v1: ({ id }) => scopes.get(id) ?? null,
+    prepare_conversation_scope_v1: ({ id, model, effort }) => {
+      const review = { model, effort, token: crypto.randomUUID(), hours: 8, request_limit: 20,
+        expires_in_seconds: 300, purposes: ['ask', 'analyze'], history_policy: 'bounded_conversation',
+        investigation_id: null, resources: [] };
+      reviews.set(id, review);
+      return review;
+    },
+    authorize_conversation_scope_v1: ({ id, token, accepted, automaticReloadDisabled }) => {
+      const review = reviews.get(id);
+      if (review?.token !== token || !accepted || !automaticReloadDisabled) return null;
+      const scope = { ...review, id: crypto.randomUUID(), status: 'active', remaining: 20, claim_limit: 20,
+        expires_at: new Date(Date.now() + 8 * 3600000).toISOString() };
+      scopes.set(id, scope);
+      return scope;
+    },
+    revoke_conversation_scope_v1: ({ id, grantId }) => {
+      const scope = scopes.get(id);
+      if (scope?.id === grantId) scopes.set(id, { ...scope, status: 'revoked' });
+      return null;
+    },
+    start_conversation_turn_v1: () => { throw Error('Provider dispatch is disabled in the native consent fixture'); },
+  };
+  return methods;
 }
 
 async function main() {
@@ -82,10 +119,27 @@ async function main() {
       await until(() => evaluate('!!' + menuItem(name)), name);
       await evaluate(menuItem(name) + '.click()');
     };
+    const invoke = (command, args) => evaluate('window.__TAURI_INTERNALS__.invoke(' +
+      JSON.stringify(command) + ', ' + JSON.stringify(args) + ')');
+    const rejected = (command, args) => evaluate('window.__TAURI_INTERNALS__.invoke(' +
+      JSON.stringify(command) + ', ' + JSON.stringify(args) + ').then(() => null, error => typeof error === "string" ? JSON.parse(error) : error)');
+    const dialogRoot = '[role="dialog"], [role="alertdialog"]';
+    const dialogAction = async name => {
+      const action = '[...document.querySelectorAll(' + JSON.stringify(dialogRoot) + ')].flatMap(dialog => [...dialog.querySelectorAll("button")]).find(button => button.getClientRects().length && button.textContent.trim() === ' + JSON.stringify(name) + ')';
+      await until(() => evaluate('!!' + action), name + ' dialog action');
+      await evaluate(action + '.click()');
+    };
+    const enterName = async name => {
+      const input = '[role="dialog"] input';
+      await waitFor(input);
+      await evaluate(query(input) + '.focus(); ' + query(input) + '.select()');
+      await cdp('Input.insertText', { text: name });
+    };
     const key = async (name, modifiers = 0) => {
-      const code = { ArrowUp: 38, ArrowDown: 40, ArrowLeft: 37, ArrowRight: 39, Home: 36, End: 35, Enter: 13, Escape: 27, F10: 121 }[name];
-      await cdp('Input.dispatchKeyEvent', { type: 'keyDown', key: name, code: name, windowsVirtualKeyCode: code, modifiers });
-      await cdp('Input.dispatchKeyEvent', { type: 'keyUp', key: name, code: name, windowsVirtualKeyCode: code, modifiers });
+      const code = { ArrowUp: 38, ArrowDown: 40, ArrowLeft: 37, ArrowRight: 39, Home: 36, End: 35, Enter: 13, Escape: 27, F10: 121, Space: 32 }[name];
+      const key = name === 'Space' ? ' ' : name;
+      await cdp('Input.dispatchKeyEvent', { type: 'keyDown', key, code: name, windowsVirtualKeyCode: code, modifiers });
+      await cdp('Input.dispatchKeyEvent', { type: 'keyUp', key, code: name, windowsVirtualKeyCode: code, modifiers });
     };
     const resize = (width, height) => execFileSync('powershell.exe', ['-NoProfile', '-Command', [
       'Add-Type \'using System; using System.Runtime.InteropServices; public static class Native { [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr w, int x, int y, int width, int height, bool repaint); }\'',
@@ -100,11 +154,13 @@ async function main() {
       'const a = await invoke("create_project", { name: "Files A", location });' +
       'const b = await invoke("create_project", { name: "Files B", location });' +
       'window.filesTest = { path: a.project.path, calls: [], held: false };' +
+      'const chatMethods = (' + authorizationFixture.toString() + ')();' +
       'const webview = window.chrome.webview;' +
       'const postNative = webview.postMessage.bind(webview);' +
       'webview.postMessage = message => {' +
       ' const ipc = JSON.parse(message);' +
       ' if (ipc.cmd === "plugin:dialog|open") { api.runCallback(ipc.callback, window.filesTest.path); return; }' +
+      ' if (Object.hasOwn(chatMethods, ipc.cmd)) { api.runCallback(ipc.callback, chatMethods[ipc.cmd](ipc.payload)); return; }' +
       ' if (ipc.cmd === "files_list_v1") {' +
       '   const relativePath = ipc.payload.directory.relative_path; window.filesTest.calls.push(relativePath);' +
       '   if (relativePath[0] === "Deferred") {' +
@@ -116,8 +172,10 @@ async function main() {
       'const fetchNative = window.fetch.bind(window);' +
       'const dialogUrl = api.convertFileSrc("plugin:dialog|open", "ipc");' +
       'const listUrl = api.convertFileSrc("files_list_v1", "ipc");' +
+      'const chatUrls = new Map(Object.entries(chatMethods).map(([command, mock]) => [api.convertFileSrc(command, "ipc"), mock]));' +
       'window.fetch = async (url, options) => {' +
       ' if (url === dialogUrl) return new Response(JSON.stringify(window.filesTest.path), { headers: { "Tauri-Response": "ok", "Content-Type": "application/json" } });' +
+      ' if (chatUrls.has(url)) return new Response(JSON.stringify(chatUrls.get(url)(JSON.parse(options.body))), { headers: { "Tauri-Response": "ok", "Content-Type": "application/json" } });' +
       ' const relativePath = url === listUrl ? JSON.parse(options.body).directory.relative_path : undefined;' +
       ' if (relativePath) window.filesTest.calls.push(relativePath);' +
       ' const response = await fetchNative(url, options);' +
@@ -125,9 +183,12 @@ async function main() {
       '   await new Promise(resolve => { window.filesTest.release = resolve; window.filesTest.held = true; });' +
       ' } return response;' +
       '};' +
-      'return [a.project.path, b.project.path]; })()');
-    const [first, second] = setup;
+      'return [a.project.path, b.project.path, a.project.id]; })()');
+    const [first, second, firstId] = setup;
     for (const name of ['Deep', 'Deferred', 'Empty', 'Large', 'Oversize', 'NestedProject', 'Paged']) fs.mkdirSync(path.join(first, name));
+    const outside = path.join(directory, 'outside-project');
+    fs.mkdirSync(outside);
+    fs.symlinkSync(outside, path.join(first, 'Junction'), 'junction');
     for (let i = 0; i < 201; i++) fs.mkdirSync(path.join(first, 'Paged', 'Branch ' + String(i).padStart(3, '0')));
     const pagedBranch = path.join(first, 'Paged', 'Branch 200');
     fs.writeFileSync(path.join(pagedBranch, 'keep-selected.txt'), '');
@@ -172,6 +233,75 @@ async function main() {
     assert.equal(await evaluate('document.querySelector("[role=tree]").getAttribute("aria-label")'), 'Project files');
     assert.equal(await evaluate('!!document.querySelector(' + JSON.stringify(row('NestedProject, Open this project separately') + '[aria-disabled="true"]') + ')'), true);
     assert.equal(await evaluate('!!document.querySelector(' + JSON.stringify(row('project.sqlite')) + ')'), false);
+
+    const firstFiles = await invoke('files_workspace_v1', { projectId: firstId });
+    const mutationError = mutation => rejected('files_mutate_v1', { scope: firstFiles.scope, mutation });
+    assert.equal((await mutationError({ type: 'create_file', parent: firstFiles.root, name: '..\\escaped.txt' })).code, 'invalid_path');
+    assert.equal((await mutationError({ type: 'create_file', parent: firstFiles.root, name: 'project.sqlite' })).code, 'protected_entry');
+    const fakeParent = name => ({ relative_path: [name], stamp: firstFiles.root.stamp });
+    assert.equal((await mutationError({ type: 'create_file', parent: fakeParent('Junction'), name: 'escaped.txt' })).code, 'reparse_point');
+    assert.equal((await mutationError({ type: 'create_file', parent: fakeParent('NestedProject'), name: 'escaped.txt' })).code, 'nested_project');
+    assert.deepEqual(fs.readdirSync(outside), []);
+
+    await click(button('New File'));
+    await enterName('mutation-candidate.txt');
+    if (process.env.DATAFORGE_FILES_SCREENSHOT) {
+      const capture = await cdp('Page.captureScreenshot', { format: 'png' });
+      fs.writeFileSync(process.env.DATAFORGE_FILES_SCREENSHOT.replace(/\.png$/, '-create.png'), Buffer.from(capture.data, 'base64'));
+    }
+    await dialogAction('Create');
+    await waitFor(row('mutation-candidate.txt'));
+    assert.equal(fs.statSync(path.join(first, 'mutation-candidate.txt')).size, 0);
+    await click(button('New File'));
+    await enterName('mutation-candidate.txt');
+    await dialogAction('Create');
+    await until(() => evaluate('/already|exist/i.test(document.querySelector("[role=dialog]").innerText)'), 'overwrite error');
+    await dialogAction('Cancel');
+    await click(button('New Folder'));
+    await enterName('Move target');
+    await dialogAction('Create');
+    await waitFor(row('Move target'));
+    await clickRow('mutation-candidate.txt');
+    await clickRow('mutation-candidate.txt', 'right');
+    await menu('Rename');
+    await enterName('renamed-candidate.txt');
+    await dialogAction('Rename');
+    await waitFor(row('renamed-candidate.txt'));
+    assert.equal(fs.existsSync(path.join(first, 'mutation-candidate.txt')), false);
+    await until(() => evaluate(query(row('renamed-candidate.txt')) + '.getAttribute("aria-selected") === "true"'), 'selection after rename');
+    await clickRow('renamed-candidate.txt', 'right');
+    await menu('Move');
+    await dialogAction('Move target');
+    await dialogAction('Move');
+    await until(() => fs.existsSync(path.join(first, 'Move target', 'renamed-candidate.txt')), 'moved file');
+    assert.equal(fs.existsSync(path.join(first, 'renamed-candidate.txt')), false);
+    const movedRow = row('renamed-candidate.txt');
+    if (!await evaluate('!!' + query(movedRow))) await clickRow('Move target');
+    await waitFor(movedRow);
+    await clickRow('renamed-candidate.txt', 'right');
+    await menu('Delete');
+    await waitFor('[role="alertdialog"]');
+    assert.match(await evaluate(query('[role="alertdialog"]') + '.innerText'), /Move target.*renamed-candidate\.txt|renamed-candidate\.txt.*Move target/s);
+    if (process.env.DATAFORGE_FILES_SCREENSHOT) {
+      const capture = await cdp('Page.captureScreenshot', { format: 'png' });
+      fs.writeFileSync(process.env.DATAFORGE_FILES_SCREENSHOT.replace(/\.png$/, '-delete.png'), Buffer.from(capture.data, 'base64'));
+    }
+    await dialogAction('Cancel');
+    assert.equal(fs.existsSync(path.join(first, 'Move target', 'renamed-candidate.txt')), true);
+    await until(() => evaluate('document.activeElement.getAttribute("role") === "tree"'), 'tree focus after canceling delete');
+    await clickRow('renamed-candidate.txt', 'right');
+    await menu('Delete');
+    await waitFor('[role="alertdialog"]');
+    await dialogAction('Delete');
+    await until(() => !fs.existsSync(path.join(first, 'Move target', 'renamed-candidate.txt')), 'confirmed deletion');
+    await until(() => evaluate('!' + query(movedRow)), 'removed tree row');
+    await clickRow('Move target', 'right');
+    await menu('Delete');
+    await waitFor('[role="alertdialog"]');
+    await dialogAction('Delete');
+    await until(() => !fs.existsSync(path.join(first, 'Move target')), 'confirmed empty folder deletion');
+    await until(() => evaluate('!document.querySelector("[role=alertdialog]")'), 'delete dialog closure');
+    await click(button('Collapse all folders'));
 
     await evaluate('document.querySelector("[role=tree]").focus()');
     await key('Home');
@@ -235,6 +365,11 @@ async function main() {
     await key('Enter');
     const firstRegistration = await until(async () => (await registry()).find(source => source.name === 'local-registry.csv'), 'registered project CSV');
     await waitFor(toolTab('Data Explorer') + '[aria-selected="true"]');
+    const rootPage = await invoke('files_list_v1', { scope: firstFiles.scope, directory: firstFiles.root });
+    const registeredAncestor = rootPage.entries.find(file => file.name === 'OrdinaryMarker').entry;
+    assert.equal((await mutationError({
+      type: 'move', source: registeredAncestor, parent: firstFiles.root, name: 'Blocked rename',
+    })).code, 'source_registered');
     await showTool('Files');
     await waitFor(row('local-registry.csv') + ' [data-files-registered]');
     await evaluate('document.querySelector("[role=tree]").focus()');
@@ -275,6 +410,42 @@ async function main() {
     assert.equal(registeredSources.length, 2);
     assert.equal(registeredSources.find(source => source.name === 'local-registry.csv').id, firstRegistration.id);
     assert.equal(registeredSources.find(source => source.name === 'local-registry.csv').fingerprint, firstRegistration.fingerprint);
+    const externalRegistration = registeredSources.find(source => source.name === 'external-registry.csv');
+    const catalogDb = new DatabaseSync(path.join(first, 'project.sqlite'));
+    try {
+      const seeded = catalogDb.prepare('SELECT dataset_id, schema_json FROM dataset_source_schemas');
+      const schemas = new Map(seeded.all().map(row => [row.dataset_id, JSON.parse(row.schema_json)]));
+      assert.deepEqual(schemas.get(firstRegistration.id).map(column => column.name), ['local_measure', 'crop']);
+      assert.deepEqual(schemas.get(externalRegistration.id).map(column => column.name), ['external_measure', 'crop']);
+      catalogDb.prepare('DELETE FROM dataset_source_schemas WHERE dataset_id = ?').run(externalRegistration.id);
+    } finally {
+      catalogDb.close();
+    }
+    const chat = await invoke('create_conversation_v1', { projectId: firstId });
+    const chatKey = { projectId: firstId, id: chat.id };
+    await invoke('set_conversation_context_v1', {
+      ...chatKey,
+      selections: registeredSources.map(({ id }) => ({ kind: 'dataset', id })),
+    });
+    const readChatSources = () => invoke('get_conversation_context_state_v1', chatKey);
+    const chatSources = (await readChatSources()).selected;
+    assert.equal(chatSources.length, 2);
+    for (const source of chatSources) {
+      assert.equal(source.status, 'current');
+      assert.ok(!source.limitations.some(item => item.includes('schema')), JSON.stringify(source));
+    }
+    const recoveredDb = new DatabaseSync(path.join(first, 'project.sqlite'), { readOnly: true });
+    try {
+      const recovered = recoveredDb.prepare('SELECT source_fingerprint, schema_json FROM dataset_source_schemas WHERE dataset_id = ?').get(externalRegistration.id);
+      assert.equal(recovered.source_fingerprint, externalRegistration.fingerprint);
+      assert.deepEqual(JSON.parse(recovered.schema_json).map(column => column.name), ['external_measure', 'crop']);
+    } finally {
+      recoveredDb.close();
+    }
+    const result = await invoke('run_analytics', { datasetId: firstRegistration.id, request: { kind: 'rows', limit: 10 } });
+    assert.deepEqual(result.columns.map(column => column.name), ['local_measure', 'crop']);
+    assert.deepEqual(result.rows, [['711', 'wheat']]);
+    assert.equal(result.execution.source_fingerprint, firstRegistration.fingerprint);
     if (process.env.DATAFORGE_FILES_SCREENSHOT) {
       const capture = await cdp('Page.captureScreenshot', { format: 'png' });
       fs.writeFileSync(process.env.DATAFORGE_FILES_SCREENSHOT.replace(/\.png$/, '-explorer.png'), Buffer.from(capture.data, 'base64'));
@@ -288,7 +459,10 @@ async function main() {
     await evaluate(query(button('external-registry.csv')) + '.focus()');
     await key('Enter');
     await waitForText('external_measure');
+    fs.writeFileSync(externalCsv, 'external_measure,crop\n833,barley\n');
+    assert.equal((await readChatSources()).selected.find(source => source.label === 'external-registry.csv').status, 'stale');
     fs.renameSync(externalCsv, externalCsv + '.moved');
+    assert.equal((await readChatSources()).selected.find(source => source.label === 'external-registry.csv').status, 'missing');
     await waitFor(button('Refresh source status') + ':enabled');
     await click(button('Refresh source status'));
     await until(async () => (await origin('external-registry.csv')).includes('Missing'), 'missing source status');
@@ -341,6 +515,8 @@ async function main() {
     await click(button('Open project'));
     await waitFor(button('Switch project: Files B'));
     await waitFor(row('only-project-b.txt'));
+    assert.equal((await mutationError({ type: 'create_file', parent: firstFiles.root, name: 'wrong-project.txt' })).code, 'project_closed');
+    assert.equal(fs.existsSync(path.join(second, 'wrong-project.txt')), false);
     assert.deepEqual(await registry(), [], 'registrations are scoped to the original project');
     await evaluate('filesTest.release()');
     await sleep(100);
@@ -395,6 +571,12 @@ async function main() {
     await menu('Files');
     await waitFor('[role="dialog"] ' + row('only-project-b.txt'));
     assert.equal(await evaluate('!!document.querySelector("aside[aria-label=\\"Context inspector\\"]")'), false);
+    await click('[role="dialog"] ' + button('New File'));
+    await enterName('narrow-created.txt');
+    await dialogAction('Create');
+    await waitFor('[role="dialog"] ' + row('narrow-created.txt'));
+    await until(() => evaluate('document.querySelectorAll("[role=dialog]").length === 1'), 'narrow create dialog closure');
+    assert.equal(fs.statSync(path.join(second, 'narrow-created.txt')).size, 0);
     if (process.env.DATAFORGE_FILES_SCREENSHOT) {
       const capture = await cdp('Page.captureScreenshot', { format: 'png' });
       fs.writeFileSync(process.env.DATAFORGE_FILES_SCREENSHOT, Buffer.from(capture.data, 'base64'));
@@ -418,8 +600,50 @@ async function main() {
     await evaluate(query('[role="dialog"] ' + search) + '.focus()');
     await key('Escape');
     await until(() => evaluate('!document.querySelector("[role=dialog]")'), 'Data Explorer dialog dismissal');
+    await waitFor(button('New conversation') + ':enabled');
+    await click(button('New conversation') + ':enabled');
+    const shield = 'button[aria-label^="Conversation authorization:"]';
+    await until(() => evaluate(`!!${query(shield + ':enabled')}?.getClientRects().length`), 'visible authorization shield');
+    await click(shield);
+    try {
+      await waitFor('.chat-scope-popover');
+    } catch (error) {
+      throw Error(error.message + ': ' + await evaluate(`JSON.stringify({ button: ${query(shield)}?.outerHTML, focus: document.activeElement?.outerHTML.slice(0, 240), text: document.body.innerText.slice(-1200) })`));
+    }
+    await waitForText('Full disclosure');
+    const fixtureDiagnostic = await invoke('probe_audit_codex_v1', {});
+    assert.equal(fixtureDiagnostic.models[0]?.model, 'fixture-model', 'native fixture intercepts capability IPC');
+    await evaluate(`[...${query('.chat-scope-popover')}.querySelectorAll('button')]
+      .find(button => button.textContent.trim() === 'Check again')?.click()`);
+    await until(() => evaluate(`!!${query('.chat-scope-popover [role="radio"]')}`), 'available fixture authorization');
+    assert.equal(await evaluate(`(() => {
+      const bounds = ${query('.chat-scope-popover')}.getBoundingClientRect();
+      return bounds.width >= 300 && bounds.width <= 320 && bounds.left >= 0 && bounds.right <= innerWidth;
+    })()`), true, 'packaged authorization stays inside the narrow WebView');
+    await key('Escape');
+    await until(() => evaluate('!' + query('.chat-scope-popover')), 'authorization dismissal');
+    await until(() => evaluate('document.activeElement === ' + query(shield)), 'authorization focus restoration');
+    await click(shield);
+    const confirm = '.chat-scope-popover .chat-authorization-primary';
+    try {
+      await waitFor(confirm + ':disabled');
+    } catch (error) {
+      throw Error(error.message + ': ' + await evaluate(`(${query('.chat-scope-popover')}?.innerText ?? document.body.innerText).slice(-1400)`));
+    }
+    const checks = '.chat-scope-popover [role="checkbox"]';
+    await until(() => evaluate('document.querySelectorAll(' + JSON.stringify(checks) + ').length === 2'), 'separate consent checkboxes');
+    for (const index of [0, 1]) {
+      await evaluate(`document.querySelectorAll(${JSON.stringify(checks)})[${index}].focus()`);
+      await key('Space');
+      await until(() => evaluate(`document.querySelectorAll(${JSON.stringify(checks)})[${index}]?.getAttribute('aria-checked') === 'true'`), 'keyboard consent');
+      if (index === 0) await waitFor(confirm + ':disabled');
+    }
+    await click(confirm + ':enabled');
+    await waitForText('20 of 20 requests left');
+    await textButton('Revoke authorization');
+    await waitFor(button('Conversation authorization: Revoked'));
     console.log('Packaged Windows viewport widths:', normalWidth, narrowWidth, await evaluate('navigator.userAgent'));
-    console.log('Project Files native checks passed.');
+    console.log('Project Files, registered Chat schema, and authorization popover native checks passed.');
   } finally {
     socket?.close();
     app.kill();

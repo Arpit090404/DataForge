@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use crate::{analytics, error, storage_error, Result};
+use crate::{error, storage_error, Result};
 
 #[path = "conversation_context_records.rs"]
 mod records;
@@ -275,22 +275,17 @@ fn assemble_inner(conn: &Connection, analysis_project: Option<&Path>, project_id
             let status = persistent::current_status(&snapshot, &selection, saved_revision)?;
             if status == "changed" {
                 snapshot["status"] = json!("changed");
+                if matches!(selection, Selection::Dataset { .. }) {
+                    snapshot["cached_schema"] = Value::Null;
+                }
                 if let Some(limitations) = snapshot["limitations"].as_array_mut() {
                     limitations.push(json!("persistent_source_revision_changed"));
                 }
             }
         }
-        if let (Some(project), Selection::Dataset { id }) = (analysis_project, &selection) {
-            if snapshot["status"] == "current" {
-                if snapshot["cached_schema"].is_null() {
-                    let columns = analytics::inspect_proposal_source(project, id)?;
-                    snapshot["cached_schema"] = json!({"columns":columns});
-                    if let Some(limitations) = snapshot["limitations"].as_array_mut() {
-                        limitations.retain(|item| item != "cached_schema_missing");
-                    }
-                }
-                eligible_datasets += 1;
-            }
+        if matches!(selection, Selection::Dataset { .. }) && snapshot["status"] == "current"
+            && snapshot["cached_schema"]["columns"].as_array().is_some_and(|columns| !columns.is_empty()) {
+            eligible_datasets += 1;
         }
         let (pin, block) = Pin::render(selection.clone(), snapshot)?;
         if analysis_project.is_some() && matches!(selection, Selection::Dataset { .. }) &&
@@ -317,7 +312,7 @@ fn assemble_inner(conn: &Connection, analysis_project: Option<&Path>, project_id
         evidence.pins.push(pin);
     }
     if require_dataset && eligible_datasets == 0 {
-        return Err(error("conversation_analyze_context", "Attach a current dataset before requesting a typed analysis."));
+        return Err(error("conversation_analyze_context", "Attach a current dataset with an available schema before requesting a typed analysis."));
     }
     Ok(evidence)
 }

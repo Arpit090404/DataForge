@@ -20,6 +20,8 @@ pub(super) mod grants;
 pub(super) mod mentions;
 #[path = "conversation_trace.rs"]
 pub(super) mod trace;
+#[path = "conversation_title.rs"]
+pub(super) mod title;
 
 const DEFAULT_TITLE: &str = "New conversation";
 pub(crate) const MAX_CONVERSATIONS: i64 = 200;
@@ -386,8 +388,8 @@ pub(super) fn create(project: &Path, project_id: &str) -> Result<ConversationDet
     let id = Uuid::new_v4().to_string();
     let timestamp = now();
     tx.execute(
-        "INSERT INTO conversations(id, project_id, investigation_id, title, created_at, updated_at)
-         VALUES(?1,?2,?3,?4,?5,?5)",
+        "INSERT INTO conversations(id, project_id, investigation_id, title, created_at, updated_at, title_finalized)
+         VALUES(?1,?2,?3,?4,?5,?5,0)",
         params![id, project_id, investigation_id, DEFAULT_TITLE, timestamp],
     ).map_err(|_| storage_error())?;
     tx.commit().map_err(|_| storage_error())?;
@@ -413,7 +415,7 @@ pub(super) fn rename(project: &Path, project_id: &str, id: &str, title: &str) ->
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|_| storage_error())?;
     let updated = tx.execute(
-        "UPDATE conversations SET title=?1, updated_at=?2 WHERE project_id=?3 AND id=?4",
+        "UPDATE conversations SET title=?1, updated_at=?2, title_finalized=1 WHERE project_id=?3 AND id=?4",
         params![title.trim(), now(), project_id, id],
     ).map_err(|_| storage_error())?;
     if updated == 0 {

@@ -316,6 +316,8 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
   const [scopeStatus, setScopeStatus] = useState<ScopeStatus | null>(null);
   const [scopeReadFailed, setScopeReadFailed] = useState(false);
   const [authorizationOpen, setAuthorizationOpen] = useState(false);
+  const [authorizationReason, setAuthorizationReason] = useState<string>();
+  const [reuseReviewedGrant, setReuseReviewedGrant] = useState(false);
   const scopeBusy = useRef(false);
   const [exactNext, setExactNext] = useState(false);
   const [preparing, setPreparing] = useState(false);
@@ -413,7 +415,7 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
     return () => window.clearTimeout(timer);
   }, [identity, scopeStatus]);
 
-  async function beginRequest(draft: OutboundDraft | OutboundRequest, authorized?: ScopeStatus, forceExact = false) {
+  async function beginRequest(draft: OutboundDraft | OutboundRequest, authorized?: ScopeStatus) {
     const request = 'configuration' in draft ? draft : captureRequest(draft);
     if (!request) return;
     const expected = `${active?.project_id}:${request.id}`;
@@ -427,12 +429,11 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
     setPreparing(true);
     try {
       setContextError(undefined);
-      // Standing grants cover only reviewed persistent selections.
-      const mentionedText = request.question + '\n' + (request.investigationId && activePlan?.investigation_id === request.investigationId
-        ? activePlan.objective : '');
-      const outsideStandingScope = datasetMentions(mentionedText).some(mention =>
-        !persistent.value?.selected.some(item => item.selection.kind === 'dataset' && item.selection.id === mention.id));
-      if (context.value?.selected.length || outsideStandingScope || exactNext || forceExact) {
+      setAuthorizationReason(undefined);
+      setReuseReviewedGrant(false);
+      const outsideScope = exactDisclosureReason(request);
+      if (outsideScope || exactNext && !authorized) {
+        setAuthorizationReason(outsideScope);
         setExactNext(false); setDisclosure(request); return;
       }
       const standing = authorized ?? await invoke<ScopeStatus | null>('get_conversation_scope_v1', { projectId: active.project_id, id: request.id });
@@ -465,10 +466,21 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
       const code = conversationErrorCode(cause);
       if (code?.startsWith('conversation_grant_')) {
         void refreshScope(); setConsentRequest(request);
-        setContextError(`${conversationError(cause)} Review the scope or use exact disclosure.`);
+        setAuthorizationReason(conversationError(cause));
       } else setContextError(`${conversationError(cause)} Your draft and attachments are still available.`);
     } finally {
       if (requestPreparation.current === preparation) { requestPreparation.current = null; setPreparing(false); }
+    }
+  }
+  function exactDisclosureReason(request: OutboundRequest) {
+    if (request.regenerateFrom) return 'Sending an earlier question needs authorization for this request.';
+    const saved = new Set(persistentItems.map(item => contextKey(item.selection)));
+    if (context.value?.selected.some(item => !saved.has(contextKey(item.selection)))) {
+      return 'This request includes a one-turn attachment outside the saved conversation scope.';
+    }
+    const objective = request.investigationId && activePlan?.investigation_id === request.investigationId ? activePlan.objective : '';
+    if (datasetMentions(`${request.question}\n${objective}`).some(item => !saved.has(`dataset:${item.id}`))) {
+      return 'This request mentions a dataset outside the saved conversation scope.';
     }
   }
   useEffect(() => {
@@ -545,7 +557,7 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
     requestPreparation.current = null;
     setPreparing(false);
     setDisclosure(null);
-    setConsentRequest(null);
+    setConsentRequest(current => current?.question.trim() ? null : current);
   }, [contextBinding]);
   if (active && seen.current.conversation !== active.id) {
     seen.current = { conversation: active.id, messages: new Set(active.messages.map(message => message.id)),
@@ -661,6 +673,7 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
     setDisclosure(null);
     setConsentRequest(null);
     setExactNext(false);
+    setAuthorizationReason(undefined);
     setAuthorizationOpen(false);
     setPickerOpen(false);
     setContextError(undefined);
@@ -757,30 +770,39 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
   const activePlanExhausted = !!activePlan && (activePlan.model_requests_used >= activePlan.model_requests_limit || activePlan.revisions.length >= activePlan.revisions_limit);
 
   const authorizationReview = <>
-    {consentRequest?.id === active.id && !disclosure && <ConversationScopeDialog inline={authorizationAnchorVisible}
+    {consentRequest?.id === active.id && !disclosure && (reuseReviewedGrant && scopeStatus?.status === 'active' ?
+      <section className="chat-authorization-section">
+        <Button type="button" variant="primary" className="chat-authorization-primary" onClick={() => {
+          setConsentRequest(null);
+          setAuthorizationOpen(false);
+          void beginRequest(consentRequest, scopeStatus);
+        }}>Send with conversation authorization</Button>
+      </section> : <ConversationScopeDialog key={persistent.value?.revision} inline={authorizationAnchorVisible}
       onBusyChange={busy => { scopeBusy.current = busy; }} projectId={active.project_id} id={active.id}
       investigationId={consentRequest.investigationId ?? activePlan?.investigation_id}
       context={allContextItems} configuration={consentRequest.configuration} modelLabel={consentRequest.modelLabel}
       requestPending={!!consentRequest.question.trim()}
-      onClose={() => setConsentRequest(null)}
+      onClose={() => closeAuthorization(false)}
       onExact={() => { if (consentRequest.question.trim()) setDisclosure(consentRequest); setConsentRequest(null); }}
       onAuthorize={status => {
         if (activeIdentity.current !== identity) return;
         scopeRead.current++; setScopeReadFailed(false); setScopeStatus(status);
         if (currentConsent.current !== consentRequest) return;
+        setExactNext(false);
+        setAuthorizationReason(undefined);
         setConsentRequest(null);
         if (consentRequest.question.trim()) {
           setAuthorizationOpen(false);
           void beginRequest(consentRequest, status);
         }
-      }}/>}
+      }}/>)}
     {disclosure?.id === active.id && <ConversationDisclosureDialog inline={authorizationAnchorVisible} projectId={active.project_id} id={active.id}
       investigationId={disclosure.investigationId}
       requestOrigin={disclosure.requestOrigin}
       question={disclosure.question} mode={disclosure.mode} targetStepId={disclosure.targetStepId} regeneration={!!disclosure.regenerateFrom}
       configuration={disclosure.configuration} modelLabel={disclosure.modelLabel}
       contextItems={allContextItems}
-      onClose={() => setDisclosure(null)}
+      onClose={() => closeAuthorization(false)}
       onAuthorize={(grant, reloadOff) => {
         const isPlanned = disclosure.mode !== 'ask' && disclosure.mode !== 'analyze';
         if (isPlanned && (!activePlan || disclosure.investigationId !== activePlan.investigation_id)) {
@@ -803,6 +825,8 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
       }}/>}
   </>;
   const hasAuthorizationReview = disclosure?.id === active.id || consentRequest?.id === active.id;
+  const authorizationScope = disclosure || !consentRequest && exactNext ? 'request' : 'conversation';
+  const exactOnlyReason = disclosure ? exactDisclosureReason(disclosure) : undefined;
   const canReviewExact = canSend || (mode === 'investigate' && canSave && !!activePlan && configurationReady &&
     !activePlanExhausted && plans.ready && !plans.busy && !plans.error && context.ready && persistent.ready && !persistent.busy);
   const route = diagnostic?.route === 'native_chatgpt' ? 'ChatGPT subscription'
@@ -811,10 +835,35 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
   const providerBlock = diagnostic?.blocking_reasons?.[0];
   const blocked = providerBlock ? admissionMessage(providerBlock)
     : capabilityError || (!loading ? issue : undefined);
+  const scopeChanged = !!scopeStatus && configurationReady && (scopeStatus.model !== configuration?.model ||
+    (scopeStatus.effort ?? DEFAULT_CHAT_EFFORT) !== configuration.effort);
+  const scopeUnverifiable = scopeReadFailed || persistentItems.some(item => item.status === 'unverifiable');
+  const usableScope = scopeStatus?.status === 'active' && scopeStatus.remaining > 0 && !scopeChanged && !scopeUnverifiable;
+
+  function selectAuthorizationScope(scope: 'request' | 'conversation') {
+    if (!active || scopeBusy.current || blocked || (scope === 'conversation' && exactOnlyReason)) return;
+    const pending = disclosure ?? consentRequest;
+    setReuseReviewedGrant(scope === 'conversation' && !!pending?.question.trim() && !!usableScope);
+    setAuthorizationReason(undefined);
+    setExactNext(scope === 'request' && !pending?.question.trim() && !canReviewExact);
+    if (scope === 'request') {
+      setConsentRequest(null);
+      const request = pending?.question.trim() ? pending : canReviewExact ? captureRequest({ id: active.id, question: chat.draft,
+        investigationId: mode === 'investigate' ? activePlan?.investigation_id : undefined,
+        mode: mode === 'investigate' ? 'plan' : mode }) : null;
+      setDisclosure(request ?? null);
+    } else {
+      setDisclosure(null);
+      setConsentRequest(!usableScope || pending?.question.trim()
+        ? pending ?? captureRequest({ id: active.id, question: '', mode: 'ask' }) ?? null : null);
+    }
+  }
   function closeAuthorization(open: boolean) {
     if (scopeBusy.current) return;
-    if (open) void refreshScope();
-    else { setConsentRequest(null); setDisclosure(null); }
+    if (open) {
+      void refreshScope();
+      selectAuthorizationScope(exactNext ? 'request' : 'conversation');
+    } else { setConsentRequest(null); setDisclosure(null); setAuthorizationReason(undefined); setReuseReviewedGrant(false); }
     setAuthorizationOpen(open);
   }
   return <section className="chat-workspace" aria-labelledby="chat-title">
@@ -1043,24 +1092,14 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
             </div>
             <ConversationScopeIndicator key={identity} status={scopeStatus} disabled={!!reply || chat.pending}
               accountRoute={route} blocked={blocked}
-              changed={!!scopeStatus && configurationReady && (scopeStatus.model !== configuration?.model ||
-                (scopeStatus.effort ?? DEFAULT_CHAT_EFFORT) !== configuration.effort)}
-              unverifiable={scopeReadFailed || persistentItems.some(item => item.status === 'unverifiable')}
+              changed={scopeChanged} unverifiable={scopeUnverifiable}
               open={authorizationAnchorVisible && (authorizationOpen || hasAuthorizationReview)}
               onOpenChange={closeAuthorization}
               review={hasAuthorizationReview ? authorizationReview : undefined}
-              exactNext={exactNext} canReviewExact={canReviewExact} onExact={exact => {
-                if (exact && canReviewExact) {
-                  void beginRequest({ id: active.id, question: chat.draft,
-                    investigationId: mode === 'investigate' ? activePlan?.investigation_id : undefined,
-                    mode: mode === 'investigate' ? 'plan' : mode }, undefined, true);
-                } else { setExactNext(exact); setAuthorizationOpen(false); }
-              }}
+              scope={authorizationScope} onScopeChange={selectAuthorizationScope}
+              exactOnly={!!exactOnlyReason} requestAvailable={canReviewExact || !!disclosure}
+              reviewReason={authorizationReason ?? exactOnlyReason}
               onRefresh={() => { void refreshScope(); persistent.refresh(); void refreshCodexCapabilities(); }}
-              onReview={() => {
-                const request = captureRequest({ id: active.id, question: '', mode: 'ask' });
-                if (request) setConsentRequest(request);
-              }}
               onRevoke={() => { if (!scopeStatus) return;
                 void invoke('revoke_conversation_scope_v1', { projectId: active.project_id, id: active.id, grantId: scopeStatus.id })
                   .then(() => void refreshScope(), cause => setContextError(conversationError(cause))); }}/>

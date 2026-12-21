@@ -2,10 +2,14 @@ use crate::{conversation::grants::ProjectSession, error, AppError, Result};
 use serde::{Deserialize, Serialize};
 use std::{
     path::PathBuf,
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Mutex, MutexGuard,
+    },
 };
 use uuid::Uuid;
 
+pub(super) mod mutations;
 #[cfg(all(test, windows))]
 mod tests;
 #[cfg(windows)]
@@ -13,7 +17,6 @@ mod windows;
 #[cfg(windows)]
 use std::{
     fs::File,
-    sync::Mutex,
     time::{Duration, Instant},
 };
 
@@ -80,10 +83,24 @@ fn files_error(code: &'static str) -> AppError {
         "access_denied" => "Windows denied access to the entry or it is in use.",
         "stale_entry" => "The entry changed or no longer exists. Refresh its parent.",
         "stale_listing" => "This directory listing expired or changed. Refresh the directory.",
+        "already_exists" => "An entry with that name already exists. Choose a different name.",
+        "source_registered" => "This entry contains or occupies a registered source path. Remove the source registration before changing it.",
+        "directory_not_empty" => "Only empty folders can be deleted. Move their contents first.",
+        "invalid_destination" => "Choose a folder outside the entry being moved and a different name for a rename.",
+        "mutation_unverified" => "Files could not verify everything inside this folder. Move its verified contents separately.",
+        "stale_review" => "The delete confirmation expired or the entry changed. Review it again.",
         "busy" => "Files is busy. Try again after another request finishes.",
-        _ => "Windows could not read the filesystem metadata.",
+        _ => "Windows could not complete the filesystem operation. Refresh and check access.",
     };
     error(code, message)
+}
+
+static REGISTRY_WRITE: Mutex<()> = Mutex::new(());
+
+pub(super) fn registry_write() -> Result<MutexGuard<'static, ()>> {
+    REGISTRY_WRITE
+        .lock()
+        .map_err(|_| files_error("filesystem_error"))
 }
 
 fn invalid_path() -> AppError {
@@ -223,11 +240,15 @@ pub(crate) struct Workspace {
     #[cfg(windows)]
     identity: windows::Identity,
     #[cfg(windows)]
+    registry_identity: Option<windows::Identity>,
+    #[cfg(windows)]
     reserved: Vec<windows::Identity>,
     #[cfg(windows)]
     scope: Scope,
     #[cfg(windows)]
     listings: Mutex<Vec<Listing>>,
+    #[cfg(windows)]
+    delete_reviews: Mutex<Vec<mutations::PreparedDelete>>,
 }
 
 pub(crate) struct PinnedRoot {
@@ -256,16 +277,19 @@ impl PinnedRoot {
         {
             let root = self.handles.last().unwrap();
             let identity = windows::metadata(root)?.identity;
+            let registry_identity = windows::protected_identity(root, "project.sqlite")?;
             let reserved = Workspace::reserved(root)?;
             Ok(Workspace {
                 path: self.path,
                 identity,
+                registry_identity,
                 reserved,
                 scope: Scope {
                     project_id: project_id.into(),
                     session: Uuid::new_v4().to_string(),
                 },
                 listings: Mutex::new(Vec::new()),
+                delete_reviews: Mutex::new(Vec::new()),
             })
         }
         #[cfg(not(windows))]
@@ -359,6 +383,7 @@ impl Workspace {
         use std::io::{BufReader, Seek};
 
         self.verify_scope(scope)?;
+        let _registry = registry_write()?;
         let (handles, _) = self.handles_for(&entry.relative_path, false, true)?;
         let source = handles.last().unwrap();
         let metadata = windows::metadata(source)?;
@@ -385,13 +410,17 @@ impl Workspace {
                 reader
                     .rewind()
                     .map_err(|_| files_error("filesystem_error"))?;
-                crate::scan_csv_reader(reader, metadata.size, 1)?;
+                crate::scan_csv_reader(&mut reader, metadata.size, 1)?;
+                reader
+                    .rewind()
+                    .map_err(|_| files_error("filesystem_error"))?;
+                let schema = crate::source_schema::probe(&mut reader, metadata.size, &fingerprint, || live(project))?;
                 let modified = crate::modified_ns(
                     &source
                         .metadata()
                         .map_err(|_| files_error("filesystem_error"))?,
                 )?;
-                Ok((metadata.size, modified, fingerprint))
+                Ok((metadata.size, modified, fingerprint, schema))
             },
             || {
                 let guard = project.guard().map_err(|_| files_error("project_closed"))?;

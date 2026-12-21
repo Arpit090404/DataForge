@@ -10,13 +10,15 @@ use std::{
         io::{AsRawHandle, FromRawHandle},
     },
     path::{Component, Path, Prefix},
-    ptr::null_mut,
+    ptr::{copy_nonoverlapping, null, null_mut},
 };
 use windows_sys::{
     Wdk::{
         Foundation::OBJECT_ATTRIBUTES,
         Storage::FileSystem::{
-            NtOpenFile, FILE_DIRECTORY_FILE, FILE_OPEN_REPARSE_POINT, FILE_SYNCHRONOUS_IO_NONALERT,
+            FileRenameInformation, NtCreateFile, NtSetInformationFile, FILE_CREATE,
+            FILE_DIRECTORY_FILE, FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_REPARSE_POINT,
+            FILE_RENAME_INFORMATION, FILE_SYNCHRONOUS_IO_NONALERT,
         },
     },
     Win32::{
@@ -51,6 +53,8 @@ pub(super) fn io_error(raw: i32) -> AppError {
     match raw {
         2 | 3 | 303 => files_error("stale_entry"),
         5 | 32 | 33 | 65 => files_error("access_denied"),
+        80 | 183 => files_error("already_exists"),
+        145 => files_error("directory_not_empty"),
         _ => files_error("filesystem_error"),
     }
 }
@@ -128,6 +132,17 @@ fn open_child_raw(
     options: u32,
     share: u32,
 ) -> std::result::Result<File, i32> {
+    native_child(parent, name, access, options, share, FILE_OPEN)
+}
+
+fn native_child(
+    parent: &File,
+    name: &str,
+    access: u32,
+    options: u32,
+    share: u32,
+    disposition: u32,
+) -> std::result::Result<File, i32> {
     let mut name: Vec<_> = name.encode_utf16().collect();
     let length = (name.len() * size_of::<u16>()) as u16;
     let mut name = UNICODE_STRING {
@@ -147,20 +162,99 @@ fn open_child_raw(
     let mut status_block = MaybeUninit::<IO_STATUS_BLOCK>::uninit();
     // Relative single-component open. Reparse points are opened as objects and never followed.
     let status = unsafe {
-        NtOpenFile(
+        NtCreateFile(
             &mut handle,
             access | SYNCHRONIZE,
             &attributes,
             status_block.as_mut_ptr(),
+            null(),
+            FILE_ATTRIBUTE_NORMAL,
             share,
+            disposition,
             options | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT,
+            null(),
+            0,
         )
     };
     if status < 0 {
         return Err(unsafe { RtlNtStatusToDosError(status) } as i32);
     }
-    // NtOpenFile transferred a new owning handle on success.
+    // NtCreateFile transferred a new owning handle on success.
     Ok(unsafe { File::from_raw_handle(handle) })
+}
+
+pub(super) fn create(parent: &File, name: &str, directory: bool) -> Result<File> {
+    let options = if directory {
+        FILE_DIRECTORY_FILE
+    } else {
+        FILE_NON_DIRECTORY_FILE
+    };
+    native_child(
+        parent,
+        name,
+        FILE_READ_ATTRIBUTES,
+        options,
+        FILE_SHARE_READ,
+        FILE_CREATE,
+    )
+    .map_err(io_error)
+}
+
+pub(super) fn mutation_child(parent: &File, name: &str) -> Result<File> {
+    verified_child(
+        parent,
+        name,
+        FILE_READ_ATTRIBUTES | FILE_READ_DATA | DELETE,
+        0,
+        FILE_SHARE_READ,
+    )
+}
+
+pub(super) fn rename(source: &File, destination: &File, name: &str) -> Result<()> {
+    let name: Vec<u16> = name.encode_utf16().collect();
+    let name_bytes = name.len() * size_of::<u16>();
+    let size = size_of::<FILE_RENAME_INFORMATION>() + name_bytes;
+    let mut buffer = vec![0usize; size.div_ceil(size_of::<usize>())];
+    let bytes = buffer.as_mut_ptr().cast::<u8>();
+    let info = bytes.cast::<FILE_RENAME_INFORMATION>();
+    let mut status_block = MaybeUninit::<IO_STATUS_BLOCK>::uninit();
+    // The aligned allocation holds the fixed record and its trailing UTF-16 filename.
+    unsafe {
+        (*info).RootDirectory = destination.as_raw_handle();
+        (*info).FileNameLength = name_bytes as u32;
+        let filename = bytes
+            .add(offset_of!(FILE_RENAME_INFORMATION, FileName))
+            .cast::<u16>();
+        copy_nonoverlapping(name.as_ptr(), filename, name.len());
+        let status = NtSetInformationFile(
+            source.as_raw_handle(),
+            status_block.as_mut_ptr(),
+            info.cast(),
+            size as u32,
+            FileRenameInformation,
+        );
+        if status < 0 {
+            return Err(io_error(RtlNtStatusToDosError(status) as i32));
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn delete(source: &File) -> Result<()> {
+    let info = FILE_DISPOSITION_INFO { DeleteFile: true };
+    // The legacy disposition rejects non-empty directories in the same kernel operation.
+    if unsafe {
+        SetFileInformationByHandle(
+            source.as_raw_handle(),
+            FileDispositionInfo,
+            (&info as *const FILE_DISPOSITION_INFO).cast(),
+            size_of::<FILE_DISPOSITION_INFO>() as u32,
+        )
+    } == 0
+    {
+        return Err(last_error());
+    }
+    Ok(())
 }
 
 pub(super) fn child(parent: &File, name: &str, list: bool) -> Result<File> {
@@ -176,6 +270,16 @@ pub(super) fn source_child(parent: &File, name: &str) -> Result<File> {
         FILE_READ_ATTRIBUTES | FILE_READ_DATA,
         0,
         FILE_SHARE_READ,
+    )
+}
+
+pub(super) fn registry_pin(root: &File) -> Result<File> {
+    verified_child(
+        root,
+        "project.sqlite",
+        FILE_READ_ATTRIBUTES | FILE_READ_DATA,
+        FILE_NON_DIRECTORY_FILE,
+        SHARE,
     )
 }
 
