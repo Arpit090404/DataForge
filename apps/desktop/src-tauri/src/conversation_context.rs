@@ -70,10 +70,10 @@ pub(crate) struct Pin {
 #[derive(Debug, Serialize)]
 pub(crate) struct Citation {
     evidence_id: String,
-    verified: bool,
+    pub(super) verified: bool,
     selection: Option<Selection>,
     label: Option<String>,
-    status: Option<String>,
+    pub(super) status: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -371,6 +371,50 @@ fn read_pins(conn: &Connection, id: &str, turn_id: &str) -> Result<Vec<Pin>> {
         Some(None) => Ok(Vec::new()),
         Some(Some(payload)) => serde_json::from_str(&payload).map_err(|_| storage_error()),
     }
+}
+
+pub(super) fn handoff_notice(conn: &Connection, project_id: &str, id: &str, turn: &str,
+    question: &str) -> Result<Option<&'static str>> {
+    let (_, temporary) = read(conn, id)?;
+    let saved = persistent::selected(conn, id)?;
+    let mentions = match super::mentions::resolve(conn, project_id, question) {
+        Ok((_, mentions)) => mentions,
+        Err(cause) if cause.code == "conversation_mention_missing" => return Ok(Some(
+            "A dataset mentioned in the original question is missing. Edit the original question in the composer and choose a current source.")),
+        Err(cause) => return Err(cause),
+    };
+    for selection in &mentions {
+        if records::resolve(conn, project_id, selection)?["status"] != "current" {
+            return Ok(Some("A dataset mentioned in the original question has changed or is unavailable. Edit the question and choose a current source."));
+        }
+    }
+    let mut replacements = Vec::new();
+    for selection in &temporary {
+        if !saved.iter().any(|(item, _)| item == selection)
+            && records::resolve(conn, project_id, selection)?["status"] == "current" {
+            replacements.push(std::mem::discriminant(selection));
+        }
+    }
+    for pin in read_pins(conn, id, turn)? {
+        if replacements.contains(&std::mem::discriminant(&pin.selection)) { continue; }
+        let current = records::resolve(conn, project_id, &pin.selection)?;
+        let same_content = if matches!(pin.selection, Selection::Dataset { .. }) {
+            current["source_fingerprint"] == pin.snapshot["source_fingerprint"]
+        } else { current == pin.snapshot };
+        if current["status"] != "current" || !same_content {
+            return Ok(Some("Context used by the original Ask reply changed or is unavailable. Attach a current replacement for this request and review its disclosure."));
+        }
+        let selected_revision = saved.iter().find(|(selection, _)| *selection == pin.selection);
+        if let Some((selection, revision)) = selected_revision {
+            if persistent::current_status(&current, selection, revision)? != "current" {
+                return Ok(Some("Saved context used by the original Ask reply changed. Update the saved selection or attach a current replacement for this request."));
+            }
+        }
+        if !temporary.contains(&pin.selection) && !mentions.contains(&pin.selection) && selected_revision.is_none() {
+            return Ok(Some("Context used by the original Ask reply is no longer selected. Attach it again or choose a current replacement for this request."));
+        }
+    }
+    Ok(None)
 }
 
 pub(super) fn pinned_dataset_fingerprint(conn: &Connection, id: &str, turn_id: &str, dataset_id: &str) -> Result<Option<String>> {

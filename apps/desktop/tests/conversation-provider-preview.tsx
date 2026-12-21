@@ -15,6 +15,8 @@ import { useConversations, type ConversationMessage, type ConversationTurn, type
 const fixtureMode = new URLSearchParams(location.search);
 const modelSelectionMode = fixtureMode.has('model-selection');
 const namingMode = fixtureMode.has('chat-naming');
+const handoffMode = fixtureMode.has('analysis-handoff');
+const handoffScoped = handoffMode && fixtureMode.has('scope-chat');
 if (modelSelectionMode) localStorage.removeItem('dataforge:chat-codex-configuration');
 let capabilityCatalog: 'all' | 'removed' | 'unavailable' = 'all';
 const syntheticCodex = { model: 'synthetic-model', display_name: 'Synthetic model', is_default: true,
@@ -54,6 +56,7 @@ const attachments: ContextOption[] = [
   { selection: { kind: 'retained_output', id: 'output' }, label: 'Saved output' },
   { selection: { kind: 'analytical_result', id: 'result' }, label: 'Regional totals' },
 ];
+if (handoffMode) attachments.push(mentionOptions[0]);
 const savedContext = new Map<string, ContextSelection[]>();
 const persistentContext = new Map<string, ContextSelection[]>();
 const persistentRevision = new Map<string, number>();
@@ -79,6 +82,7 @@ if (fixtureMode.has('preauthorize')) {
 }
 if (lifecycleMode || planCreateMode) savedContext.set(id, [{ kind: 'notebook_cell', id: 'cell' }]);
 if (lifecycleMode) persistentContext.set(id, [{ kind: 'dataset', id: 'dataset' }]);
+if (handoffScoped) persistentContext.set(id, [mentionOptions[0].selection]);
 let contextRevision = 0;
 const selectedContext = (owner: string) => (savedContext.get(owner) ?? []).map(selection =>
   attachments.find(item => contextKey(item.selection) === contextKey(selection)) ?? { selection, label: 'Removed dataset', status: 'missing' });
@@ -96,6 +100,18 @@ let messages: ConversationMessage[] = [];
 let turns: ConversationTurn[] = [];
 const evidenceId = `EV-chat-${'a'.repeat(64)}`;
 const unsupportedId = `EV-chat-${'b'.repeat(64)}`;
+const handoffTurnId = 'ask-for-aggregation';
+const handoffQuestion = `Now group that by region using @{dataset:${mentionIds[0]}|53616c65732e637376}.`;
+if (handoffMode) {
+  turns = ['ask-for-period', handoffTurnId].map((turnId, index) => ({
+    id: turnId, conversation_id: id, status: 'completed', purpose: 'ask', sequence: index + 1,
+    schema_version: 1, created_at: now, updated_at: now,
+    ...(index ? { analysis_handoff: { schema_version: 1 as const, kind: 'analysis_needed' as const, reason: 'Totals by region need calculation.' } } : {}),
+  }));
+  messages = ['Which period does the data cover?', `The saved preview covers December. [${evidenceId}]`, handoffQuestion, 'Preparing regional totals requires analysis.']
+    .map((value, index) => ({ id: `handoff-message-${index}`, conversation_id: id, turn_id: turns[Math.floor(index / 2)].id,
+      role: index % 2 ? 'assistant' : 'user', status: 'saved', sequence: index + 1, schema_version: 1, created_at: now, text: value, citations: [] }));
+}
 if (fixtureMode.has('citations')) {
   turns = [{ id: 'cited-turn', conversation_id: id, status: 'completed', sequence: 1, schema_version: 1, created_at: now, updated_at: now }];
   messages = [{ id: 'cited-answer', conversation_id: id, turn_id: 'cited-turn', role: 'assistant', status: 'saved', sequence: 1, schema_version: 1, created_at: now,
@@ -165,9 +181,13 @@ let grant: { text: string; question: string; token: string; revision: number; mo
   requestOrigin?: 'analyst' | 'plan_tool'; model?: string; effort?: string } | null = null;
 let scope: { id: string; model: string; status: string; remaining: number; claim_limit: number; expires_at: string;
   purposes: string[]; investigation_id: string | null; history_policy: string; resources: unknown[]; effort?: string } | null = null;
+if (handoffScoped) scope = { id: 'handoff-grant', model: syntheticCodex.model, effort: syntheticCodex.default_effort,
+  status: 'active', remaining: 3, claim_limit: 20, expires_at: new Date(Date.now() + 30_000).toISOString(),
+  purposes: ['ask', 'analyze'], investigation_id: null, history_policy: 'bounded_conversation', resources: persistentState(id).selected };
 let scopeReview: { token: string; investigationId: string | null; model: string; effort: string } | null = null;
 let scopeReviews = 0;
 let scopedPreparations = 0;
+let handoffPreparations = 0;
 const dispatchedConfigurations: { model?: string; effort?: string }[] = [];
 let scopeExpiredOnce = false;
 let finishScopeReview: (() => void) | undefined;
@@ -381,7 +401,7 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
           ? [{ model: 'synthetic-alternate', display_name: 'Synthetic alternate', is_default: false,
             default_effort: 'high', supported_efforts: ['high'], guarded_efforts: ['high'] }] : [])],
       };
-      case 'list_conversations_v1': return scopedMode || namingMode || fixtureMode.has('mentions') || fixtureMode.has('attachments') || fixtureMode.has('result-delivery') || fixtureMode.has('chart-result') || fixtureMode.has('chart-time') || planSwitchMode ? [summary, other] : [summary];
+      case 'list_conversations_v1': return scopedMode || namingMode || handoffMode || fixtureMode.has('mentions') || fixtureMode.has('attachments') || fixtureMode.has('result-delivery') || fixtureMode.has('chart-result') || fixtureMode.has('chart-time') || planSwitchMode ? [summary, other] : [summary];
       case 'rename_conversation_v1': {
         if (!namingMode || args?.id !== id) throw Error('Wrong conversation');
         namingPending = false;
@@ -391,6 +411,10 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
       case 'open_conversation_v1':
         if (planCreated) readsAfterPlanCreation += 1;
         return args?.id === other.id ? { ...other, messages: [], turns: [] } : detail();
+      case 'resolve_conversation_analysis_handoff_v1': {
+        if (!handoffMode || args?.projectId !== projectId || args?.id !== id || args?.turnId !== handoffTurnId) throw Error('Wrong handoff origin');
+        return { question: handoffQuestion, ...(fixtureMode.has('handoff-unavailable') ? { notice: 'Reselect the current dataset revision in Sources.' } : {}) };
+      }
       case 'list_conversation_proposals_v1': return args?.id === id ? [...proposals] : [];
       case 'get_analytical_chart_v1': {
         if (planStepMode && (args?.proposalId === 'proposal-2' || args?.proposalId === 'proposal-3')) return null;
@@ -550,6 +574,10 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
         scope = { ...scope, status: 'revoked' };
         return;
       case 'prepare_scoped_conversation_turn_v1': {
+        if (handoffMode) {
+          if (!handoffScoped || args?.id !== id || args?.handoffTurnId !== handoffTurnId || args?.text !== handoffQuestion || args?.mode !== 'analyze') throw Error('Wrong scoped handoff request');
+          handoffPreparations++;
+        }
         scopedPreparations++;
         if (fixtureMode.has('scope-race') && dispatches === 1) {
           scopedPreparationPending = true;
@@ -572,6 +600,10 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
       }
       case 'prepare_conversation_turn_v2':
       case 'prepare_conversation_turn_v1': {
+        if (handoffMode) {
+          if (handoffScoped || args?.id !== id || args?.handoffTurnId !== handoffTurnId || args?.text !== handoffQuestion || args?.mode !== 'analyze') throw Error('Wrong exact handoff request');
+          handoffPreparations++;
+        }
         const planned = ['plan', 'step_proposal', 'progress', 'synthesis'].includes(String(args?.mode));
         if (planned !== (command === 'prepare_conversation_turn_v2')) throw Error('Wrong preparation contract');
         if (planned && args?.investigationId !== planState.investigation_id) throw Error('Wrong planned request identity');
@@ -599,7 +631,7 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
           : continuousPlanMode && args?.mode === 'progress'
           ? `## Investigation progress\nObjective: ${planState.objective}\nPlan revision ID: ${revision.id}\n${evidence.map(item => item.label).join('\n')}\n${args.text}`
           : args?.mode === 'analyze'
-          ? `## Analyst-requested typed analysis\nReturn a typed rows or grouped-summary proposal.\n\n${evidence.length ? `## Selected analytical evidence\n${evidence.map(item => item.label).join('\n')}\n\n` : ''}## Latest user message\n\n    ${args?.text}\n`
+          ? `## Analyst-requested typed analysis\nReturn a typed rows or grouped-summary proposal.\n\n${evidence.length ? `## Selected analytical evidence\n${evidence.map(item => item.label).join('\n')}\n\n` : ''}${handoffMode ? '## Earlier conversation\n\nThe saved preview covers December.\n\n' : ''}## Latest user message\n\n    ${handoffMode ? visibleMentionText(String(args.text)) : args?.text}\n`
           : evidence.length ? `## Selected analytical evidence\n${evidence.map(item => item.label + (item.selection.id === 'execution-1' ? `\n${JSON.stringify(resultPreview)}` : '')).join('\n')}\n\n${visibleMentionText(String(args?.text))}` : visibleMentionText(String(args?.text));
         grant = { text: markdown, question: String(args?.text), token: 'fixture-grant-' + callbackId, revision: contextRevision,
           mode: String(args?.mode), stepId, model: String(args?.model), effort: String(args?.effort ?? 'low'),
@@ -759,12 +791,12 @@ function Preview() {
     {namingMode && <ChatSidebar chat={chat} enabled visible search="" onOpen={conversations.open} errorMessage={String}/>}
     {modelSelectionMode && <button type="button" onClick={() => setProvidersOpen(true)}>Open AI Providers</button>}
     {providersOpen && <AIProvidersSettings onClose={() => setProvidersOpen(false)}/>}
-    {(scopedMode || lifecycleMode || planCreateMode || fixtureMode.has('mentions') || fixtureMode.has('attachments') || fixtureMode.has('persistent-context') || fixtureMode.has('persistent-race') || fixtureMode.has('result-delivery') || fixtureMode.has('chart-result') || fixtureMode.has('chart-time') || planSwitchMode) && <div>
+    {(scopedMode || handoffMode || lifecycleMode || planCreateMode || fixtureMode.has('mentions') || fixtureMode.has('attachments') || fixtureMode.has('persistent-context') || fixtureMode.has('persistent-race') || fixtureMode.has('result-delivery') || fixtureMode.has('chart-result') || fixtureMode.has('chart-time') || planSwitchMode) && <div>
       <button type="button" onClick={() => conversations.open(id)}>Open first</button>
       <button type="button" onClick={() => conversations.open(other.id)}>Open second</button>
     </div>}
     <ChatWorkspace investigation={useChatInvestigation(conversations.active)} chat={chat}
-      datasets={fixtureMode.has('mentions') || fixtureMode.has('scope-race') || lifecycleMode ? mentionIds.map(id => ({ id, name: 'Sales.csv' })) : [{ id: 'dataset', name: bigmartMode ? 'BigMart_Sales.csv' : 'Sales.csv' }]}
+      datasets={fixtureMode.has('mentions') || fixtureMode.has('scope-race') || handoffMode || lifecycleMode ? mentionIds.map(id => ({ id, name: 'Sales.csv' })) : [{ id: 'dataset', name: bigmartMode ? 'BigMart_Sales.csv' : 'Sales.csv' }]}
       onNavigateEvidence={() => { document.documentElement.dataset.navigated = 'true'; }}
       onNotebookResult={(notebookId, blockId) => { document.documentElement.dataset.notebook = `${notebookId}/${blockId}`; }}
       onOpenSessionResult={resultId => { document.documentElement.dataset.sessionResult = resultId; }}
@@ -950,6 +982,49 @@ if (fixtureMode.has('verify')) {
   }
 
   void (async () => {
+    if (handoffMode) {
+      const initial = await waitFor('saved handoff action', () => {
+        const action = button('Analyze this question');
+        return action && !action.disabled && action;
+      });
+      check(dispatches === 0 && handoffPreparations === 0 && !document.querySelector('[data-response-turn="ask-for-period"] [data-chat-analysis-handoff]'),
+        'Passive rendering sent a request or direct evidence answer received a handoff');
+      const composer = await waitFor('composer', () => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]'));
+      type(composer, 'Another question in my draft.');
+      initial.click();
+      if (fixtureMode.has('handoff-unavailable')) {
+        await waitFor('source recovery', () => [...document.querySelectorAll('[role="alert"]')]
+          .find(alert => alert.textContent === 'Reselect the current dataset revision in Sources.'));
+        check(Number(dispatches) === 0 && Number(handoffPreparations) === 0 && composer.value === 'Another question in my draft.',
+          'Unavailable source started a turn or changed the draft');
+        return;
+      }
+      if (!handoffScoped) {
+        const preview = await waitFor('exact handoff disclosure', () => document.querySelector('pre[aria-label="Message to send"]'));
+        check(preview.textContent?.includes('The saved preview covers December.') && preview.textContent.includes('Now group that by region using @Sales.csv.') &&
+          !preview.textContent.includes('Another question in my draft.') && Number(dispatches) === 0 && button('Authorize and send')?.disabled,
+          'Exact disclosure lost context or skipped consent');
+        button('Cancel')?.click();
+        await waitFor('review dismissed', () => !document.querySelector('pre[aria-label="Message to send"]'));
+        check(composer.value === 'Another question in my draft.' && Number(dispatches) === 0, 'Cancelling the handoff changed the draft or sent a request');
+        (await waitFor('review again', () => !button('Analyze this question')?.disabled && button('Analyze this question'))).click();
+        await waitFor('second exact review', () => document.querySelector('pre[aria-label="Message to send"]'));
+        document.querySelectorAll<HTMLElement>(checkboxSelector).forEach(box => box.click());
+        (await waitFor('confirm handoff', () => !button('Authorize and send')?.disabled && button('Authorize and send'))).click();
+      }
+      (await waitFor('matching Analyze dispatch', () => Number(dispatches) === 1 && finish))();
+      await waitFor('Analyze reply saved', () => document.querySelectorAll('.chat-message[data-role="assistant"]').length === 3);
+      check(turns.at(-1)?.purpose === 'analyze' && turns.at(-1)?.conversation_id === id && messages.at(-2)?.text === handoffQuestion &&
+        composer.value === 'Another question in my draft.' && proposals.length === 0,
+        'Handoff changed the original question, draft, or conversation');
+      if (handoffScoped) check(scope?.remaining === 2 && Number(handoffPreparations) === 1 && !scopeReviewShown(), 'Handoff did not reuse the valid conversation grant');
+      (await waitFor('open second conversation', () => !button('Open second')?.disabled && button('Open second'))).click();
+      await waitFor('second conversation', () => document.querySelector('#chat-title')?.textContent === other.title);
+      check(!button('Analyze this question'), 'Handoff leaked to another conversation');
+      button('Open first')?.click();
+      await waitFor('saved handoff restored on reopen', () => button('Analyze this question') && document.querySelectorAll('.chat-message[data-role="assistant"]').length === 3);
+      return;
+    }
     if (namingMode) {
       const titleIs = (title: string) => document.querySelector('#chat-title')?.textContent === title &&
         document.querySelector('[aria-label="Conversations"] button[aria-current="true"]')?.textContent?.trim() === title;

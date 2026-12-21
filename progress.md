@@ -1,5 +1,11 @@
 # DataForge progress
 
+## Chat Ask-to-Analyze handoff
+
+Ask now requests a typed result when computation is needed. SQLite schema 40 stores the Ask outcome with the turn. Eligible replies offer **Analyze this question**, which resolves the original saved question and typed mentions, carries its bounded prior conversation, and preserves a separate composer draft. Current evidence is checked again. Missing or consumed source selections prompt explicit recovery. Valid conversation authorization can be reused, and exact disclosure, fresh subscription admission, and proposal approval still apply where required. [Architecture plan](spec/CHAT_ARCHITECTURE_PLAN.md) · [Conversation contract](spec/CONVERSATIONAL_INVESTIGATION.md)
+
+`cargo test --locked --lib conversation:: -- --test-threads=1` passed 110 tests with five opt-in tests ignored. The full `node tests/chat-components.cjs` suite passed, including exact authorization, scoped reuse, and unavailable-source recovery for the original Ask question. `npm run build -- --configLoader runner` passed the frontend checks, TypeScript, and the production frontend build. These checks used fixtures without live inference.
+
 ## Pre-Dashboard Chat architecture audit (2026-12-21)
 
 Confirmed fresh `codex exec --ephemeral --json` per Chat turn and reviewed the installed Codex 0.177.3 protocol and T3 Code at a pinned commit. The [architecture plan](spec/CHAT_ARCHITECTURE_PLAN.md) proposes immediate pending messages, Ask-to-Analyze handoff, one host-backed Approve & run gesture, and bounded preparation optimizations. The [roadmap](tasks/ROADMAP.md#chat-workflow-and-latency-before-dashboard) keeps provider feasibility independent of Dashboard and requires separate acceptance before any transport migration.

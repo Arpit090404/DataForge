@@ -26,6 +26,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuRadioG
   DropdownMenuTrigger } from './components/ui/dropdown-menu';
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from './components/ui/empty';
 import { Input } from './components/ui/input';
+import { Item, ItemActions, ItemContent, ItemDescription } from './components/ui/item';
 import { ChoiceSelect } from './components/ui/select';
 import { InputGroup, InputGroupAddon, InputGroupButton } from './components/ui/prompt-input/input-group';
 import { Bubble, BubbleContent } from './components/ui/bubble';
@@ -37,7 +38,7 @@ import { TurnActivityTrace, type SavedRationale } from './ChatTurnTrace';
 
 type ChatActions = Conversations & { start: () => void };
 type OutboundDraft = { id: string; investigationId?: string; question: string; mode: DisclosureMode;
-  targetStepId?: string; regenerateFrom?: string; originalDraft?: string; requestOrigin?: 'analyst' | 'plan_tool' };
+  targetStepId?: string; regenerateFrom?: string; originalDraft?: string; handoffTurnId?: string; requestOrigin?: 'analyst' | 'plan_tool' };
 type OutboundRequest = OutboundDraft & { configuration: ChatConfiguration; modelLabel: string };
 type Edit = { kind: 'rename' | 'delete'; item: ConversationSummary };
 const chatModes = [
@@ -307,6 +308,7 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
   const contextBinding = JSON.stringify(allContextItems.map(item => [item.selection, item.status, item.limitations]));
   const [pickerOpen, setPickerOpen] = useState(false);
   const [contextError, setContextError] = useState<string>();
+  const [analysisRecovery, setAnalysisRecovery] = useState<{ turnId: string; message: string }>();
   const [disclosure, setDisclosure] = useState<OutboundRequest | null>(null);
   const [consentRequest, setConsentRequest] = useState<OutboundRequest | null>(null);
   const currentConsent = useRef(consentRequest);
@@ -447,6 +449,7 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
         projectId: active.project_id, id: request.id, grantId: standing.id,
         investigationId: request.investigationId, text: request.question, ...request.configuration,
         replaceThread: false, mode: request.mode, targetStepId: request.targetStepId,
+        handoffTurnId: request.handoffTurnId,
         requestOrigin: request.requestOrigin ?? 'analyst',
       });
       if (!currentPreparation()) return;
@@ -456,7 +459,7 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
       if (chat.startReply(request.id, request.question, prepared, false,
         (prepared.evidence ?? []).map(evidence => allContextItems.find(item => contextKey(item.selection) === contextKey(evidence.selection))?.label ?? evidence.selection.kind),
         request.originalDraft ?? (request.regenerateFrom ? '' : request.question), context.refresh, true,
-        request.requestOrigin, request.mode)) {
+        request.requestOrigin, request.mode, !!request.handoffTurnId)) {
         if (request.requestOrigin !== 'plan_tool') followBottom.current = true;
         setHiddenDraftToken(prepared.token);
         void refreshScope();
@@ -471,6 +474,30 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
     } finally {
       if (requestPreparation.current === preparation) { requestPreparation.current = null; setPreparing(false); }
     }
+  }
+  async function analyzeQuestion(turnId: string) {
+    if (!active || !context.ready || !persistent.ready || !configurationReady || chat.pending || reply ||
+      requestPreparation.current || scopeBusy.current || disclosure || consentRequest) return;
+    const attempt = Symbol();
+    requestPreparation.current = attempt;
+    setPreparing(true);
+    setContextError(undefined);
+    setAnalysisRecovery(undefined);
+    const current = () => activeIdentity.current === identity && requestPreparation.current === attempt;
+    let request: OutboundRequest | undefined;
+    try {
+      const source = await invoke<{ question: string; notice?: string }>('resolve_conversation_analysis_handoff_v1', {
+        projectId: active.project_id, id: active.id, turnId,
+      });
+      if (!current()) return;
+      if (source.notice) { setAnalysisRecovery({ turnId, message: source.notice }); return; }
+      request = captureRequest({ id: active.id, question: source.question, mode: 'analyze', handoffTurnId: turnId });
+    } catch (cause) {
+      if (current()) setAnalysisRecovery({ turnId, message: conversationError(cause) });
+    } finally {
+      if (current()) { requestPreparation.current = null; setPreparing(false); }
+    }
+    if (request) await beginRequest(request);
   }
   function exactDisclosureReason(request: OutboundRequest) {
     if (request.regenerateFrom) return 'Sending an earlier question needs authorization for this request.';
@@ -558,6 +585,7 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
     setPreparing(false);
     setDisclosure(null);
     setConsentRequest(current => current?.question.trim() ? null : current);
+    setAnalysisRecovery(undefined);
   }, [contextBinding]);
   if (active && seen.current.conversation !== active.id) {
     seen.current = { conversation: active.id, messages: new Set(active.messages.map(message => message.id)),
@@ -677,6 +705,7 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
     setAuthorizationOpen(false);
     setPickerOpen(false);
     setContextError(undefined);
+    setAnalysisRecovery(undefined);
   }, [active?.project_id, active?.id]);
   useLayoutEffect(() => {
     if (reply?.origin === 'plan_tool') {
@@ -800,6 +829,7 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
       investigationId={disclosure.investigationId}
       requestOrigin={disclosure.requestOrigin}
       question={disclosure.question} mode={disclosure.mode} targetStepId={disclosure.targetStepId} regeneration={!!disclosure.regenerateFrom}
+      handoffTurnId={disclosure.handoffTurnId}
       configuration={disclosure.configuration} modelLabel={disclosure.modelLabel}
       contextItems={allContextItems}
       onClose={() => closeAuthorization(false)}
@@ -813,7 +843,7 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
         if (chat.startReply(active.id, disclosure.question, grant, reloadOff,
           (grant.evidence ?? []).map(evidence => allContextItems.find(item => contextKey(item.selection) === contextKey(evidence.selection))?.label ?? evidence.selection.kind),
           disclosure.originalDraft ?? (disclosure.regenerateFrom ? '' : disclosure.question), context.refresh, false,
-          disclosure.requestOrigin, disclosure.mode)) {
+          disclosure.requestOrigin, disclosure.mode, !!disclosure.handoffTurnId)) {
           if (disclosure.requestOrigin !== 'plan_tool') followBottom.current = true;
           setHiddenDraftToken(grant.token);
           setDisclosure(null);
@@ -942,6 +972,15 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
                           ? undefined : !chat.pending && !reply && !chat.draft && context.ready}
                         onEdit={() => { chat.setDraft(message.text); composer.current?.focus(); }}
                         onRegenerate={() => regenerate(message.id, message.turn_id)}/>
+                      {!user && turn?.analysis_handoff?.schema_version === 1 && turn.analysis_handoff.kind === 'analysis_needed' &&
+                        <Item variant="outline" size="xs" data-chat-analysis-handoff>
+                          {turn.analysis_handoff.reason && <ItemContent><ItemDescription>{turn.analysis_handoff.reason}</ItemDescription></ItemContent>}
+                          <ItemActions><Button type="button" variant="secondary" size="small"
+                            disabled={preparing || chat.pending || !!reply || !configurationReady || !context.ready || !persistent.ready || persistent.busy || hasAuthorizationReview}
+                            onClick={() => void analyzeQuestion(turn.id)}>Analyze this question</Button></ItemActions>
+                        </Item>}
+                      {!user && analysisRecovery && analysisRecovery.turnId === turn?.id &&
+                        <p className="inline-error" role="alert">{analysisRecovery.message}</p>}
                       {!user && plans.entries.flatMap(entry =>
                         (entry.state.recommendations ?? [])
                           .filter(item => item.turn_id === message.turn_id)

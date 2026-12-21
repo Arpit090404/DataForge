@@ -22,6 +22,8 @@ pub(super) mod mentions;
 pub(super) mod trace;
 #[path = "conversation_title.rs"]
 pub(super) mod title;
+#[path = "conversation_handoff.rs"]
+pub(super) mod handoff;
 
 const DEFAULT_TITLE: &str = "New conversation";
 pub(crate) const MAX_CONVERSATIONS: i64 = 200;
@@ -115,6 +117,8 @@ struct ConversationTurn {
     purpose: String,
     provider_model: Option<String>,
     reasoning_effort: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    analysis_handoff: Option<handoff::Action>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     trace: Vec<trace::TraceActivity>,
 }
@@ -289,6 +293,7 @@ fn turn_from_row(row: &Row<'_>) -> rusqlite::Result<ConversationTurn> {
         trace: trace::decode(&row.get::<_, String>(9)?)?,
         provider_model: row.get(10)?,
         reasoning_effort: row.get(11)?,
+        analysis_handoff: row.get::<_, bool>(12)?.then(|| row.get(13).map(handoff::Action::new)).transpose()?,
     })
 }
 
@@ -327,12 +332,18 @@ fn detail(conn: &Connection, summary: ConversationSummary) -> Result<Conversatio
     }
     let mut turns = conn
         .prepare(
-            "SELECT id, conversation_id, sequence, schema_version, status, created_at, updated_at, request_origin, purpose, trace_json, provider_model, reasoning_effort
-             FROM conversation_turns WHERE conversation_id=?1 ORDER BY sequence",
+            "SELECT t.id, t.conversation_id, t.sequence, t.schema_version, t.status, t.created_at, t.updated_at,
+                t.request_origin, t.purpose, t.trace_json, t.provider_model, t.reasoning_effort,
+                t.status='completed' AND t.purpose='ask' AND t.request_origin='analyst' AND NOT ?2
+                    AND (a.kind IS NULL OR a.kind='analysis_needed')
+                    AND EXISTS(SELECT 1 FROM conversation_messages m WHERE m.turn_id=t.id AND m.role='assistant')
+                    AND NOT EXISTS(SELECT 1 FROM conversation_proposals p WHERE p.turn_id=t.id), a.reason
+             FROM conversation_turns t LEFT JOIN conversation_ask_outcomes a ON a.turn_id=t.id
+             WHERE t.conversation_id=?1 ORDER BY t.sequence",
         )
         .map_err(|_| storage_error())?;
     let turns = turns
-        .query_map([&summary.id], turn_from_row)
+        .query_map(params![summary.id, investigation::plan::is_managed(conn, &summary.investigation_id)?], turn_from_row)
         .map_err(|_| storage_error())?
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(|_| storage_error())?;
