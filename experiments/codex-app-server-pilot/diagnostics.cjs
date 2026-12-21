@@ -1,0 +1,241 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const { spawn, spawnSync } = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { performance } = require('node:perf_hooks');
+
+const version = '0.177.3';
+const samples = 7;
+const deadlineMs = 8000;
+const maxResponseBytes = 512 * 1024;
+
+// These requests can inspect the existing managed login. Thread, turn, login,
+// refresh and mutation methods never go through this diagnostic.
+const metadata = [
+    ['account/read', { refreshToken: false }],
+    ['config/read', { includeLayers: true }],
+    ['configRequirements/read', {}],
+    ['account/rateLimits/read', {}],
+    ['model/list', { limit: 100, includeHidden: false }],
+];
+
+function locate(binary) {
+    if (binary) {
+        assert.ok(path.isAbsolute(binary) && path.basename(binary).toLowerCase() === 'codex.exe');
+        return fs.realpathSync(binary);
+    }
+    const roots = (process.env.PATH ?? '').split(path.delimiter)
+        .filter((root) => path.isAbsolute(root) && path.resolve(root) !== process.cwd());
+    if (path.isAbsolute(process.env.APPDATA ?? '')) {
+        roots.push(path.join(process.env.APPDATA, 'npm'));
+    }
+    const target = { x64: 'x86_64-pc-windows-msvc', arm64: 'aarch64-pc-windows-msvc' }[process.arch];
+    assert.ok(target);
+    for (const root of roots) {
+        const packages = path.join(root, 'node_modules', '@openai');
+        const candidates = [path.join(root, 'codex.exe')];
+        for (const npmRoot of [path.join(packages, 'codex', 'node_modules', '@openai'), packages]) {
+            candidates.push(path.join(npmRoot, `codex-win32-${process.arch}`, 'vendor', target, 'bin', 'codex.exe'));
+        }
+        for (const candidate of candidates) {
+            if (fs.statSync(candidate, { throwIfNoEntry: false })?.isFile()) {
+                return fs.realpathSync(candidate);
+            }
+        }
+    }
+    throw new Error('CLI unavailable');
+}
+
+function childOptions(cwd) {
+    const env = {};
+    for (const key of ['HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'SystemRoot', 'WINDIR',
+        'ProgramData', 'ProgramFiles', 'ProgramFiles(x86)', 'TEMP', 'TMP', 'TMPDIR', 'CODEX_HOME']) {
+        if (path.isAbsolute(process.env[key] ?? '')) {
+            env[key] = process.env[key];
+        }
+    }
+    return { cwd, env, windowsHide: true };
+}
+
+function appServer(binary, options) {
+    const child = spawn(binary, ['app-server', '--stdio',
+        '--config', 'check_for_update_on_startup=false',
+        '--config', 'analytics.enabled=false',
+        '--config', 'feedback.enabled=false',
+    ], {
+        ...options,
+        stdio: ['pipe', 'pipe', 'ignore'],
+    });
+    const exited = new Promise((resolve) => child.once('close', resolve));
+    child.stdout.setEncoding('utf8');
+    let pending;
+    let id = 0;
+    let frame = '';
+    let closed = false;
+    function fail() {
+        closed = true;
+        if (pending) {
+            clearTimeout(pending.timer);
+            pending.reject(new Error('Metadata connection failed'));
+            pending = undefined;
+        }
+        child.kill();
+    }
+    child.on('error', fail);
+    child.on('exit', fail);
+    child.stdin.on('error', fail);
+    child.stdout.on('data', (chunk) => {
+        frame += chunk;
+        if (Buffer.byteLength(frame) > maxResponseBytes) return fail();
+        let newline;
+        while ((newline = frame.indexOf('\n')) !== -1) {
+            let message;
+            try {
+                message = JSON.parse(frame.slice(0, newline));
+            } catch {
+                return fail();
+            }
+            frame = frame.slice(newline + 1);
+            if (message === null || typeof message !== 'object' || Array.isArray(message)) return fail();
+            if (!Object.hasOwn(message, 'id') && typeof message.method === 'string') continue;
+            if (!pending || message.id !== pending.id || Object.hasOwn(message, 'method')) return fail();
+            const reply = pending;
+            pending = undefined;
+            clearTimeout(reply.timer);
+            if (Object.hasOwn(message, 'error')) {
+                reply.resolve(null);
+            } else if (message.result && typeof message.result === 'object' && !Array.isArray(message.result)) {
+                reply.resolve(message.result);
+            } else {
+                reply.reject(new Error('Invalid metadata reply'));
+                return fail();
+            }
+        }
+    });
+    const write = (message) => child.stdin.write(JSON.stringify(message) + '\n');
+    return {
+        request(method, params) {
+            assert.ok(method === 'initialize' || metadata.some(([name]) => name === method));
+            assert.ok(!closed && !pending);
+            return new Promise((resolve, reject) => {
+                pending = { id: ++id, resolve, reject, timer: setTimeout(fail, deadlineMs) };
+                write({ method, id, params });
+            });
+        },
+        initialized() { write({ method: 'initialized' }); },
+        async close() {
+            child.kill();
+            await exited;
+        },
+    };
+}
+
+function reportStatus([account, status, requirementsReply, usage, catalog]) {
+    const auth = account?.account?.type === 'chatgpt' && account.requiresOpenaiAuth === true;
+    const config = status?.config;
+    const requirements = requirementsReply?.requirements;
+    const nativeRouteMetadata = Boolean(auth && config && requirements !== undefined &&
+        [config, requirements ?? {}].every((layer) =>
+            [layer.model_provider, layer.modelProvider].every((value) => value == null || value === 'openai') &&
+            [layer.openai_base_url, layer.openaiBaseUrl,
+                layer.model_providers?.openai, layer.modelProviders?.openai].every((value) => value == null) &&
+            [layer.chatgpt_base_url, layer.chatgptBaseUrl].every((value) =>
+                value == null || /^https:\/\/chatgpt\.com\/backend-api\/?$/.test(value))));
+    return {
+        chatgptAuthReported: auth,
+        nativeRouteMetadata,
+        allowanceSnapshotReported: Boolean(usage?.rateLimits),
+        ordinaryUsageAllowed: typeof usage?.ordinaryUsageAllowed === 'boolean' ? usage.ordinaryUsageAllowed : null,
+        catalogPageReported: Array.isArray(catalog?.data),
+    };
+}
+
+function distribution(values) {
+    const ordered = [...values].sort((a, b) => a - b);
+    const round = (n) => Number(n.toFixed(1));
+    return {
+        median: round(ordered[Math.floor(ordered.length / 2)]),
+        min: round(ordered[0]),
+        max: round(ordered.at(-1)),
+    };
+}
+
+async function main() {
+    assert.equal(process.platform, 'win32');
+    const binary = locate(process.argv[2]);
+    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'dataforge-codex-diagnostics-'));
+    try {
+        const options = childOptions(cwd);
+        function run(args) {
+            const result = spawnSync(binary, args, {
+                ...options,
+                stdio: ['ignore', 'pipe', 'ignore'],
+                timeout: deadlineMs,
+                maxBuffer: maxResponseBytes,
+                encoding: 'utf8',
+            });
+            assert.equal(result.status, 0);
+            return result.stdout;
+        }
+        assert.equal(run(['--version']).trim(), `codex-cli ${version}`);
+        const initMs = [], execMs = [], freshPassMs = [], warmPassMs = [];
+        const warmMethodMs = Object.fromEntries(metadata.map(([method]) => [method, []]));
+        const statuses = [];
+        async function probe(server, warm) {
+            const pass = performance.now();
+            const responses = [];
+            for (const [method, params] of metadata) {
+                const started = performance.now();
+                responses.push(await server.request(method, params));
+                if (warm) warmMethodMs[method].push(performance.now() - started);
+            }
+            statuses.push(reportStatus(responses));
+            return performance.now() - pass;
+        }
+        for (let sample = 0; sample < samples; sample++) {
+            const coldExec = performance.now();
+            run(['exec', '--ephemeral', '--json', '--help']);
+            execMs.push(performance.now() - coldExec);
+            const coldServer = performance.now();
+            const server = appServer(binary, options);
+            try {
+                assert.ok(await server.request('initialize', {
+                    clientInfo: { name: 'dataforge-codex-pilot', version: '0.1.0' },
+                }));
+                server.initialized();
+                initMs.push(performance.now() - coldServer);
+                freshPassMs.push(await probe(server, false) + initMs.at(-1));
+                if (sample === samples - 1) {
+                    for (let repeat = 0; repeat < samples; repeat++) warmPassMs.push(await probe(server, true));
+                }
+            } finally {
+                await server.close();
+            }
+        }
+        console.log(JSON.stringify({
+            version, samplesPerTiming: samples,
+            milliseconds: {
+                coldExecHelp: distribution(execMs),
+                coldAppServerInitialize: distribution(initMs),
+                coldAppServerMetadataWithInitialize: distribution(freshPassMs),
+                warmAppServerMetadata: distribution(warmPassMs),
+                warmMethods: Object.fromEntries(Object.entries(warmMethodMs)
+                    .map(([method, values]) => [method, distribution(values)])),
+            },
+            metadataPasses: statuses.length,
+            metadataStatusCounts: Object.fromEntries(Object.keys(statuses[0]).map((key) => [
+                key, statuses.filter((status) => status[key] === true).length,
+            ])),
+        }, null, 2));
+    } finally {
+        fs.rmdirSync(cwd);
+    }
+}
+
+main().catch(() => {
+    console.error(`Read-only diagnostic failed. Check the installed Codex ${version} binary and metadata availability.`);
+    process.exitCode = 1;
+});

@@ -1,5 +1,13 @@
 # DataForge progress
 
+## Isolated Codex App Server feasibility pilot
+
+Verified project-scoped Windows process ownership, separate conversation threads, synthetic context recall through child restart, streamed events, interruption, and exact-ID recovery without replay. Scope tests cover revocation, history opt-out, expiry, account change, and evidence revision or projection changes. Production Chat uses guarded fresh exec. [Pilot report](experiments/codex-app-server-pilot/README.md) · [Architecture plan](spec/CHAT_ARCHITECTURE_PLAN.md)
+
+In 21 local samples the warm fixture turn took 1.159 ms median and the fresh exec-shaped fixture took 56.850 ms. The installed CLI 0.177.3 completed 14 read-only metadata passes reporting managed ChatGPT auth and native-route metadata. The cold and warm five-call paths took 2,156.5 ms and 446.1 ms median respectively. These are fixture and metadata measurements. Installed-runtime turn semantics, live admission equivalence, and inference latency remain open.
+
+The locked offline Rust suite passed 13 tests, and the opt-in fixture benchmark passed separately. The Node syntax check and read-only diagnostic passed. The installed CLI generated the experimental protocol schema for an offline field check. Clippy was unavailable in the installed toolchain. No live inference ran.
+
 ## Chat Send responsiveness and preparation
 
 Send shows a local Preparing bubble immediately, keeps its rendering identity through claim and completion, and retains the draft if preparation fails or is cancelled before claim. Working starts on the validated Codex turn-start event. The host reads a bounded history suffix with byte-identical disclosure output, omits the redundant diagnostics at compatible scoped preparation, and runs independent read-only version and status checks in parallel. Fresh dispatch admission, exact claim and evidence checks, and fresh Codex exec still apply. [Architecture and measurements](spec/CHAT_ARCHITECTURE_PLAN.md)
