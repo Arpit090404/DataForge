@@ -47,6 +47,8 @@ Codex exec gives Chat a bounded, previewable request and a terminal response thr
 
 ## Verification for any future App Server work
 
+The Windows desktop builds include an explicitly selected App Server transport for a pinned, separately authenticated project home. The accepted default remains guarded exec. The explicit route shares the host admission and publication path and records its native provenance in SQLite. It does not authorize inference for verification or bypass any rollout gate below. [Implemented transport and limitations](../CHAT_ARCHITECTURE_PLAN.md#explicit-app-server-transport)
+
 Pin and probe the installed Codex/App Server protocol on supported Windows versions. Confirm effective subscription routing, restrictive configuration, tool catalog and built-in capability limits, streaming/terminal ordering, approval request behavior, cancellation and process cleanup, resume after restart, and account changes. In particular, an empty dynamic-tool list or read-only profile does not prove that Codex built-ins are absent. If the supported client cannot enforce a narrower provider capability set, the product must disclose the trusted-harness access and keep host tools independently guarded; if the risk exceeds the approved BYOH policy, block provider turns rather than claim isolation. Any live cloud probe needs separate authorization and non-sensitive fixtures.
 
 ## Consequences

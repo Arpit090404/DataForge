@@ -16,7 +16,6 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use super::process::Process;
-#[cfg(test)]
 use crate::conversation_rpc::AppServer;
 use crate::{error, Result};
 
@@ -52,9 +51,7 @@ const BASE_CONFIG: &[&str] = &[
     r#"otel.metrics_exporter="none""#,
     "notify=[]",
 ];
-#[cfg(test)]
 const CHAT_DISABLED_FEATURES: &[&str] = &["remote_control"];
-#[cfg(test)]
 const CHAT_INSTRUCTION_KEYS: &[&str] = &[
     "model_instructions_file", "developer_instructions", "experimental_instructions_file",
 ];
@@ -639,12 +636,10 @@ pub(crate) struct ConversationIdentity {
     pub(crate) account: [u8; 32],
 }
 
-#[cfg(test)]
 fn conversation_configuration_error() -> crate::AppError {
     error("conversation_provider_configuration", "The effective Codex configuration does not meet Chat's launch requirements.")
 }
 
-#[cfg(test)]
 fn mcp_table(value: &Value) -> Option<Option<&serde_json::Map<String, Value>>> {
     if value.is_null() { Some(None) } else { value.as_object().map(Some) }
 }
@@ -662,7 +657,6 @@ fn conversation_mcp_overrides(config: &Value) -> Result<Vec<String>> {
     }).collect()
 }
 
-#[cfg(test)]
 fn conversation_configuration_verified(status: &Value, requirements: &Value) -> bool {
     let effective = &status["config"];
     let Some(effective_mcp) = mcp_table(&effective["mcp_servers"]) else { return false };
@@ -693,7 +687,6 @@ fn conversation_configuration_verified(status: &Value, requirements: &Value) -> 
 
 // The first process only reads configuration. Only the second may open a thread,
 // after admission confirms the launch overrides took effect.
-#[cfg(test)]
 fn chat_app_server_command(mut command: Command) -> Command {
     command.args(["app-server", "--stdio"]);
     restrictive_config(&mut command);
@@ -701,6 +694,152 @@ fn chat_app_server_command(mut command: Command) -> Command {
         command.args(["--disable", name]);
     }
     command
+}
+
+/// Native rollout storage and managed credentials both resolve under CODEX_HOME.
+/// Open only a dedicated, already provisioned home. Never copy a user's auth
+/// files or persist a project conversation in the shared Codex installation.
+pub(crate) fn open_chat_app_server(
+    diagnostic: &Diagnostic, model: &str, effort: &str, scratch: &Path, home: &Path,
+) -> Result<AppServer> {
+    app_server_admission(diagnostic, model, effort)?;
+    let executable = diagnostic.executable.as_deref().ok_or_else(storage_identity_error)?;
+    let scratch_root = scratch.canonicalize().map_err(|_| app_server_storage_error())?;
+    if !isolated_app_server_home(home) {
+        return Err(app_server_storage_error());
+    }
+    let mut environment = diagnostic.environment.clone();
+    environment.retain(|(key, _)| key != "CODEX_HOME");
+    environment.push(("CODEX_HOME".into(), home.as_os_str().to_owned()));
+    if may_load_global_instructions(&environment) {
+        return Err(conversation_configuration_error());
+    }
+    let mut launch = chat_app_server_command(command(executable, &environment, &scratch_root));
+    launch.args(["--strict-config",
+        "--config", r#"model_provider="openai""#,
+        "--config", r#"forced_login_method="chatgpt""#,
+        "--config", r#"chatgpt_base_url="https://chatgpt.com/backend-api/""#,
+        "--config", "mcp_servers={}"]);
+    let expected_home = crate::shown(home);
+    let quoted_home = serde_json::to_string(&expected_home).map_err(|_| app_server_storage_error())?;
+    launch.args(["--config", &format!("sqlite_home={quoted_home}"),
+        "--config", &format!("log_dir={quoted_home}")]);
+    if let Some(store) = diagnostic.auth_store {
+        launch.args(["--config", &format!("cli_auth_credentials_store=\"{store}\"")]);
+    }
+    let mut server = AppServer::launch(launch).map_err(|_| conversation_configuration_error())?;
+    verify_chat_app_server(&mut server, diagnostic, model, effort, home)?;
+    Ok(server)
+}
+
+fn app_server_storage_error() -> crate::AppError {
+    error("conversation_app_server_storage",
+        "Persistent Codex Chat requires a separate Codex home authenticated for this project.")
+}
+
+fn app_server_admission(diagnostic: &Diagnostic, model: &str, effort: &str) -> Result<ConversationIdentity> {
+    let bound = chat_admission(diagnostic, model, effort)?;
+    if diagnostic.version.as_deref() != Some("0.177.3") || effort != "low" {
+        return Err(error("conversation_app_server_unverified",
+            "Persistent Codex Chat requires Codex 0.177.3 and Low reasoning effort."));
+    }
+    Ok(bound)
+}
+
+/// Require an independent fresh diagnostic and prove that this exact child
+/// still has the same authenticated account and effective restrictive policy.
+pub(crate) fn verify_chat_app_server(
+    server: &mut AppServer, diagnostic: &Diagnostic, model: &str, effort: &str, home: &Path,
+) -> Result<()> {
+    let bound = app_server_admission(diagnostic, model, effort)?;
+    if !isolated_app_server_home(home) {
+        return Err(app_server_storage_error());
+    }
+    if may_load_global_instructions(&[("CODEX_HOME".into(), home.as_os_str().to_owned())]) {
+        return Err(conversation_configuration_error());
+    }
+    let expected_home = crate::shown(home);
+    let mut read = |method, params| server.request(method, params)
+        .map_err(|_| conversation_configuration_error());
+    let config = read("config/read", json!({"includeLayers":true}))?;
+    let requirements = read("configRequirements/read", json!({}))?;
+    let requirements = requirements.get("requirements").ok_or_else(conversation_configuration_error)?;
+    verify_chat_app_server_profile(&config, requirements)?;
+    let account = read("account/read", json!({"refreshToken":false}))?;
+    let effective = &config["config"];
+    if effective["sqlite_home"] != expected_home || effective["log_dir"] != expected_home ||
+        !isolated_app_server_home(home)
+    {
+        return Err(app_server_storage_error());
+    }
+    if classify(&account, effective, requirements) != (Authentication::Chatgpt, Route::NativeChatgpt) {
+        return Err(app_server_storage_error());
+    }
+    let usage = read("account/rateLimits/read", json!({}))?;
+    let now = SystemTime::now().duration_since(UNIX_EPOCH)
+        .map_err(|_| error("conversation_provider_clock", "System clock is unavailable."))?.as_secs() as i64;
+    if let Some(reason) = usage_block(&usage, &account, now) {
+        return Err(error(reason.code(), "Codex subscription usage checks blocked this turn."));
+    }
+    if account_identity(&account, Some(&usage)) != Some(bound.account)
+        || effective["cli_auth_credentials_store"].as_str() != diagnostic.auth_store
+    {
+        return Err(storage_identity_error());
+    }
+    Ok(())
+}
+
+fn isolated_app_server_home(home: &Path) -> bool {
+    if !cfg!(windows) || home.to_str().is_none() ||
+        home.components().any(|part| matches!(part, std::path::Component::ParentDir | std::path::Component::CurDir)) ||
+        !fs::symlink_metadata(home).is_ok_and(|metadata| metadata.is_dir() && !home_reparse_point(&metadata)) ||
+        home.canonicalize().ok().as_deref() != Some(home)
+    {
+        return false;
+    }
+    // A Codex home can contain session rollouts, indices, configuration and auth.
+    // Refuse existing reparse points, including junctions in the rollout tree.
+    // This rejects pre-existing redirection and is not a same-user OS sandbox.
+    fn visit(directory: &Path, depth: usize, remaining: &mut usize) -> io::Result<()> {
+        if depth >= 24 {
+            return Err(invalid());
+        }
+        for entry in fs::read_dir(directory)? {
+            *remaining = remaining.checked_sub(1).ok_or_else(invalid)?;
+            let path = entry?.path();
+            let metadata = fs::symlink_metadata(&path)?;
+            if home_reparse_point(&metadata) {
+                return Err(invalid());
+            }
+            if metadata.is_dir() {
+                visit(&path, depth + 1, remaining)?;
+            }
+        }
+        Ok(())
+    }
+    visit(home, 0, &mut 8192).is_ok()
+}
+
+fn home_reparse_point(metadata: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        metadata.file_attributes() & 0x400 != 0
+    }
+    #[cfg(not(windows))]
+    metadata.file_type().is_symlink()
+}
+
+fn verify_chat_app_server_profile(config: &Value, requirements: &Value) -> Result<()> {
+    let effective = &config["config"];
+    if !conversation_configuration_verified(config, requirements) ||
+        !mcp_table(&effective["mcp_servers"]).is_some_and(|table| table.is_none_or(|mcp| mcp.is_empty())) ||
+        effective["allow_login_shell"] != false ||
+        effective["project_doc_max_bytes"] != 0
+    {
+        return Err(conversation_configuration_error());
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -942,6 +1081,50 @@ pub(crate) fn synthetic_diagnostic(account: Option<&str>, harness: &str, model: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn app_server_profile_requires_explicit_tool_and_instruction_restrictions() {
+        let features: serde_json::Map<String, Value> = DISABLED_FEATURES.iter()
+            .chain(CHAT_DISABLED_FEATURES).map(|feature| ((*feature).into(), Value::Bool(false)))
+            .chain([("skip_host_skill_discovery".into(), Value::Bool(true))]).collect();
+        let config = json!({"config":{
+            "features":features,
+            "approval_policy":"never","sandbox_mode":"read-only","model_reasoning_effort":"low",
+            "service_tier":"default","web_search":"disabled","allow_login_shell":false,
+            "project_doc_max_bytes":0,"mcp_servers":{}
+        },"layers":[{"name":{"type":"sessionFlags"},"config":{}}]});
+        assert!(verify_chat_app_server_profile(&config, &Value::Null).is_ok());
+        for (field, value) in [
+            ("allow_login_shell", json!(true)),
+            ("project_doc_max_bytes", json!(1)),
+            ("developer_instructions", json!("fixture instructions")),
+            ("mcp_servers", json!({"inherited":{"enabled":false}})),
+        ] {
+            let mut unsafe_config = config.clone();
+            unsafe_config["config"][field] = value;
+            assert!(verify_chat_app_server_profile(&unsafe_config, &Value::Null).is_err());
+        }
+        let mut unsafe_config = config.clone();
+        unsafe_config["config"]["features"]["goals"] = json!(true);
+        assert!(verify_chat_app_server_profile(&unsafe_config, &Value::Null).is_err());
+        assert!(verify_chat_app_server_profile(&config, &json!({"featureRequirements":{"goals":true}})).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn app_server_home_requires_an_existing_canonical_directory() {
+        let scratch = ProbeDirectory::create().unwrap();
+        let home = scratch.0.canonicalize().unwrap().join("codex-home");
+        assert!(!isolated_app_server_home(&home));
+        fs::create_dir(&home).unwrap();
+        fs::create_dir(home.join("sessions")).unwrap();
+        assert!(isolated_app_server_home(&home));
+        // PathBuf::push normalizes dot segments on a verbatim Windows path.
+        // Append the spelling directly to exercise rejection of raw input.
+        let mut dotted = home.as_os_str().to_os_string();
+        dotted.push(r"\sessions\..");
+        assert!(!isolated_app_server_home(Path::new(&dotted)));
+    }
 
     #[cfg(windows)]
     #[test]

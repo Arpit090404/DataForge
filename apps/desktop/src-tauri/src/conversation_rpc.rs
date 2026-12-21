@@ -30,6 +30,7 @@ const POLL_INTERVAL: Duration = Duration::from_millis(25);
 const MAX_FRAME_BYTES: usize = 4 * 1024 * 1024;
 const MAX_SESSION_BYTES: usize = 8 * 1024 * 1024;
 const MAX_ANSWER_BYTES: usize = 16 * 1024;
+const MAX_INPUT_BYTES: usize = 48 * 1024;
 const MAX_TURN_EVENTS: usize = 16_384;
 const MAX_EARLY_EVENTS: usize = 16;
 const MAX_EARLY_BYTES: usize = 64 * 1024;
@@ -75,7 +76,8 @@ pub(crate) struct AppServer {
     last_turn_id: Option<String>,
     model: Option<String>,
     history_digest: [u8; 32],
-    attempted: bool,
+    completed_turn_ids: Vec<String>,
+    retained_answer_only: bool,
 }
 
 fn read_frames(output: impl Read, enqueue: SyncSender<Result<Value>>) {
@@ -176,7 +178,7 @@ fn user_text(item: &Value) -> Result<&str> {
     {
         return Err(RpcError::Protocol);
     }
-    text_value(&single["text"], MAX_ANSWER_BYTES)
+    text_value(&single["text"], MAX_INPUT_BYTES)
 }
 
 #[derive(PartialEq, Eq, Clone, Copy)]
@@ -269,7 +271,8 @@ impl AppServer {
             process, input: Some(input), output: Some(output), reader: Some(reader),
             writer: Some(writer), cwd, request_id: 0, announced_thread: None,
             thread_id: None, last_turn_id: None, model: None,
-            history_digest: base_history_digest(), attempted: false,
+            history_digest: base_history_digest(), completed_turn_ids: Vec::new(),
+            retained_answer_only: false,
         };
         session.request("initialize", json!({
             "clientInfo":{"name":"dataforge","title":"DataForge","version":env!("CARGO_PKG_VERSION")},
@@ -381,7 +384,7 @@ impl AppServer {
     }
 
     pub(crate) fn thread(&mut self, resume: Option<&str>, model: &str) -> Result<Thread> {
-        if self.thread_id.is_some() || self.attempted { return Err(RpcError::Protocol); }
+        if self.thread_id.is_some() || self.input.is_none() { return Err(RpcError::Protocol); }
         let cwd = crate::shown(&self.cwd);
         let mut params = json!({
             "cwd":cwd,"model":model,"modelProvider":"openai","serviceTier":"default",
@@ -393,6 +396,8 @@ impl AppServer {
         } else {
             params["ephemeral"] = json!(false);
             params["environments"] = json!([]);
+            params["dynamicTools"] = json!([]);
+            params["allowProviderModelFallback"] = json!(false);
             "thread/start"
         };
         let result = self.request(method, params)?;
@@ -416,14 +421,22 @@ impl AppServer {
             return Err(RpcError::Protocol);
         }
         let digest = history(&thread["turns"])?;
+        let mut completed_turn_ids = Vec::new();
+        for turn in thread["turns"].as_array().ok_or(RpcError::Protocol)? {
+            let turn_id = valid_id(&turn["id"])?;
+            if completed_turn_ids.iter().any(|previous| previous == turn_id) {
+                return Err(RpcError::Protocol);
+            }
+            completed_turn_ids.push(turn_id.to_owned());
+        }
         self.thread_id = Some(id.to_owned());
-        self.last_turn_id = thread["turns"].as_array().and_then(|turns| turns.last())
-            .and_then(|turn| turn["id"].as_str()).map(str::to_owned);
+        self.last_turn_id = completed_turn_ids.last().cloned();
         let queued = self.request("thread/queue/list", json!({"threadId":id,"limit":1}))?;
         if !queued["data"].as_array().is_some_and(Vec::is_empty) || !queued["nextCursor"].is_null() {
             return Err(RpcError::Protocol);
         }
         self.history_digest = digest;
+        self.completed_turn_ids = completed_turn_ids;
         self.model = Some(model.to_owned());
         Ok(Thread { id: id.to_owned(), history_digest: digest })
     }
@@ -504,6 +517,7 @@ mod tests {
         let phase = 'init';
         let current;
         let restoring = false;
+        let receivedTurns = 0;
         readline.createInterface({input:process.stdin}).on('line', line => {
             const {id, method, params} = JSON.parse(line);
             const respond = result => send({id, result});
@@ -596,6 +610,10 @@ mod tests {
                 if (mode === 'no-send') process.exit(9);
                 if (mode === 'rejection') { send({id,error:{code:-32602,message:'fixture rejected'}}); break; }
                 phase = 'running';
+                if (++receivedTurns > 1) {
+                    notify('thread/tokenUsage/updated', {threadId,turnId:current,tokenUsage:{last:{totalTokens:12}}});
+                    if (mode !== 'warm-duplicate') current = 'fixture-warm-turn-' + receivedTurns;
+                }
                 // Events can race ahead of the turn/start response.
                 if (mode !== 'terminal-only') begin();
                 respond({turn:turn('inProgress', [], current)});
@@ -640,9 +658,15 @@ mod tests {
                     break;
                 }
                 item('completed', user);
-                item('started', {...explanation,text:''});
-                notify('item/agentMessage/delta', {...scoped,itemId:'context',delta:'Checking.'});
-                item('completed', explanation);
+                const answerOnly = ['warm-answer-only', 'warm-hidden-reasoning'].includes(mode);
+                if (!answerOnly) {
+                    item('started', {...explanation,text:''});
+                    notify('item/agentMessage/delta', {...scoped,itemId:'context',delta:'Checking.'});
+                    item('completed', explanation);
+                }
+                if (mode === 'warm-hidden-reasoning') {
+                    notify('item/reasoning/textDelta', {...scoped,itemId:'reasoning',delta:'opaque'});
+                }
                 item('started', {...answer,text:''});
                 notify('item/agentMessage/delta', {...scoped,itemId:'answer',delta:'Synthetic '});
                 if (mode === 'cancel' || mode === 'cancel-loss') break;
@@ -679,13 +703,14 @@ mod tests {
                 if (!['terminal-not-loaded','terminal-foreign-retrieval'].includes(mode)) {
                     const terminalAnswer = mode === 'moderation-terminal' ? {...answer,moderation:block} :
                         mode === 'terminal-foreign-item' ? {...answer,id:'foreign-item'} : answer;
-                    const full = ['terminal-full','terminal-full-foreign-item'].includes(mode);
+                    const full = answerOnly || ['terminal-full','terminal-full-foreign-item'].includes(mode);
                     terminal = {...terminal, itemsView:full ? 'full' : 'summary',
-                        items:full ? [user, explanation, mode === 'terminal-full-foreign-item'
+                        items:answerOnly ? [user, answer] : full ? [user, explanation, mode === 'terminal-full-foreign-item'
                             ? {...answer,id:'foreign-item'} : answer] : [terminalAnswer]};
                     if (mode === 'terminal-unknown-view') terminal.itemsView = 'future-view';
                 }
                 notify('turn/completed', {threadId,turn:terminal});
+                if (mode.startsWith('warm-')) phase = 'ready';
                 break;
             }
             case 'thread/turns/list':
@@ -828,12 +853,57 @@ mod tests {
             let thread = server.thread(None, MODEL).unwrap();
             let cancel = AtomicBool::new(false);
             assert_eq!(server.turn(&thread.id, INPUT, &cancel, || cancel.store(true, Ordering::Release)), expected);
+            assert!(server.input.is_none(), "a dispatched stop retires the child");
         }
         let mut server = fixture("no-send");
         let thread = server.thread(None, MODEL).unwrap();
         assert_eq!(server.turn(&thread.id, INPUT, &AtomicBool::new(true), || unreachable!()),
             Ok(TurnOutcome::Cancelled));
         assert!(server.request("account/read", json!({})).is_ok());
+    }
+
+    #[test]
+    fn codex_rpc_keeps_one_child_for_verified_turns_and_retires_on_reused_turn_id() {
+        for mode in ["warm-ok", "warm-duplicate"] {
+            let mut server = fixture(mode);
+            let thread = server.thread(None, MODEL).unwrap();
+            let pid = server.process.child.id();
+            let cancel = AtomicBool::new(false);
+            let mut starts = 0;
+            let first = server.turn_with_progress(&thread.id, INPUT, &cancel, || starts += 1).unwrap();
+            let TurnOutcome::Completed { history_digest, .. } = first else { panic!("{first:?}"); };
+            assert_eq!(server.last_turn_id.as_deref(), Some("fixture-turn"));
+            assert_eq!(server.history_digest, history_digest);
+            let next = server.turn_with_progress(&thread.id, INPUT, &cancel, || starts += 1);
+            assert_eq!(server.process.child.id(), pid);
+            if mode == "warm-duplicate" {
+                assert_eq!(next, Err(RpcError::OutcomeUnknown));
+                assert_eq!(starts, 1);
+                assert!(server.input.is_none());
+                assert_eq!(server.history_digest, history_digest);
+            } else {
+                assert_eq!(next, Ok(TurnOutcome::Completed {
+                    turn_id: "fixture-warm-turn-2".into(), text: ANSWER.into(),
+                    history_digest: append_history(history_digest, "fixture-warm-turn-2",
+                        INPUT, &["Checking.".into()], ANSWER),
+                }));
+                assert_eq!(starts, 2);
+                assert_eq!(server.last_turn_id.as_deref(), Some("fixture-warm-turn-2"));
+            }
+        }
+    }
+
+    #[test]
+    fn codex_rpc_only_marks_full_answer_only_turns_for_retention() {
+        for (mode, retainable) in [("warm-answer-only", true), ("warm-hidden-reasoning", false),
+            ("terminal-full", false), ("ok", false)] {
+            let mut server = fixture(mode);
+            let thread = server.thread(None, MODEL).unwrap();
+            assert!(!server.can_retain_answer_only());
+            let turn = server.turn_with_progress(&thread.id, INPUT, &AtomicBool::new(false), || ()).unwrap();
+            assert!(matches!(turn, TurnOutcome::Completed { .. }));
+            assert_eq!(server.can_retain_answer_only(), retainable, "{mode}");
+        }
     }
 
     #[test]
@@ -875,6 +945,7 @@ impl Drop for AppServer {
 #[derive(Default)]
 struct Stream {
     saw_error: bool,
+    saw_reasoning: bool,
     commentary: Vec<String>,
     final_item_id: Option<String>,
     moderation_target: Option<String>,
@@ -897,8 +968,9 @@ impl Stream {
             "turn/started" if params["threadId"] == thread_id && params["turn"]["id"] == turn_id
                 && params["turn"]["status"] == "inProgress" => (),
             "error" if active_scope && params["willRetry"] == false => self.saw_error = true,
-            "thread/tokenUsage/updated" | "item/reasoning/summaryTextDelta"
-                | "item/reasoning/summaryPartAdded" | "item/reasoning/textDelta" if active_scope => (),
+            "thread/tokenUsage/updated" if active_scope => (),
+            "item/reasoning/summaryTextDelta" | "item/reasoning/summaryPartAdded"
+                | "item/reasoning/textDelta" if active_scope => self.saw_reasoning = true,
             "turn/moderationMetadata" => {
                 use notifications::ModerationRejection;
                 let target = if params["threadId"] != thread_id {
@@ -928,7 +1000,7 @@ impl Stream {
                 let id = valid_id(&item["id"])?;
                 match item["type"].as_str() {
                     Some("userMessage") if user_text(item)? == input => (),
-                    Some("reasoning") => (),
+                    Some("reasoning") => self.saw_reasoning = true,
                     Some("agentMessage") => {
                         let kind = phase(item)?;
                         if method == "item/completed" {
@@ -995,6 +1067,9 @@ impl AppServer {
         {
             return Err(RpcError::Protocol);
         }
+        self.retained_answer_only = turn.get("itemsView").is_none_or(|view| view == "full")
+            && turn["items"].as_array().is_some_and(|items| items.len() == 2)
+            && commentary.is_empty() && !stream.saw_reasoning;
         Ok(TurnOutcome::Completed {
             turn_id: turn_id.to_owned(),
             history_digest: append_history(self.history_digest, turn_id, input, commentary, text),
@@ -1002,17 +1077,58 @@ impl AppServer {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn turn(
         &mut self, thread_id: &str, text: &str, cancel: &AtomicBool,
-        mut on_answer_delta: impl FnMut(),
+        on_answer_delta: impl FnMut(),
     ) -> Result<TurnOutcome> {
-        if self.thread_id.as_deref() != Some(thread_id) || self.attempted || text.is_empty()
-            || text.len() > MAX_ANSWER_BYTES
+        self.run_turn(thread_id, text, cancel, || (), on_answer_delta)
+    }
+
+    pub(crate) fn turn_with_progress(
+        &mut self, thread_id: &str, text: &str, cancel: &AtomicBool,
+        on_started: impl FnMut(),
+    ) -> Result<TurnOutcome> {
+        self.run_turn(thread_id, text, cancel, on_started, || ())
+    }
+
+    pub(crate) fn can_retain_answer_only(&self) -> bool {
+        self.input.is_some() && self.retained_answer_only
+    }
+
+    fn run_turn(
+        &mut self, thread_id: &str, text: &str, cancel: &AtomicBool,
+        on_started: impl FnMut(), on_answer_delta: impl FnMut(),
+    ) -> Result<TurnOutcome> {
+        if self.thread_id.as_deref() != Some(thread_id) || self.input.is_none()
+            || self.completed_turn_ids.len() >= MAX_HISTORY_TURNS
+            || text.is_empty() || text.len() > MAX_INPUT_BYTES
         {
             return Err(RpcError::Protocol);
         }
-        let model = self.model.as_deref().ok_or(RpcError::Protocol)?;
         if cancel.load(Ordering::Acquire) { return Ok(TurnOutcome::Cancelled); }
+        self.retained_answer_only = false;
+        let result = self.read_turn(thread_id, text, cancel, on_started, on_answer_delta);
+        match &result {
+            Ok(TurnOutcome::Completed { turn_id, history_digest, .. }) if !cancel.load(Ordering::Acquire) => {
+                self.history_digest = *history_digest;
+                self.completed_turn_ids.push(turn_id.clone());
+                self.last_turn_id = Some(turn_id.clone());
+            }
+            Ok(TurnOutcome::Completed { .. }) => {
+                self.close();
+                return Ok(TurnOutcome::Cancelled);
+            }
+            _ => self.close(),
+        }
+        result
+    }
+
+    fn read_turn(
+        &mut self, thread_id: &str, text: &str, cancel: &AtomicBool,
+        mut on_started: impl FnMut(), mut on_answer_delta: impl FnMut(),
+    ) -> Result<TurnOutcome> {
+        let model = self.model.as_deref().ok_or(RpcError::Protocol)?;
         let mut deadline = Instant::now() + REQUEST_TIMEOUT;
         let params = json!({
             "threadId":thread_id,"input":[{"type":"text","text":text}],
@@ -1020,7 +1136,6 @@ impl AppServer {
             "serviceTierForTurn":"default","approvalPolicy":"never",
             "sandboxPolicy":{"type":"readOnly","networkAccess":false},
         });
-        self.attempted = true;
         // A lost write acknowledgement does not prove that turn/start never reached Codex.
         let start_id = self.begin("turn/start", params, deadline).map_err(|_| RpcError::OutcomeUnknown)?;
         let post_wire = |_| RpcError::OutcomeUnknown;
@@ -1049,7 +1164,11 @@ impl AppServer {
                     if turn["status"] != "inProgress" || !turn["error"].is_null() {
                         return Err(RpcError::OutcomeUnknown);
                     }
-                    break valid_id(&turn["id"]).map_err(post_wire)?.to_owned();
+                    let turn_id = valid_id(&turn["id"]).map_err(post_wire)?;
+                    if self.completed_turn_ids.iter().any(|previous| previous == turn_id) {
+                        return Err(RpcError::OutcomeUnknown);
+                    }
+                    break turn_id.to_owned();
                 }
                 Inbound::Notification(_) => (),
                 Inbound::ServerRequest | Inbound::Invalid => {
@@ -1066,6 +1185,7 @@ impl AppServer {
         deadline = Instant::now() + TURN_TIMEOUT;
         let mut interrupt = None;
         let mut stream = Stream::default();
+        let mut announced = false;
         let mut events = 0;
         while Instant::now() < deadline && events < MAX_TURN_EVENTS {
             if cancel.load(Ordering::Acquire) && interrupt.is_none() {
@@ -1133,6 +1253,11 @@ impl AppServer {
                 }));
             }
             outcome.map_err(post_wire)?;
+            if method == "turn/started" {
+                if announced { return Err(RpcError::OutcomeUnknown); }
+                announced = true;
+                if !cancel.load(Ordering::Acquire) { on_started(); }
+            }
         }
         Err(RpcError::OutcomeUnknown)
     }

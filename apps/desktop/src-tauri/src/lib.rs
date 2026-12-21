@@ -21,10 +21,9 @@ mod investigation;
 mod evidence;
 mod audit;
 mod conversation;
-#[cfg(test)]
 mod conversation_rpc;
 
-const SCHEMA_VERSION: i64 = 40;
+const SCHEMA_VERSION: i64 = 41;
 const MAX_SCAN_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_SCAN_ROWS: usize = 20_000;
 const MAX_COLUMNS: usize = 128;
@@ -154,6 +153,7 @@ fn db(project: &Path) -> Result<Connection> {
         if current < 38 { source_schema::create_tables(&conn)?; }
         if current < 39 { conversation::title::create_column(&conn)?; }
         if current < 40 { conversation::handoff::create_tables(&conn)?; }
+        if current < 41 { conversation::provider::create_native_tables(&conn)?; }
         if (24..28).contains(&current) || current == 34 {
             let damaged: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM pragma_foreign_key_check)",[],|r|r.get(0))
                 .map_err(|_| storage_error())?;
@@ -229,6 +229,7 @@ fn create_project_inner(name: &str, location: &str) -> Result<ProjectState> {
     audit::advisory::create_tables(&conn)?;
     conversation::create_tables(&conn)?;
     conversation::provider::create_tables(&conn)?;
+    conversation::provider::create_native_tables(&conn)?;
     conversation::context::create_tables(&conn)?;
     conversation::context::persistent::create_tables(&conn)?;
     conversation::proposal::create_tables(&conn)?;
@@ -1055,7 +1056,10 @@ async fn revoke_conversation_scope_v1(project_id: String, id: String, grant_id: 
     state: State<'_, ActiveProject>) -> Result<()> {
     let session=active_session(&state)?;
     if session.project_id()!=project_id { return Err(error("project_changed","Open the selected project again.")); }
-    tauri::async_runtime::spawn_blocking(move || conversation::grants::revoke(&session,&id,&grant_id,"explicit"))
+    tauri::async_runtime::spawn_blocking(move || {
+        conversation::grants::revoke(&session,&id,&grant_id,"explicit")?;
+        conversation::provider::retire_native(session.path(), &id)
+    })
         .await.map_err(|_| storage_error())?
 }
 

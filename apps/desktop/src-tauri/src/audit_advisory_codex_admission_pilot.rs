@@ -2,6 +2,125 @@
 
 use super::*;
 
+#[cfg(windows)]
+fn redacted_credit_state(credits: Option<&Value>) -> Value {
+    let balance = match credits.and_then(|value| value.get("balance")) {
+        None => "missing",
+        Some(Value::Null) => "null",
+        Some(Value::String(value))
+            if value.bytes().any(|byte| byte.is_ascii_digit())
+                && value.bytes().filter(|byte| *byte == b'.').count() <= 1
+                && value
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || byte == b'.') =>
+        {
+            if value.bytes().any(|byte| matches!(byte, b'1'..=b'9')) {
+                "positive"
+            } else {
+                "zero"
+            }
+        }
+        Some(_) => "malformed",
+    };
+    json!({
+        "hasCredits": credits.and_then(|value| value["hasCredits"].as_bool()),
+        "unlimited": credits.and_then(|value| value["unlimited"].as_bool()),
+        "balanceState": balance,
+        "creditGate": credits.and_then(credit_block).map(BlockReason::code),
+    })
+}
+
+#[cfg(windows)]
+fn redacted_allowance_state(snapshot: &Value) -> Value {
+    let below_reserve: Vec<_> = ["primary", "secondary"]
+        .into_iter()
+        .filter(|key| {
+            snapshot[key]["usedPercent"]
+                .as_f64()
+                .is_some_and(|used| used > 100.0 - MIN_REMAINING_PERCENT)
+        })
+        .collect();
+    json!({
+        "windowsBelowReserve": below_reserve,
+        "rateLimitReachedReported": snapshot["rateLimitReachedType"].is_string(),
+        "spendControlReached": snapshot["spendControlReached"] == true,
+    })
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "installed CLI read-only account and allowance investigation, no inference"]
+fn installed_credit_allowance_trace() {
+    let path = trusted_path();
+    let environment = environment(&path);
+    let binary = locate(&path).expect("installed Codex");
+    let scratch = ProbeDirectory::create().expect("scratch directory");
+    let launch = || command(&binary, &environment, &scratch.0);
+    assert_eq!(cli_version(launch()).as_deref(), Some("0.177.3"));
+    let (account, config, requirements, usage, _) =
+        app_server_status(launch()).expect("production read-only RPC responses");
+    let usage = usage.expect("account/rateLimits/read result");
+    let requirements = requirements
+        .get("requirements")
+        .expect("requirements field");
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("system clock")
+        .as_secs() as i64;
+    let root = usage["rateLimits"].get("credits");
+    let buckets = usage["rateLimitsByLimitId"].as_object();
+    let codex = buckets
+        .and_then(|rows| rows.get("codex"))
+        .and_then(|row| row.get("credits"));
+    let other_credit_states: Vec<_> = buckets
+        .into_iter()
+        .flat_map(|rows| rows.iter())
+        .filter(|(name, _)| name.as_str() != "codex")
+        .map(|(_, row)| redacted_credit_state(row.get("credits")))
+        .collect();
+    let associated = usage["accountId"].as_str();
+    let account_id = account["account"]["id"].as_str();
+    let verdict = usage_block(&usage, &account, now);
+    let route = classify(&account, &config["config"], requirements);
+    let proof = json!({
+        "managedChatgpt": route.0 == Authentication::Chatgpt,
+        "nativeRoute": route.1 == Route::NativeChatgpt,
+        "restrictionsVerified": restrictive_options_verified(&config, requirements),
+        "accountIdentityAvailable": account_identity(&account, Some(&usage)).is_some(),
+        "accountIdReported": account_id.is_some(),
+        "usageAccountIdReported": associated.is_some(),
+        "accountIdsAgreeWhenBothPresent": account_id.zip(associated).map(|(left, right)| left == right),
+        "ordinaryUsageAllowed": usage["ordinaryUsageAllowed"].as_bool(),
+        "root": redacted_credit_state(root),
+        "codexBucket": redacted_credit_state(codex),
+        "rootAllowance": redacted_allowance_state(&usage["rateLimits"]),
+        "codexBucketAllowance": buckets.and_then(|rows| rows.get("codex")).map(redacted_allowance_state),
+        "rootAndCodexCreditMetadataAgree": root.zip(codex).map(|(left, right)| left == right),
+        "otherBuckets": other_credit_states,
+        "allowanceGate": verdict.map(BlockReason::code),
+    });
+    println!("guarded exec preflight allowance trace: {proof}");
+
+    // Mutate in memory only. Prove whether these credit fields alone explain
+    // the denial and whether the remaining checks would still block.
+    let mut control = usage.clone();
+    let no_credit = json!({"hasCredits":false,"unlimited":false,"balance":"0"});
+    control["rateLimits"]["credits"] = no_credit.clone();
+    if let Some(buckets) = control["rateLimitsByLimitId"].as_object_mut() {
+        for row in buckets.values_mut() {
+            if row.is_object() && !row["credits"].is_null() {
+                row["credits"] = no_credit.clone();
+            }
+        }
+    }
+    println!(
+        "guarded preflight with no-credit fixture substituted in memory: {}",
+        usage_block(&control, &account, now)
+            .map(BlockReason::code)
+            .unwrap_or("allowance checks passed")
+    );
+}
+
 /// A warm child is never the source of fresh subscription admission. A real
 /// adapter must separately verify its effective configuration and identity.
 fn admit_warm_dispatch(

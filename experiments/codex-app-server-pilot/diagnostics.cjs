@@ -165,6 +165,64 @@ function reportStatus([account, status, requirementsReply, usage, catalog]) {
     };
 }
 
+function creditState(snapshot) {
+    const credits = snapshot?.credits;
+    if (credits === undefined) return { state: 'missing' };
+    if (credits === null) return { state: 'null' };
+    if (typeof credits !== 'object' || Array.isArray(credits)) return { state: 'malformed' };
+    const flag = (name) => typeof credits[name] === 'boolean' ? credits[name]
+        : Object.hasOwn(credits, name) ? 'malformed' : 'missing';
+    const balance = credits.balance;
+    let balanceState = 'malformed';
+    if (!Object.hasOwn(credits, 'balance')) balanceState = 'missing';
+    else if (balance === null) balanceState = 'null';
+    else if (typeof balance === 'string' && /^(?:\d+\.?\d*|\.\d+)(?![\s\S])/.test(balance)) {
+        balanceState = /[1-9]/.test(balance) ? 'positive' : 'zero';
+    }
+    return { state: 'reported', hasCredits: flag('hasCredits'), unlimited: flag('unlimited'), balance: balanceState };
+}
+
+async function creditProbe(binary, options) {
+    const server = appServer(binary, options);
+    try {
+        assert.ok(await server.request('initialize', {
+            clientInfo: { name: 'dataforge-codex-pilot', version: '0.1.0' },
+        }));
+        server.initialized();
+        const responses = [];
+        for (const [method, params] of metadata) responses.push(await server.request(method, params));
+        const [account, , , usage] = responses;
+        const accountId = account?.account?.id;
+        const usageAccountId = usage?.accountId;
+        const identified = (value) => typeof value === 'string' && value.length > 0;
+        const snapshots = usage?.rateLimitsByLimitId;
+        const validBuckets = snapshots && typeof snapshots === 'object' && !Array.isArray(snapshots);
+        const codex = validBuckets && Object.hasOwn(snapshots, 'codex') ? creditState(snapshots.codex) : null;
+        const root = creditState(usage?.rateLimits);
+        const spendControl = (snapshot) => typeof snapshot?.spendControlReached === 'boolean'
+            ? snapshot.spendControlReached : null;
+        const others = validBuckets ? Object.entries(snapshots)
+            .filter(([name]) => name !== 'codex')
+            .map(([, snapshot]) => creditState(snapshot))
+            .filter(({ state }) => state !== 'missing' && state !== 'null') : [];
+        console.log(JSON.stringify({
+            version, mode: 'redacted standalone allowance metadata',
+            ...reportStatus(responses),
+            accountIdReported: identified(accountId),
+            allowanceAccountIdReported: identified(usageAccountId),
+            accountIdsMatch: identified(accountId) && identified(usageAccountId) ? accountId === usageAccountId : null,
+            rootCredits: root,
+            codexCredits: codex,
+            rootSpendControlReached: spendControl(usage?.rateLimits),
+            codexSpendControlReached: spendControl(validBuckets ? snapshots.codex : null),
+            rootAndCodexCreditStatesAgree: codex ? JSON.stringify(root) === JSON.stringify(codex) : null,
+            otherBucketCreditStates: others,
+        }, null, 2));
+    } finally {
+        await server.close();
+    }
+}
+
 function distribution(values) {
     const ordered = [...values].sort((a, b) => a - b);
     const round = (n) => Number(n.toFixed(1));
@@ -250,7 +308,8 @@ async function main() {
     assert.equal(process.platform, 'win32');
     const args = process.argv.slice(2);
     const restrictions = args[0] === '--restrictions';
-    if (restrictions) args.shift();
+    const credits = args[0] === '--credits';
+    if (restrictions || credits) args.shift();
     assert.ok(args.length <= 1);
     const binary = locate(args[0]);
     const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'dataforge-codex-diagnostics-'));
@@ -269,6 +328,7 @@ async function main() {
         }
         assert.equal(run(['--version']).trim(), `codex-cli ${version}`);
         if (restrictions) return await restrictionProbe(binary, options);
+        if (credits) return await creditProbe(binary, options);
         const initMs = [], execMs = [], freshPassMs = [], warmPassMs = [];
         const warmMethodMs = Object.fromEntries(metadata.map(([method]) => [method, []]));
         const statuses = [];
