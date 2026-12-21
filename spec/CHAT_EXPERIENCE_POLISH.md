@@ -4,6 +4,8 @@
 
 ## Purpose
 
+The proposed [pre-Dashboard Chat architecture plan](CHAT_ARCHITECTURE_PLAN.md) covers the pending-send UI, evidence-based Ask handoff, a single approval gesture for typed analysis, and the provider comparison. Existing authorization and execution contracts apply until those slices are accepted.
+
 Make a long analytical conversation easier to continue while retaining project ownership, bounded provider input, turn-pinned evidence, and explicit control of inference and execution. ChatGPT's reusable project sources and file references are interaction references, not a permission model for DataForge. T3 Code's compact composer and expandable activity summaries are interaction references, not a provider architecture or authority source. [ChatGPT Projects](https://help.openai.com/en/articles/10169521-projects-in-chatgpt), [ChatGPT Library](https://help.openai.com/en/articles/20001052-using-library-to-manage-files-in-chatgpt), [T3 Code composer](https://github.com/pingdotgg/t3code/blob/main/docs/user/composer.md), [T3 Code activity log](https://github.com/pingdotgg/t3code/blob/main/docs/user/activity-log.md).
 
 ## Current contract and friction

@@ -117,9 +117,19 @@ Run [the consolidated four-request acceptance script](PHASE_8_7_ACCEPTANCE.md) o
 5. **F5 — file mutations (verified):** Exclusive create, no-overwrite rename and move, and confirmed deletion with registered-source protection. The Windows host and packaged WebView2 gates passed.
 6. **F6 — external changes and acceptance:** Add bounded watch coverage, validate stale and changed state, and pass Windows host and packaged WebView2 acceptance.
 
+## Chat workflow and latency before Dashboard
+
+The [Chat architecture audit](../spec/CHAT_ARCHITECTURE_PLAN.md) records the Windows latency baseline, the current fresh exec path, and the pinned comparison with T3 Code and Codex App Server. This is a planning milestone.
+
+1. **C1 — timing and pending message:** Record redacted stage timings and render the user message immediately with accurate preparation, authorization and dispatch states. Accept in packaged WebView2.
+2. **C2 — Ask to Analyze:** Add the evidence-based Ask contract and same-question Analyze action, with current context and authorization review.
+3. **C3 — Approve & run:** Accept a single action for ordinary read-only typed proposals, preserving the reviewed binding, durable approval and claim, and separate investigation approvals.
+4. **C4 — preparation cost:** Benchmark the bounded history query and reduction of redundant evidence and diagnostic work. Keep live admission and exact claim and prelaunch checks.
+5. **C5 — provider feasibility:** Evaluate a pinned, project-scoped App Server against fresh exec. Use exec resume only as a comparison if needed. Keep production on fresh exec until a separate migration decision and Windows proof. This task may continue alongside Dashboard.
+
 ## Subsequent workspace milestone — Dashboard
 
-Begin Dashboard after Files F1–F6 acceptance. Continue from the shared chart renderer and persisted analytical artifacts in the [Dashboard design](../spec/REDESIGN_SPEC.md#6-future-dashboard-workspace).
+Begin Dashboard after Files F1–F6 and Chat C1–C4 acceptance. Continue from the shared chart renderer and persisted analytical artifacts in the [Dashboard design](../spec/REDESIGN_SPEC.md#6-future-dashboard-workspace).
 
 ## Advancement gates
 

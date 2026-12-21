@@ -1,5 +1,11 @@
 # DataForge progress
 
+## Pre-Dashboard Chat architecture audit (2026-12-21)
+
+Confirmed fresh `codex exec --ephemeral --json` per Chat turn and reviewed the installed Codex 0.177.3 protocol and T3 Code at a pinned commit. The [architecture plan](spec/CHAT_ARCHITECTURE_PLAN.md) proposes immediate pending messages, Ask-to-Analyze handoff, one host-backed Approve & run gesture, and bounded preparation optimizations. The [roadmap](tasks/ROADMAP.md#chat-workflow-and-latency-before-dashboard) keeps provider feasibility independent of Dashboard and requires separate acceptance before any transport migration.
+
+The current baseline includes 53 ms median Send-to-DOM in Chromium fixtures, 5.0 ms median warm evidence lookup in packaged WebView2, and 293 ms median installed CLI App Server initialization. Authenticated account and allowance metadata calls were measured without inference. Live exec first-event latency remains open. No application or provider changes were made.
+
 ## Chat source schema, authorization, and naming (2026-12-21)
 
 - **Source schema.** Both CSV registration routes saved the dataset, but Chat looked up schemas only in already-materialized DuckDB representations. Schema 38 saves bounded column metadata against the verified source fingerprint and inference version. Older registrations recover in place. Changed, missing, and unverifiable sources cannot contribute stale columns to new disclosures. The source identity, historical pins, and analytical provenance are preserved. [Data registration](spec/DATA_REGISTRATION.md)
