@@ -119,13 +119,13 @@ Run [the consolidated four-request acceptance script](PHASE_8_7_ACCEPTANCE.md) o
 
 ## Chat workflow and latency before Dashboard
 
-The [Chat architecture audit](../spec/CHAT_ARCHITECTURE_PLAN.md) records the Windows latency baseline, the current fresh exec path, and the pinned comparison with T3 Code and Codex App Server. This is a planning milestone.
+The [Chat architecture plan](../spec/CHAT_ARCHITECTURE_PLAN.md) records the Windows latency baseline, the current fresh exec path, and the pinned comparison with T3 Code and Codex App Server.
 
 1. **C1 — timing and pending message (implemented):** Render the user message immediately and record redacted stage durations. Advance to Working on the validated provider event.
 2. **C2 — Ask to Analyze (implemented):** The typed Ask outcome offers a same-question handoff with original bounded conversation history, verified current sources, and the existing authorization path. Host and renderer regression coverage uses provider fixtures.
 3. **C3 — Approve & run (implemented):** One host action handles ordinary read-only typed proposals with separate durable approval and claim records. Planned approvals and explicit recovery for approved-but-unclaimed proposals use their existing controls.
 4. **C4 — preparation cost (implemented):** Use a bounded history query and remove the redundant scoped preparation diagnostic. Keep live admission and exact claim and prelaunch checks.
-5. **C5 — provider feasibility:** Evaluate a pinned, project-scoped App Server against fresh exec. Use exec resume only as a comparison if needed. Keep production on fresh exec until a separate migration decision and Windows proof. This task may continue alongside Dashboard.
+5. **C5 — provider feasibility (isolated pilot verified):** Project-scoped fixture processes, conversation threads, retained evidence, interruption and recovery are covered by the [Windows pilot](../experiments/codex-app-server-pilot/README.md). The installed CLI was checked using read-only metadata. A separate migration decision depends on effective restriction and account-change proof, approved live comparison, and Windows acceptance for durable bindings and retained-context authorization. Production uses fresh exec. Dashboard can proceed independently.
 
 ## Subsequent workspace milestone — Dashboard
 
