@@ -1,5 +1,13 @@
 # DataForge progress
 
+## Approve & run for Chat proposals
+
+An ordinary pending read-only proposal now offers **Approve & run** and **Reject** beside the exact operation details. The host first records approval, then independently validates and claims a single execution. An approval that never reached claim remains available through **Run analysis**. Failed and interrupted claims retain their status and audit history. Reopening reconciles the saved result or interruption without replay. Plan-bound operations use their separate approval and run controls. [Architecture plan](spec/CHAT_ARCHITECTURE_PLAN.md) · [Authorization ADR](spec/DECISIONS/0015-chat-experience-polish-authorization.md)
+
+`cargo test --locked --lib conversation::proposal::tests -- --test-threads=1` passed 19 tests. The opt-in disposable native fixture passed separately. The full `node tests/chat-components.cjs` suite passed, including repeated clicks, stale sources, cancellation, failure, interrupted reopening, and explicit recovery after approval committed. The Rust tests exercised racing requests and source and Plan eligibility. TypeScript, design checks and the optimized Tauri build passed. No provider inference was used.
+
+`node tests/project-files-native.cjs --approve-run` passed on packaged WebView2 159 at normal and narrow widths. The real Rust command produced DuckDB group totals of 18 and 2, persisted one approval and execution with result evidence, rejected a modified source without executing, and reopened the successful project with the same execution ID. Only the disposable project picker result was substituted.
+
 ## Chat Ask-to-Analyze handoff
 
 Ask now requests a typed result when computation is needed. SQLite schema 40 stores the Ask outcome with the turn. Eligible replies offer **Analyze this question**, which resolves the original saved question and typed mentions, carries its bounded prior conversation, and preserves a separate composer draft. Current evidence is checked again. Missing or consumed source selections prompt explicit recovery. Valid conversation authorization can be reused, and exact disclosure, fresh subscription admission, and proposal approval still apply where required. [Architecture plan](spec/CHAT_ARCHITECTURE_PLAN.md) · [Conversation contract](spec/CONVERSATIONAL_INVESTIGATION.md)

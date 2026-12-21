@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use crate::{analytics::{self, AnalyticsControl, AnalyticsRequest}, evidence, investigation, error, now, storage_error, Result};
 
-use super::{connected, context, summary};
+use super::{connected, context, grants::ProjectSession, summary};
 
 const MAX_RESPONSE_BYTES: usize = 16 * 1024;
 const MAX_PER_TURN: i64 = 8;
@@ -328,6 +328,11 @@ pub(crate) fn list(project: &Path, project_id: &str, conversation_id: &str) -> R
 
 pub(crate) fn decide(project: &Path, project_id: &str, conversation_id: &str, turn_id: &str,
     proposal_id: &str, expected_binding: &str, approve: bool) -> Result<Proposal> {
+    decide_inner(project, project_id, conversation_id, turn_id, proposal_id, expected_binding, approve, None)
+}
+
+fn decide_inner(project: &Path, project_id: &str, conversation_id: &str, turn_id: &str,
+    proposal_id: &str, expected_binding: &str, approve: bool, combined: Option<&ProjectSession>) -> Result<Proposal> {
     let item = list(project, project_id, conversation_id)?.into_iter()
         .find(|item| item.id == proposal_id && item.turn_id == turn_id)
         .ok_or_else(|| error("proposal_missing", "This proposal is not in the selected conversation and turn."))?;
@@ -354,6 +359,7 @@ pub(crate) fn decide(project: &Path, project_id: &str, conversation_id: &str, tu
             return Err(error("proposal_changed", "The source revision changed. Review the proposal again."));
         }
     }
+    let scope = combined.map(active_scope).transpose()?;
     let mut conn = connected(project, project_id)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|_| storage_error())?;
     let stored: Option<(String,String,String,String,String,String,String,Option<String>,Option<String>,Option<String>)> = tx.query_row(
@@ -369,6 +375,12 @@ pub(crate) fn decide(project: &Path, project_id: &str, conversation_id: &str, tu
     if binding(&id,&conversation,&turn,&investigation,&dataset,&fingerprint,&request,plan) != expected_binding ||
         planned_step != item.planned_step_id || revision != item.plan_revision_id || digest != item.plan_revision_digest {
         return Err(error("proposal_changed", "The proposal changed. Review it again before deciding."));
+    }
+    if combined.is_some() {
+        require_ordinary(&tx, &investigation, planned_step.as_deref(), revision.as_deref(), digest.as_deref())?;
+        if context::pinned_dataset_fingerprint(&tx, conversation_id, turn_id, &dataset)?.as_deref() != Some(&fingerprint) {
+            return Err(error("proposal_changed", "The proposal is no longer bound to the reviewed source revision."));
+        }
     }
     if let Some(step_id) = &planned_step {
         crate::investigation::plan::require_artifact_turn(&tx,project_id,conversation_id,turn_id,
@@ -387,8 +399,29 @@ pub(crate) fn decide(project: &Path, project_id: &str, conversation_id: &str, tu
             proposal_id, conversation_id, turn_id]).map_err(|_| storage_error())?;
     if changed != 1 { return Err(error("proposal_decided", "This proposal is no longer awaiting a decision.")); }
     tx.commit().map_err(|_| storage_error())?;
+    drop(scope);
     list(project, project_id, conversation_id)?.into_iter().find(|p| p.id == proposal_id)
         .ok_or_else(storage_error)
+}
+
+fn active_scope(session: &ProjectSession) -> Result<std::sync::MutexGuard<'_, bool>> {
+    session.guard().map_err(|_| error("project_changed", "Open the selected project again."))
+}
+
+fn require_ordinary(conn: &rusqlite::Connection, investigation: &str, step: Option<&str>, revision: Option<&str>, digest: Option<&str>) -> Result<()> {
+    if step.is_some() || revision.is_some() || digest.is_some() || investigation::plan::is_managed(conn, investigation)? {
+        return Err(error("plan_authority_required", "Review and run planned operations through the Plan tool."));
+    }
+    Ok(())
+}
+
+pub(crate) fn approve_and_run(session: &ProjectSession, conversation_id: &str, turn_id: &str,
+    proposal_id: &str, expected_binding: &str, control: &AnalyticsControl) -> Result<Proposal> {
+    let project = session.path();
+    let project_id = session.project_id();
+    // Commit the analyst's decision before attempting the separately guarded execution claim.
+    decide_inner(project, project_id, conversation_id, turn_id, proposal_id, expected_binding, true, Some(session))?;
+    run_inner(project, project_id, conversation_id, turn_id, proposal_id, expected_binding, control, Some(session))
 }
 
 fn selected(project: &Path, project_id: &str, conversation_id: &str, turn_id: &str,
@@ -419,6 +452,11 @@ fn bounded_preview(result: &analytics::AnalyticsResult) -> Option<String> {
 
 pub(crate) fn run(project: &Path, project_id: &str, conversation_id: &str, turn_id: &str,
     proposal_id: &str, expected_binding: &str, control: &AnalyticsControl) -> Result<Proposal> {
+    run_inner(project, project_id, conversation_id, turn_id, proposal_id, expected_binding, control, None)
+}
+
+fn run_inner(project: &Path, project_id: &str, conversation_id: &str, turn_id: &str,
+    proposal_id: &str, expected_binding: &str, control: &AnalyticsControl, combined: Option<&ProjectSession>) -> Result<Proposal> {
     let item = selected(project,project_id,conversation_id,turn_id,proposal_id)?;
     if item.status != ProposalStatus::Approved || item.run_status.is_some() {
         return Err(error("proposal_not_runnable", "This proposal is not approved and unused."));
@@ -429,6 +467,7 @@ pub(crate) fn run(project: &Path, project_id: &str, conversation_id: &str, turn_
         return Err(error("proposal_changed", "The pinned source revision changed."));
     }
     let request_json = serde_json::to_string(&item.request).map_err(|_| storage_error())?;
+    let scope = combined.map(active_scope).transpose()?;
     let mut conn = connected(project,project_id)?;
     let conversation = summary(&conn,project_id,conversation_id)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|_| storage_error())?;
@@ -443,6 +482,9 @@ pub(crate) fn run(project: &Path, project_id: &str, conversation_id: &str, turn_
     let Some((investigation,dataset_id,fingerprint,stored_request,approved_binding,planned_step,revision,digest)) = stored else {
         return Err(error("proposal_not_runnable", "This proposal was already claimed or is no longer approved."));
     };
+    if combined.is_some() {
+        require_ordinary(&tx, &investigation, planned_step.as_deref(), revision.as_deref(), digest.as_deref())?;
+    }
     if (planned_step.is_none() && investigation != conversation.investigation_id) ||
         (planned_step.is_some() && investigation != item.investigation_id) || dataset_id != item.dataset_id ||
         fingerprint != item.source_fingerprint || stored_request != request_json ||
@@ -486,6 +528,7 @@ pub(crate) fn run(project: &Path, project_id: &str, conversation_id: &str, turn_
         return Err(error("cancelled", "The analytical operation was cancelled before it started."));
     }
     drop(conn);
+    drop(scope);
     let result = investigation::run_step(project,&link.step_id,&execution_id,control);
     match &result {
         Ok(output) => {
@@ -659,6 +702,117 @@ mod tests {
 
     fn response(dataset: &str, request: Value) -> String {
         json!({"schema_version":1,"dataset_id":dataset,"request":request}).to_string()
+    }
+
+    #[test]
+    #[ignore = "creates a disposable ordinary proposal for packaged WebView2"]
+    fn native_ordinary_approve_and_run_fixture() {
+        let (project, project_id, conversation, turn, dataset, source) = setup();
+        let proposal = propose(&project, &project_id, &conversation, &turn, &response(&dataset,
+            json!({"kind":"group","group_by":["Category"],"limit":10,
+                "aggregations":[{"op":"sum","column":"Amount","alias":"total"}]}))).unwrap();
+        let stale = propose(&project, &project_id, &conversation, &turn,
+            &response(&dataset, json!({"kind":"rows","limit":10}))).unwrap();
+        let conn = db(&project).unwrap();
+        let timestamp = now();
+        for (sequence, role, body) in [(1, "user", "Sum Amount by Category."),
+            (2, "assistant", "Review this local analytical operation.")] {
+            conn.execute("INSERT INTO conversation_messages(id,conversation_id,turn_id,sequence,role,status,body,created_at)
+                VALUES(?1,?2,?3,?4,?5,'saved',?6,?7)",
+                params![Uuid::new_v4().to_string(), conversation, turn, sequence, role, body, timestamp]).unwrap();
+        }
+        conn.execute("UPDATE conversation_turns SET status='completed',purpose='analyze' WHERE id=?1", [&turn]).unwrap();
+        println!("APPROVE_RUN_FIXTURE {}", json!({"root":source.parent().unwrap(),"path":project,"projectId":project_id,
+            "conversationId":conversation,"turnId":turn,"proposalId":proposal.id,"binding":proposal.binding,
+            "staleProposalId":stale.id,"staleBinding":stale.binding,"sourcePath":source}));
+    }
+
+    #[test]
+    fn combined_approve_and_run_has_one_durable_decision_and_claim_under_concurrency() {
+        let (project, project_id, conversation, turn, dataset, _) = setup();
+        let proposal = propose(&project, &project_id, &conversation, &turn,
+            &response(&dataset, json!({"kind":"rows","limit":10}))).unwrap();
+        let session = ProjectSession::new(project.clone(), project_id.clone());
+        let control = AnalyticsControl::default();
+        let start = std::sync::Barrier::new(2);
+        let attempt = || {
+            start.wait();
+            approve_and_run(&session, &conversation, &turn, &proposal.id, &proposal.binding, &control)
+        };
+        let (a, b) = std::thread::scope(|scope| {
+            let other = scope.spawn(attempt);
+            (attempt(), other.join().unwrap())
+        });
+        assert_eq!(usize::from(a.is_ok()) + usize::from(b.is_ok()), 1);
+        crate::open_project_inner(project.to_str().unwrap()).unwrap();
+        let finished = selected(&project, &project_id, &conversation, &turn, &proposal.id).unwrap();
+        assert_eq!(finished.status, ProposalStatus::Approved);
+        assert_eq!(finished.run_status, Some(ProposalRunStatus::Succeeded));
+        assert!(finished.evidence_id.is_some());
+        let conn = db(&project).unwrap();
+        let counts: (i64, i64, i64) = conn.query_row("SELECT
+            (SELECT COUNT(*) FROM conversation_proposals WHERE decision_binding=?1 AND decided_at IS NOT NULL),
+            (SELECT COUNT(*) FROM executions), (SELECT COUNT(*) FROM plan_steps)",
+            [&proposal.binding], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).unwrap();
+        assert_eq!(counts, (1, 1, 1));
+    }
+
+    #[test]
+    fn combined_approve_and_run_rejects_wrong_binding_closed_session_and_stale_source() {
+        let (project, project_id, conversation, turn, dataset, source) = setup();
+        let proposal = propose(&project, &project_id, &conversation, &turn,
+            &response(&dataset, json!({"kind":"rows","limit":10}))).unwrap();
+        let session = ProjectSession::new(project.clone(), project_id.clone());
+        let control = AnalyticsControl::default();
+        assert_eq!(approve_and_run(&session, &conversation, &turn, &proposal.id, "invalid", &control)
+            .unwrap_err().code, "proposal_changed");
+        session.close().unwrap();
+        assert_eq!(approve_and_run(&session, &conversation, &turn, &proposal.id, &proposal.binding, &control)
+            .unwrap_err().code, "project_changed");
+        let current = ProjectSession::new(project.clone(), project_id.clone());
+        fs::write(source, "Category,Amount\nA,17\nA,11\nB,2\n").unwrap();
+        assert!(approve_and_run(&current, &conversation, &turn, &proposal.id, &proposal.binding, &control).is_err());
+        assert_eq!(selected(&project, &project_id, &conversation, &turn, &proposal.id).unwrap().status, ProposalStatus::Invalidated);
+        let conn = db(&project).unwrap();
+        let claims: i64 = conn.query_row("SELECT COUNT(*) FROM executions", [], |row| row.get(0)).unwrap();
+        assert_eq!(claims, 0);
+    }
+
+    #[test]
+    fn closing_between_combined_decision_and_claim_leaves_explicit_run_available() {
+        let (project, project_id, conversation, turn, dataset, _) = setup();
+        let proposal = propose(&project, &project_id, &conversation, &turn,
+            &response(&dataset, json!({"kind":"rows","limit":10}))).unwrap();
+        let session = ProjectSession::new(project.clone(), project_id.clone());
+        let control = AnalyticsControl::default();
+        decide_inner(&project, &project_id, &conversation, &turn, &proposal.id, &proposal.binding, true, Some(&session)).unwrap();
+        session.close().unwrap();
+        assert_eq!(run_inner(&project, &project_id, &conversation, &turn, &proposal.id, &proposal.binding, &control, Some(&session))
+            .unwrap_err().code, "project_changed");
+        crate::open_project_inner(project.to_str().unwrap()).unwrap();
+        let saved = selected(&project, &project_id, &conversation, &turn, &proposal.id).unwrap();
+        assert_eq!(saved.status, ProposalStatus::Approved);
+        assert_eq!(saved.run_status, None);
+        assert_eq!(saved.execution_id, None);
+        let finished = run(&project, &project_id, &conversation, &turn, &proposal.id, &proposal.binding, &control).unwrap();
+        assert_eq!(finished.run_status, Some(ProposalRunStatus::Succeeded));
+    }
+
+    #[test]
+    fn combined_approval_cannot_replace_managed_investigation_authority() {
+        let (project, project_id, conversation, turn, dataset, _) = setup();
+        let proposal = propose(&project, &project_id, &conversation, &turn,
+            &response(&dataset, json!({"kind":"rows","limit":10}))).unwrap();
+        let conn = db(&project).unwrap();
+        conn.execute("INSERT INTO investigation_plans(investigation_id,conversation_id,active,created_at)
+            VALUES(?1,?2,1,?3)", params![proposal.investigation_id, conversation, now()]).unwrap();
+        drop(conn);
+        let session = ProjectSession::new(project.clone(), project_id.clone());
+        assert_eq!(approve_and_run(&session, &conversation, &turn, &proposal.id, &proposal.binding, &AnalyticsControl::default())
+            .unwrap_err().code, "plan_authority_required");
+        let saved = selected(&project, &project_id, &conversation, &turn, &proposal.id).unwrap();
+        assert_eq!(saved.status, ProposalStatus::Pending);
+        assert_eq!(saved.run_status, None);
     }
 
     #[test]
