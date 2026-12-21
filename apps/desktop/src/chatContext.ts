@@ -40,7 +40,9 @@ export function contextNotices({ status, limitations = [] }: ContextEvidence) {
   }
   if (limitations.some(item => /truncated|partial/.test(item))) notices.push('Truncated');
   if (limitations.some(item => ['stored_output_missing', 'execution_rows_not_retained'].includes(item))) notices.push('Output unavailable');
-  if (limitations.includes('cached_schema_missing')) notices.push('No saved schema');
+  if (limitations.some(item => ['cached_schema_unavailable', 'cached_schema_missing'].includes(item))) {
+    notices.push('Schema unavailable');
+  }
   if (limitations.includes('non_text_or_diagnostic_output_omitted')) notices.push('Some outputs omitted');
   if (limitations.includes('python_lineage_incomplete')) notices.push('Incomplete lineage');
   return notices;

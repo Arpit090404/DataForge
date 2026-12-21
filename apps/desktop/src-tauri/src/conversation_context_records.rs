@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use super::Selection;
-use crate::{analytics::MAX_SOURCE_BYTES, evidence, storage_error, Dataset, Result};
+use crate::{analytics::MAX_SOURCE_BYTES, evidence, source_schema, storage_error, Dataset, Result};
 
 const RECORD_BYTES: usize = 16 * 1024;
 const OUTPUT_BYTES: usize = 32 * 1024;
@@ -57,20 +57,26 @@ fn dataset_record(conn: &Connection, id: &str) -> Result<Option<Dataset>> {
         status: status.into(), project_relative_path: None }))
 }
 
-fn schema(conn: &Connection, id: &str, fingerprint: &str, limitations: &mut Vec<&'static str>) -> Result<Option<Value>> {
-    let row = conn.query_row(
-        "SELECT id,length(CAST(schema_json AS BLOB)),CASE WHEN length(CAST(schema_json AS BLOB))<=?3 THEN schema_json END
-         FROM representations WHERE dataset_id=?1 AND source_fingerprint=?2 AND status='ready'
-         ORDER BY created_at DESC,id DESC LIMIT 1",
-        params![id, fingerprint, RECORD_BYTES], |r| Ok((r.get::<_, String>(0)?, r.get::<_, usize>(1)?, r.get::<_, Option<String>>(2)?)),
-    ).optional().map_err(|_| storage_error())?;
-    let Some((representation, bytes, raw)) = row else { limitations.push("cached_schema_missing"); return Ok(None) };
-    if bytes > RECORD_BYTES { limitations.push("cached_schema_truncated"); return Ok(None) }
-    let Some(columns) = raw.and_then(|raw| serde_json::from_str::<Vec<crate::analytics::ResultColumn>>(&raw).ok()) else {
-        limitations.push("cached_schema_unverifiable");
-        return Ok(None);
+fn schema(conn: &Connection, record: &Dataset, limitations: &mut Vec<&'static str>) -> Result<Option<Value>> {
+    let id = &record.id;
+    let fingerprint = &record.fingerprint;
+    // Dataset metadata describes the registered revision, independently of any later execution.
+    // Result and execution evidence continue to pin their original DuckDB representations.
+    let columns = match source_schema::cached(conn, id, fingerprint)? {
+        Some(columns) => columns,
+        None => {
+            let path: String = conn.query_row(
+                "SELECT path FROM datasets WHERE id=?1 AND fingerprint=?2", params![id, fingerprint], |r| r.get(0),
+            ).map_err(|_| storage_error())?;
+            let file = fs::File::open(path)
+                .map_err(|_| crate::error("source_unreadable", "The registered source could not be reopened. Check the file and try again."))?;
+            let raw = source_schema::probe(file, record.size_bytes, fingerprint, || Ok(()))?;
+            source_schema::store(conn, id, fingerprint, raw.as_deref())?;
+            raw.as_deref().and_then(source_schema::parse)
+        }
     };
-    Ok(Some(json!({"representation_id":representation,"columns":columns})))
+    if columns.is_none() { limitations.push("cached_schema_unavailable"); }
+    Ok(columns.map(|columns| json!({"columns":columns})))
 }
 
 fn dataset(conn: &Connection, id: &str) -> Result<Value> {
@@ -82,8 +88,9 @@ fn dataset(conn: &Connection, id: &str) -> Result<Value> {
         "missing" => { limitations.push("registered_file_missing"); "missing" }
         _ => { limitations.push("source_fingerprint_not_reverified_size_limit"); "unverifiable" }
     };
+    let cached_schema = if status == "current" { schema(conn, &record, &mut limitations)? } else { None };
     Ok(json!({"status":status,"dataset_id":id,"name":record.name,"size_bytes":record.size_bytes,
-        "source_fingerprint":record.fingerprint,"cached_schema":schema(conn,id,&record.fingerprint,&mut limitations)?,
+        "source_fingerprint":record.fingerprint,"cached_schema":cached_schema,
         "limitations":limitations}))
 }
 
@@ -376,19 +383,42 @@ mod tests {
         let csv = path.join("sales.csv");
         fs::write(&csv, "amount\n1\n").unwrap();
         let source = crate::register_csv_inner(&path, csv.to_str().unwrap()).unwrap();
-        conn.execute("INSERT INTO representations(id,dataset_id,source_fingerprint,table_name,duckdb_version,
-            materializer_version,schema_json,created_at,status) VALUES(?1,?2,?3,'internal_table','1','1',?4,?5,'ready')",
-            params![Uuid::new_v4().to_string(), source.id, source.fingerprint,
-                json!([{"name":"amount","data_type":"integer","physical":"internal_column"}]).to_string(), crate::now()]).unwrap();
-        let selected = Selection::Dataset { id: source.id };
+        let selected = Selection::Dataset { id: source.id.clone() };
         let current = resolve(&conn, &project, &selected).unwrap();
         assert_eq!(current["status"], "current");
         assert_eq!(current["cached_schema"]["columns"], json!([{"name":"amount","data_type":"integer"}]));
         assert!(current.get("path").is_none());
+        assert!(matches!(source_schema::cached(&conn, &source.id, &source.fingerprint).unwrap(), Some(Some(_))));
+        conn.execute("DELETE FROM dataset_source_schemas WHERE dataset_id=?1", [&source.id]).unwrap();
+        assert!(source_schema::cached(&conn, &source.id, &source.fingerprint).unwrap().is_none());
+        assert_eq!(resolve(&conn, &project, &selected).unwrap(), current);
+        assert!(matches!(source_schema::cached(&conn, &source.id, &source.fingerprint).unwrap(), Some(Some(_))));
+        conn.execute("INSERT INTO representations(id,dataset_id,source_fingerprint,table_name,duckdb_version,
+            materializer_version,schema_json,created_at,status) VALUES(?1,?2,?3,'internal_table','1','1',?4,?5,'ready')",
+            params![Uuid::new_v4().to_string(), source.id, source.fingerprint,
+                json!([{"name":"amount","data_type":"integer","physical":"internal_column"}]).to_string(), crate::now()]).unwrap();
+        assert_eq!(resolve(&conn, &project, &selected).unwrap(), current);
         fs::write(&csv, "amount\n42\n").unwrap();
-        assert_eq!(resolve(&conn, &project, &selected).unwrap()["status"], "stale");
+        let changed = resolve(&conn, &project, &selected).unwrap();
+        assert_eq!(changed["status"], "stale");
+        assert!(changed["cached_schema"].is_null());
         fs::remove_file(csv).unwrap();
-        assert_eq!(resolve(&conn, &project, &selected).unwrap()["status"], "missing");
+        let missing = resolve(&conn, &project, &selected).unwrap();
+        assert_eq!(missing["status"], "missing");
+        assert!(missing["cached_schema"].is_null());
+    }
+
+    #[test]
+    fn previewable_csv_without_an_analytical_schema_reports_the_limitation() {
+        let (path, project, conn) = fixture();
+        let csv = path.join("duplicate.csv");
+        fs::write(&csv, "amount,Amount\n1,2\n").unwrap();
+        let source = crate::register_csv_inner(&path, csv.to_str().unwrap()).unwrap();
+        assert!(matches!(source_schema::cached(&conn, &source.id, &source.fingerprint).unwrap(), Some(None)));
+        let current = resolve(&conn, &project, &Selection::Dataset { id: source.id }).unwrap();
+        assert_eq!(current["status"], "current");
+        assert!(current["cached_schema"].is_null());
+        assert_eq!(current["limitations"], json!(["cached_schema_unavailable"]));
     }
 
     #[test]

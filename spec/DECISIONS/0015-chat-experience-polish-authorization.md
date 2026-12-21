@@ -39,6 +39,8 @@ The grant counter and request claim must be transactional and idempotent by turn
 
 The prepared request and claimed turn retain their captured configuration through dispatch, even if the analyst changes the composer selection before a reply completes. Schema 37 records the model and reasoning effort used for the CLI launch on each claimed provider turn.
 
+The Chat composer uses one authorization popover for scope selection, mandatory disclosure, host-prepared review, attestations, and confirmation. Preparing a scope is local and does not dispatch. A successful conversation authorization clears the per-turn override. A one-turn selection already covered by verified persistent scope is merged by typed identity and does not require separate authorization. Genuinely new evidence still needs exact disclosure, and the host remains responsible for checking grant compatibility, fresh admission, and the exact per-turn claim.
+
 ## Future combined Approve & Run
 
 A future **Approve & Run analysis** control may reduce clicks only if it shows the complete exact typed request, dataset/source revision, bounds, and explicit execution consequence before one deliberate action. The host would still persist an exact approval decision, then separately claim and execute under the current source, plan, dependency, duplicate-run, and cancellation checks. A failure between those stages leaves an approved but unrun proposal with a visible status; it must not retry automatically. Approve-only and Reject remain available. This is an evaluation, not Phase 9 implementation or permission to infer execution from a conversation grant. Retain separate controls until a distinct host contract and regression tests demonstrate equivalent authorization.

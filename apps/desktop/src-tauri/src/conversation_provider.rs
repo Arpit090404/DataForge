@@ -22,6 +22,8 @@ mod synthesis;
 const RECIPIENT: &str = "OpenAI ChatGPT through the installed Codex CLI";
 const CONTEXT_BYTES: usize = 48 * 1024;
 const MAX_ANSWER_BYTES: usize = 64 * 1024;
+const INTRO: &str = "# DataForge conversation\nReply to the latest user message. Earlier messages are conversation context. Do not use tools.\n\n";
+const ACTION_INTRO: &str = "# DataForge conversation\nReply to the requested investigation action. Earlier messages are conversation context. Do not use tools.\n\n";
 const PROPOSAL_INSTRUCTIONS: &str = "## Optional analytical proposals\n\nOnly propose an operation for a selected dataset record whose status is current and whose cached_schema lists the columns. Use that record's dataset_id and exact column names. The host will validate the source and every parameter; a proposal never runs automatically. Supported request kinds: rows (filtered/sorted row view) and group (group_by columns with count, sum, average, min, max, or distinct_count aggregations). Filters use {\"op\":\"eq|ne|gt|lt|ge|le|contains\",\"column\":\"name\",\"value\":\"text\"}, {\"op\":\"is_null|is_not_null\",\"column\":\"name\"}, or and/or conditions. Sort entries have column, direction asc/desc, and nulls first/last. Use a bounded limit and offset. Never emit SQL or Python.\n\nIf proposing, return only a fenced dataforge-response JSON object with schema_version 1, answer (ordinary Markdown), and proposals (up to eight objects, each with schema_version 1, dataset_id, and request). A request has kind, filters (or null), sort, group_by, aggregations, limit, and offset (or null). Example JSON body: {\"schema_version\":1,\"answer\":\"I can inspect the rows.\",\"proposals\":[{\"schema_version\":1,\"dataset_id\":\"<selected dataset_id>\",\"request\":{\"kind\":\"rows\",\"filters\":null,\"sort\":[],\"group_by\":[],\"aggregations\":[],\"limit\":50,\"offset\":0}}]}. Replace the placeholder dataset ID. If no supported proposal is warranted, reply in ordinary Markdown. Cite selected evidence IDs in the answer as usual.\n\n";
 const ANALYZE_INSTRUCTIONS: &str = "## Analyst-requested typed analysis\n\nThe analyst selected Analyze. For a supported calculation, return one or more valid typed proposals instead of directions for how the analyst could perform it. Use only a selected current dataset and its exact cached_schema column names and dataset_id. For revenue by a category, group by the category column and sum the numeric revenue column. Do not invent columns, SQL, Python, or numeric results. A proposal does not execute; the analyst separately approves and runs it. Return only a fenced dataforge-response JSON object with schema_version 1, a concise Markdown answer, and a nonempty proposals array. Each proposal has schema_version 1, dataset_id, and request. The request uses kind group or rows, filters (or null), sort, group_by, aggregations, limit, and offset (or null). Group aggregations support count, sum, average, min, max, and distinct_count. Example: {\"schema_version\":1,\"answer\":\"I prepared a grouped revenue summary for your approval.\",\"proposals\":[{\"schema_version\":1,\"dataset_id\":\"<selected dataset_id>\",\"request\":{\"kind\":\"group\",\"filters\":null,\"sort\":[],\"group_by\":[\"<exact category column>\"],\"aggregations\":[{\"op\":\"sum\",\"column\":\"<exact numeric revenue column>\",\"alias\":\"total_revenue\"}],\"limit\":50,\"offset\":0}}]}. Cite selected evidence IDs for claims about the source.\n\n";
 const PLAN_INSTRUCTIONS: &str = "## Investigation plan request\n\nPropose an inert, ordered analytical plan for the objective below. Use only explicitly selected evidence. Current selected dataset records include exact cached_schema columns. Supported step capabilities are rows, group, and evidence_review. rows and group require the exact dataset_id of a selected current dataset with cached_schema. evidence_review needs no dataset_id. Do not claim an operation ran, invent results, or emit SQL or Python. Dependencies may refer only to earlier step keys. Return only a fenced dataforge-investigation JSON object with schema_version 1, purpose \"plan\", answer (concise Markdown), and plan_draft. plan_draft has schema_version 1, expected_plan_digest (exact value below or null), reason, and 1–12 steps. Each step has key, step_id (null for a new plan), title, intended_outcome, depends_on (earlier keys), capability (rows, group, or evidence_review), and dataset_id (exact selected ID for rows/group, null for evidence_review). This proposes a draft only; the analyst separately reviews and accepts it. Cite selected evidence IDs for claims about the source.\n\n";
@@ -408,8 +410,6 @@ fn conversation_markdown_mode_for_origin(project: Option<&Path>, conn: &Connecti
     question: &str, omit_history: bool, mode: ReplyMode, target_step_id: Option<&str>,
     investigation_id: Option<&str>, request_origin: RequestOrigin) -> Result<(String, bool, context::EvidenceContext)>
 {
-    const INTRO: &str = "# DataForge conversation\nReply to the latest user message. Earlier messages are conversation context. Do not use tools.\n\n";
-    const ACTION_INTRO: &str = "# DataForge conversation\nReply to the requested investigation action. Earlier messages are conversation context. Do not use tools.\n\n";
     let intro = if request_origin == RequestOrigin::PlanTool { ACTION_INTRO } else { INTRO };
     const HISTORY_LIMITATION: &str = "Older conversation messages were omitted to fit the context limit.\n\n";
     fn section(role: &str, text: &str) -> String {
@@ -471,7 +471,8 @@ fn conversation_markdown_mode_for_origin(project: Option<&Path>, conn: &Connecti
         ReplyMode::Analyze => ANALYZE_INSTRUCTIONS, ReplyMode::Plan => PLAN_INSTRUCTIONS,
         ReplyMode::StepProposal => STEP_INSTRUCTIONS, ReplyMode::Progress => PROGRESS_INSTRUCTIONS,
         ReplyMode::Synthesis => synthesis::INSTRUCTIONS };
-    let mut size = intro.len() + instructions.len() + plan_context.len() + latest.len();
+    let title_instructions = if title::pending(conn, id)? { title::INSTRUCTIONS } else { "" };
+    let mut size = intro.len() + title_instructions.len() + instructions.len() + plan_context.len() + latest.len();
     if size > CONTEXT_BYTES {
         return Err(error("conversation_context_limit", "The message exceeds the Codex disclosure limit."));
     }
@@ -508,6 +509,7 @@ fn conversation_markdown_mode_for_origin(project: Option<&Path>, conn: &Connecti
     }
     let mut markdown = String::with_capacity(size);
     markdown.push_str(intro);
+    markdown.push_str(title_instructions);
     markdown.push_str(instructions);
     markdown.push_str(&plan_context);
     if truncated {
@@ -755,6 +757,12 @@ fn finish_observed(grant: &Grant, outcome: Result<String>, summary_text: Option<
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|_| storage_error())?;
     let id = &grant.conversation_id;
     let turn = grant.token.to_string();
+    let requested_title = grant.markdown.strip_prefix(INTRO).or_else(|| grant.markdown.strip_prefix(ACTION_INTRO))
+        .is_some_and(|body| body.starts_with(title::INSTRUCTIONS));
+    let reply = outcome.as_ref().map(|raw| {
+        if requested_title && raw.len() <= MAX_ANSWER_BYTES { title::split_reply(raw) }
+        else { (raw.as_str(), None) }
+    });
     let (old, mut activity): (String, Vec<TraceActivity>) = tx.query_row(
         "SELECT status,trace_json FROM conversation_turns WHERE conversation_id=?1 AND id=?2",
         params![id, turn], |row| Ok((row.get(0)?, trace::decode(&row.get::<_, String>(1)?)?)),
@@ -767,8 +775,8 @@ fn finish_observed(grant: &Grant, outcome: Result<String>, summary_text: Option<
     }
     let mut rejected = None;
     let mut validated = Vec::new();
-    let status = match outcome {
-        Ok(text) if old == "running" && !text.trim().is_empty() && text.len() <= MAX_ANSWER_BYTES
+    let status = match reply {
+        Ok((text, suggested_title)) if old == "running" && !text.trim().is_empty() && text.len() <= MAX_ANSWER_BYTES
             && text.chars().all(|ch| !ch.is_control() || matches!(ch, '\r' | '\n' | '\t')) => {
             let publish = (|| -> Result<()> {
                 if let Some((investigation,revision,digest)) = grant.planned_identity()? {
@@ -782,7 +790,7 @@ fn finish_observed(grant: &Grant, outcome: Result<String>, summary_text: Option<
                     }
                 }
                 if grant.mode == ReplyMode::Synthesis {
-                    synthesis::publish(&tx,grant,&turn,&text)?;
+                    synthesis::publish(&tx,grant,&turn,text)?;
                     validated.push(TraceActivity::SynthesisValidated);
                     return Ok(());
                 }
@@ -791,7 +799,7 @@ fn finish_observed(grant: &Grant, outcome: Result<String>, summary_text: Option<
                     let current = crate::investigation::plan::check_progress_binding_for(&tx,&grant.project_id,id,
                         &binding.investigation_id)?;
                     if current != *binding { return Err(error("plan_changed","The accepted plan or completed results changed.")); }
-                    let (answer,recommendation) = parse_progress_reply(&text,&grant.evidence,binding,&tx,&grant.project_id)?;
+                    let (answer,recommendation) = parse_progress_reply(text,&grant.evidence,binding,&tx,&grant.project_id)?;
                     let cited_answer = format!("{answer}\n\n**Rationale:** {}",recommendation.rationale);
                     context::citations(&tx,id,&turn,&cited_answer)?;
                     let mut proposal_id = None;
@@ -828,14 +836,14 @@ fn finish_observed(grant: &Grant, outcome: Result<String>, summary_text: Option<
                     return Ok(());
                 }
                 let (answer, proposals, draft) = if grant.mode == ReplyMode::Plan {
-                    let (answer, draft) = parse_plan_reply(&text, &grant.evidence)?;
+                    let (answer, draft) = parse_plan_reply(text, &grant.evidence)?;
                     (answer, Vec::new(), Some(draft))
                 } else if grant.mode == ReplyMode::StepProposal {
-                    let (answer, proposal) = parse_step_reply(&text, &grant.evidence,
+                    let (answer, proposal) = parse_step_reply(text, &grant.evidence,
                         grant.step_binding.as_ref().ok_or_else(storage_error)?)?;
                     (answer, vec![proposal], None)
                 } else {
-                    let (answer, proposals) = parse_reply(&text, grant.mode)?;
+                    let (answer, proposals) = parse_reply(text, grant.mode)?;
                     (answer, proposals, None)
                 };
                 // Resolve links against this turn's saved disclosure before publishing the answer.
@@ -865,6 +873,13 @@ fn finish_observed(grant: &Grant, outcome: Result<String>, summary_text: Option<
                     "failed"
                 } else { return Err(cause); }
             } else {
+                if requested_title {
+                    let subject = grant.plan_binding.as_ref().map(|binding| binding.objective.as_str())
+                        .or_else(|| grant.step_binding.as_ref().map(|binding| binding.objective.as_str()))
+                        .or_else(|| grant.progress_binding.as_ref().map(|binding| binding.objective.as_str()))
+                        .unwrap_or(&grant.text);
+                    title::assign_after_reply(&tx, id, &turn, suggested_title, subject)?;
+                }
                 if let Some(text) = summary_text { activity.push(TraceActivity::ReasoningSummary { text }); }
                 activity.extend(validated);
                 "completed"
@@ -2336,7 +2351,9 @@ mod tests {
         let proposal = json!({"schema_version":1,"dataset_id":dataset.id,"request":{"kind":"group",
             "filters":null,"sort":[],"group_by":["Item_Type"],"aggregations":[
                 {"op":"sum","column":"Item_Outlet_Sales","alias":"total_revenue"}],"limit":10,"offset":0}});
-        let answer = finish(&grant, Ok(framed("I prepared a revenue summary for approval.", vec![proposal]))).unwrap();
+        let typed_reply = framed("I prepared a revenue summary for approval.", vec![proposal]);
+        let answer = finish(&grant, Ok(format!("DataForge-Title-v1: Revenue by Item Type\n\n{typed_reply}"))).unwrap();
+        assert_eq!(answer.summary.title, "Revenue by Item Type");
         assert_eq!(answer.messages[0].text, "analyse revenue per item type");
         assert_eq!(answer.messages[1].text, "I prepared a revenue summary for approval.");
         let saved = serde_json::to_value(proposal::list(&grant.project, &grant.project_id, &grant.conversation_id).unwrap()).unwrap();
@@ -2844,6 +2861,70 @@ mod tests {
             identity: ConversationIdentity { harness: "fixture".into(), account: [1; 32] },
             markdown, evidence: context::EvidenceContext::default(), replace: false, mode: ReplyMode::Ask, plan_binding:None, step_binding:None, progress_binding:None, scoped:None, request_origin:RequestOrigin::Analyst,
         })
+    }
+
+    #[test]
+    fn first_success_names_the_conversation_and_later_replies_remain_literal() {
+        let (root, mut grant) = setup();
+        assert!(grant.markdown.starts_with(&format!("{INTRO}{}", title::INSTRUCTIONS)));
+        claim(&grant).unwrap();
+        let answer = "**Summary**\n\n- Revenue rose.\n";
+        let detail = finish(&grant, Ok(format!("DataForge-Title-v1: Regional Revenue Trends\r\n\r\n{answer}"))).unwrap();
+        assert_eq!(detail.summary.title, "Regional Revenue Trends");
+        assert_eq!(detail.messages[1].text, answer);
+        assert_eq!(open(&grant.project, &grant.project_id, &grant.conversation_id).unwrap().summary.title,
+            "Regional Revenue Trends");
+
+        grant.token = Uuid::new_v4();
+        select_context(&mut grant, Vec::new());
+        assert!(!grant.markdown.contains(title::INSTRUCTIONS));
+        claim(&grant).unwrap();
+        let literal = "DataForge-Title-v1: Keep This Literal\n\nPrinted as an example.";
+        let later = finish(&grant, Ok(literal.into())).unwrap();
+        assert_eq!(later.summary.title, "Regional Revenue Trends");
+        assert_eq!(later.messages.last().unwrap().text, literal);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn failed_first_reply_leaves_naming_pending_and_bad_title_uses_initial_subject() {
+        let (root, mut grant) = setup();
+        grant.text = "Please show me revenue by region".to_owned();
+        select_context(&mut grant, Vec::new());
+        claim(&grant).unwrap();
+        let failed = finish(&grant, Err(error("audit_advisory_provider_failed", "Synthetic failure"))).unwrap();
+        assert_eq!(failed.summary.title, DEFAULT_TITLE);
+
+        grant.token = Uuid::new_v4();
+        grant.text = "Retry the chart".to_owned();
+        select_context(&mut grant, Vec::new());
+        assert!(grant.markdown.contains(title::INSTRUCTIONS));
+        claim(&grant).unwrap();
+        let detail = finish(&grant, Ok("DataForge-Title-v1: **Invalid**\n\nOrdinary reply.".into())).unwrap();
+        assert_eq!(detail.summary.title, "Revenue by region");
+        assert_eq!(detail.messages.last().unwrap().text, "Ordinary reply.");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn manual_default_title_during_active_turn_and_legacy_titles_are_protected() {
+        let (root, mut grant) = setup();
+        claim(&grant).unwrap();
+        rename(&grant.project, &grant.project_id, &grant.conversation_id, DEFAULT_TITLE).unwrap();
+        let detail = finish(&grant, Ok("DataForge-Title-v1: Suggested Later Name\n\nAnswer.".into())).unwrap();
+        assert_eq!(detail.summary.title, DEFAULT_TITLE);
+        assert_eq!(detail.messages.last().unwrap().text, "Answer.");
+
+        grant.conversation_id = create(&grant.project, &grant.project_id).unwrap().summary.id;
+        let conn = connected(&grant.project, &grant.project_id).unwrap();
+        conn.execute_batch("ALTER TABLE conversations DROP COLUMN title_finalized; PRAGMA user_version=38;").unwrap();
+        drop(conn);
+        grant.token = Uuid::new_v4();
+        select_context(&mut grant, Vec::new());
+        assert!(!grant.markdown.contains(title::INSTRUCTIONS));
+        claim(&grant).unwrap();
+        assert_eq!(finish(&grant, Ok("Answer.".into())).unwrap().summary.title, DEFAULT_TITLE);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

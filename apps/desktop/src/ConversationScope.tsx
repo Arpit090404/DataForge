@@ -5,6 +5,7 @@ import { DEFAULT_CHAT_EFFORT, effortLabel, type ChatConfiguration } from './aiPr
 import { conversationError, conversationErrorCode } from './conversations';
 import { contextKey, contextKinds, type ContextOption } from './chatContext';
 import { Button } from './components/ui/button';
+import { Checkbox } from './components/ui/checkbox';
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from './components/ui/dialog';
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from './components/ui/popover';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from './components/ui/collapsible';
@@ -22,6 +23,12 @@ function resourceLabel(resource: Resource, context: ContextOption[]) {
     ?? contextKinds[resource.selection.kind];
 }
 
+function projectionLabel(resource: Resource) {
+  if (resource.projection === 'metadata') return 'Metadata';
+  if (resource.projection === 'bounded_result') return 'Bounded result';
+  return resource.selection.kind === 'dataset' ? 'Source schema and metadata' : 'Bounded preview';
+}
+
 export function AuthorizationDetails({ children, label = 'Full disclosure', defaultOpen }: {
   children: ReactNode; label?: string; defaultOpen?: boolean;
 }) {
@@ -33,6 +40,16 @@ export function AuthorizationDetails({ children, label = 'Full disclosure', defa
   </Collapsible>;
 }
 
+export function AuthorizationCheckbox({ children, checked, onCheckedChange, disabled }: {
+  children: ReactNode; checked: boolean; onCheckedChange: (checked: boolean) => void; disabled?: boolean;
+}) {
+  const label = useId();
+  return <label className="chat-authorization-checkbox" htmlFor={label}>
+    <Checkbox id={label} checked={checked} disabled={disabled} onCheckedChange={onCheckedChange}/>
+    <span>{children}</span>
+  </label>;
+}
+
 function AuthorizationTerms() {
   return <>
     <p>The installed Codex harness runs with your Windows account permissions and may read files beyond the reviewed context.</p>
@@ -42,10 +59,12 @@ function AuthorizationTerms() {
 }
 
 export function ConversationScopeIndicator({ status, changed, unverifiable, blocked, accountRoute, disabled,
-  open, onOpenChange, exactNext, canReviewExact, onExact, onRevoke, onReview, onRefresh, review }: {
+  open, onOpenChange, scope, onScopeChange, exactOnly, reviewReason, requestAvailable, onRevoke, onRefresh, review }: {
   status: ScopeStatus | null; changed: boolean; unverifiable: boolean; blocked?: string; accountRoute: string;
-  disabled?: boolean; open: boolean; onOpenChange: (open: boolean) => void; exactNext: boolean; canReviewExact: boolean;
-  onExact: (exact: boolean) => void; onRevoke: () => void; onReview: () => void; onRefresh: () => void;
+  disabled?: boolean; open: boolean; onOpenChange: (open: boolean) => void;
+  scope: 'request' | 'conversation'; onScopeChange: (scope: 'request' | 'conversation') => void;
+  exactOnly?: boolean; reviewReason?: string; requestAvailable: boolean;
+  onRevoke: () => void; onRefresh: () => void;
   review?: ReactNode;
 }) {
   const groupLabel = useId();
@@ -53,14 +72,13 @@ export function ConversationScopeIndicator({ status, changed, unverifiable, bloc
   const conversationId = useId();
   const shield = useRef<HTMLButtonElement>(null);
   const title = useRef<HTMLHeadingElement>(null);
-  const [selected, setSelected] = useState('conversation');
   const active = status?.status === 'active' && status.remaining > 0;
   const state = blocked ? 'Blocked' : unverifiable ? 'Unverifiable'
     : (active && changed) || status?.status === 'scope_changed' ? 'Changed'
     : status?.status === 'expired' ? 'Expired'
     : status?.status === 'exhausted' || status?.status === 'active' && !active ? 'Exhausted'
     : status?.status === 'revoked' ? 'Revoked'
-    : exactNext ? 'This request only' : active ? 'Authorized' : 'Required';
+    : active ? 'Authorized' : 'Required';
   const message = blocked || ({
     Unverifiable: 'The saved authorization or a source could not be verified. Check Sources, then refresh authorization.',
     Changed: changed ? 'The current model or effort is outside the saved authorization. Review a new scope or use exact disclosure.'
@@ -69,11 +87,9 @@ export function ConversationScopeIndicator({ status, changed, unverifiable, bloc
     Exhausted: 'The conversation has used its request allowance. A fresh review is required.',
     Revoked: 'Review a new scope or authorize the next request separately.',
   } as Record<string, string>)[state];
-  useEffect(() => { if (!open) setSelected(exactNext ? 'request' : 'conversation'); }, [open, exactNext]);
-  const tone = state === 'Authorized' ? 'success' : state === 'Blocked' || state === 'Unverifiable' ? 'error'
-    : state === 'This request only' ? 'neutral' : 'warning';
+  const tone = state === 'Authorized' ? 'success' : state === 'Blocked' || state === 'Unverifiable' ? 'error' : 'warning';
   const Icon = tone === 'success' ? ShieldCheck : tone === 'error' ? ShieldX
-    : state === 'Required' || tone === 'neutral' ? Shield : ShieldAlert;
+    : state === 'Required' ? Shield : ShieldAlert;
   const label = state === 'Authorized' ? `Authorized · ${status?.remaining} left` : state;
   const reviewing = !!review;
   useLayoutEffect(() => {
@@ -97,7 +113,7 @@ export function ConversationScopeIndicator({ status, changed, unverifiable, bloc
       </dl>
       <section className="chat-authorization-section">
         <h3>Disclosure</h3>
-        <p>Selected data and conversation context are sent to Codex for inference using your existing account and local harness permissions.</p>
+        <p>Codex receives the reviewed context. Its local harness may read other files. Subscription checks run before sending, and additional charges are possible.</p>
         <AuthorizationDetails><AuthorizationTerms/></AuthorizationDetails>
       </section>
       {message && <div className="chat-authorization-section" data-tone={tone}>
@@ -114,22 +130,19 @@ export function ConversationScopeIndicator({ status, changed, unverifiable, bloc
         <Progress aria-label="Requests remaining" value={status.remaining} max={status.claim_limit}/>
         <Button type="button" size="small" onClick={onRevoke}>Revoke authorization</Button>
       </section>}
-      {review || <section className="chat-authorization-section">
+      {!blocked && <section className="chat-authorization-section">
         <h3 id={groupLabel}>Authorize for</h3>
-        <RadioGroup aria-labelledby={groupLabel} value={selected} onValueChange={setSelected} className="chat-authorization-options">
+        <RadioGroup aria-labelledby={groupLabel} value={exactOnly ? 'request' : scope}
+          onValueChange={value => { if (value === 'request' || value === 'conversation') onScopeChange(value); }}
+          className="chat-authorization-options">
           <label htmlFor={requestId}><RadioGroupItem id={requestId} value="request"/><span>This request only</span></label>
-          <label htmlFor={conversationId}><RadioGroupItem id={conversationId} value="conversation"/>
+          <label htmlFor={conversationId}><RadioGroupItem id={conversationId} value="conversation" disabled={exactOnly || unverifiable}/>
             <span>This conversation<small>Up to 8 hours or 20 requests</small></span></label>
         </RadioGroup>
-        <Button type="button" variant="primary" className="chat-authorization-primary"
-          disabled={!!blocked || (selected === 'conversation' && unverifiable)} onClick={() => {
-            if (selected === 'request' || active && state === 'Authorized') onExact(selected === 'request');
-            else onReview();
-          }}>
-          {selected === 'request' ? canReviewExact ? 'Review this request' : 'Use exact disclosure next turn'
-            : active && state === 'Authorized' ? 'Use conversation grant next turn' : 'Authorize'}
-        </Button>
+        {reviewReason && <p role="status">{reviewReason}</p>}
+        {(scope === 'request' || exactOnly) && !requestAvailable && !review && <p>Enter a message to review a single request.</p>}
       </section>}
+      {!blocked && review}
     </PopoverContent>
   </Popover>;
 }
@@ -188,25 +201,31 @@ export function ConversationScopeDialog({ projectId, id, investigationId, contex
           <p><strong>Scope</strong> · {preview.request_limit} requests or {preview.hours} hours, whichever comes first.</p>
           <p>Includes recent messages, Ask and Analyze{preview.investigation_id ? ', and this investigation’s Plan requests' : ''}.</p>
           <AuthorizationDetails label="Reviewed context">
-            <p><strong>Selected sources</strong> · {preview.resources.length ? preview.resources.map(item => resourceLabel(item, context)).join(', ') : 'None'}</p>
+            {preview.resources.length ? <ul className="chat-authorization-resources" aria-label="Reviewed sources">
+              {preview.resources.map(item => <li key={contextKey(item.selection)}>
+                <strong>{resourceLabel(item, context)}</strong> · {projectionLabel(item)}
+              </li>)}
+            </ul> : <p>No saved sources in this scope.</p>}
             <p>Changed source revisions or expanded context require fresh consent. Temporary attachments use exact per-turn disclosure.</p>
           </AuthorizationDetails>
-          {inline ? <p>Codex may read files beyond the reviewed context. DataForge checks your subscription before each request. Additional charges are possible.</p>
-            : <AuthorizationTerms/>}
-          <label className="ai-provider-confirm"><input type="checkbox" checked={approved} disabled={busy || expired} onChange={event => setApproved(event.target.checked)}/>
-            <span>I approve this conversation scope and accept the harness permissions and spending risk.</span></label>
-          <label className="ai-provider-confirm"><input type="checkbox" checked={reloadOff} disabled={busy || expired} onChange={event => setReloadOff(event.target.checked)}/>
-            <span>I verified that automatic credit reload is off in my ChatGPT account.</span></label>
+          {!inline && <AuthorizationTerms/>}
+          <AuthorizationCheckbox checked={approved} disabled={busy || expired} onCheckedChange={setApproved}>
+            I approve this conversation scope and accept the harness permissions and spending risk.
+          </AuthorizationCheckbox>
+          <AuthorizationCheckbox checked={reloadOff} disabled={busy || expired} onCheckedChange={setReloadOff}>
+            I verified that automatic credit reload is off in my ChatGPT account.
+          </AuthorizationCheckbox>
         </div> : !error && <p role="status">Preparing authorization…</p>}
   </>;
   const actions = <>
-        <Button type="button" variant="ghost" onClick={onExact} disabled={busy}>{requestPending ? 'Use exact disclosure' : 'Cancel'}</Button>
-        <Button type="button" variant="ghost" onClick={() => { setPreview(undefined); setRevision(value => value + 1); setError(''); }} disabled={busy}>Refresh</Button>
+        {inline && <Button type="button" variant="ghost" onClick={onClose} disabled={busy}>Cancel</Button>}
+        {!inline && <Button type="button" variant="ghost" onClick={onExact} disabled={busy}>{requestPending ? 'Use exact disclosure' : 'Cancel'}</Button>}
+        {(error || expired || !inline) && <Button type="button" variant="ghost" onClick={() => { setPreview(undefined); setRevision(value => value + 1); setError(''); }} disabled={busy}>Refresh review</Button>}
         <Button type="button" variant="primary" className={inline ? 'chat-authorization-primary' : undefined}
           onClick={() => void authorize()} disabled={!preview || !approved || !reloadOff || busy || expired} loading={busy}>{requestPending ? 'Authorize and send' : 'Authorize conversation'}</Button>
   </>;
   if (inline) return <section className="chat-authorization-section">
-    <h3>Authorize this conversation</h3>
+    <h3>Conversation review</h3>
     {body}
     <div className="chat-authorization-actions">{actions}</div>
   </section>;

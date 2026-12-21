@@ -1,12 +1,14 @@
-import { ChevronRight, ChevronsUp, CircleCheck, Database, File, FileCode2, FileImage, FilePlus2, FileSpreadsheet, FileText, Folder, FolderOpen, Link2Off, RefreshCw } from 'lucide-react';
-import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react';
+import { ChevronRight, ChevronsUp, CircleCheck, Database, File, FileCode2, FileImage, FilePlus2, FileSpreadsheet, FileText, Folder, FolderInput, FolderOpen, FolderPlus, Link2Off, Pencil, RefreshCw, Trash2 } from 'lucide-react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react';
 import { Button, IconButton } from './components/ui/button';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from './components/ui/collapsible';
-import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from './components/ui/context-menu';
+import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from './components/ui/context-menu';
+import { ConfirmationDialog } from './components/ui/dialog';
 import { ScrollArea } from './components/ui/scroll-area';
 import { Spinner } from './components/ui/spinner';
 import { Tooltip, TooltipContent, TooltipTrigger } from './components/ui/tooltip';
-import { entryKey, rootKey, type EntryRef, type FileEntry, type useProjectFiles } from './useProjectFiles';
+import { ProjectFileAction, displayFilePath, type FileAction } from './ProjectFileAction';
+import { entryKey, fileFailure, rootKey, type DeleteReview, type EntryRef, type FileEntry, type useProjectFiles } from './useProjectFiles';
 
 type Model = ReturnType<typeof useProjectFiles>;
 type SourceActions = {
@@ -16,7 +18,9 @@ type SourceActions = {
   onRegister: (entry: EntryRef) => void;
   onView: (id: string) => void;
 };
-type Tree = { model: Model; active: boolean; focused?: string; focus: (id: string) => void; sources: SourceActions };
+type Tree = { model: Model; active: boolean; focused?: string; focus: (id: string) => void; sources: SourceActions;
+  actionBusy: boolean; protectedPaths: ReadonlySet<string>; edit: (action: FileAction) => void;
+  prepareDelete: (entry: EntryRef) => void };
 const reasonLabels: Record<string, string> = {
   access_denied: 'Access denied',
   hard_link: 'Hard link unavailable',
@@ -65,7 +69,7 @@ function DirectoryRows({ tree, reference, directoryKey, level }: {
   return <>
     {state?.page?.entries.map((entry, index) => <FileRow
       key={entry.entry ? entryKey(entry.entry) : JSON.stringify([directoryKey, entry.name, index])}
-      entry={entry} tree={tree} level={level}
+      entry={entry} parent={reference} tree={tree} level={level}
     />)}
     {(!state || state.loading) && <div role="presentation" className="project-files-status" style={indent(level)}>
       <Spinner aria-hidden="true" className="motion-reduce:animate-none"/><span role="status">{state?.page ? 'Loading more files…' : 'Loading files…'}</span>
@@ -85,7 +89,7 @@ function DirectoryRows({ tree, reference, directoryKey, level }: {
   </>;
 }
 
-function FileRow({ tree, entry, level }: { tree: Tree; entry: FileEntry; level: number }) {
+function FileRow({ tree, entry, parent, level }: { tree: Tree; entry: FileEntry; parent: EntryRef; level: number }) {
   const id = useId();
   const reference = entry.entry;
   const kind = entry.kind.type;
@@ -97,6 +101,8 @@ function FileRow({ tree, entry, level }: { tree: Tree; entry: FileEntry; level: 
   const Icon = folder ? (expanded ? FolderOpen : Folder) : reason ? Link2Off : fileIcon(entry.name);
   const eligible = reference && kind === 'file' && /\.csv$/i.test(entry.name);
   const registered = eligible ? tree.sources.registered.get(JSON.stringify(reference.relative_path)) : undefined;
+  const protectedEntry = reference && (tree.protectedPaths.has(JSON.stringify(reference.relative_path))
+    || (reference.relative_path.length === 1 && entry.name.toLowerCase() === 'notebook_files'));
   const row = <Button size="small" variant="ghost" tabIndex={-1} data-files-row
     className="project-files-row" style={indent(level)} onMouseDown={event => event.preventDefault()}
     onClick={() => { tree.focus(id); if (reference) tree.model.select(reference, kind === 'directory'); }}>
@@ -110,6 +116,27 @@ function FileRow({ tree, entry, level }: { tree: Tree; entry: FileEntry; level: 
     <TooltipTrigger render={trigger}/><TooltipContent>{reason ? <>{entry.name} · {reason}</>
       : registered ? <>{entry.name} · Registered source</> : entry.name}</TooltipContent>
   </Tooltip>;
+  const rowMenu = (trigger: typeof row) => !reference ? tooltip(trigger) : <ContextMenu>
+    {tooltip(<ContextMenuTrigger render={trigger} data-files-menu onContextMenu={event => {
+      event.stopPropagation();
+      tree.focus(id);
+    }}/>)}
+    <ContextMenuContent>
+      {folder && <>
+        <ContextMenuItem disabled={tree.actionBusy} onClick={() => tree.edit({ type: 'create_file', parent: reference })}><FilePlus2 aria-hidden="true"/>New File</ContextMenuItem>
+        <ContextMenuItem disabled={tree.actionBusy} onClick={() => tree.edit({ type: 'create_directory', parent: reference })}><FolderPlus aria-hidden="true"/>New Folder</ContextMenuItem>
+        <ContextMenuSeparator/>
+      </>}
+      {eligible && <>
+        {registered ? <ContextMenuItem onClick={() => tree.sources.onView(registered)}><Database aria-hidden="true"/>View registered source</ContextMenuItem>
+          : <ContextMenuItem disabled={tree.actionBusy} onClick={() => tree.sources.onRegister(reference)}><FilePlus2 aria-hidden="true"/>Register as source</ContextMenuItem>}
+        <ContextMenuSeparator/>
+      </>}
+      <ContextMenuItem disabled={tree.actionBusy || !!protectedEntry} onClick={() => tree.edit({ type: 'rename', source: reference, parent })}><Pencil aria-hidden="true"/>Rename</ContextMenuItem>
+      <ContextMenuItem disabled={tree.actionBusy || !!protectedEntry} onClick={() => tree.edit({ type: 'move', source: reference })}><FolderInput aria-hidden="true"/>Move</ContextMenuItem>
+      <ContextMenuItem destructive disabled={tree.actionBusy || !!protectedEntry} onClick={() => tree.prepareDelete(reference)}><Trash2 aria-hidden="true"/>Delete</ContextMenuItem>
+    </ContextMenuContent>
+  </ContextMenu>;
   const item = {
     id, role: 'treeitem', 'aria-label': reason ? entry.name + ', ' + reason : entry.name, 'aria-level': level,
     'aria-selected': reference ? selected : undefined, 'aria-disabled': reason ? true : undefined,
@@ -119,34 +146,57 @@ function FileRow({ tree, entry, level }: { tree: Tree; entry: FileEntry; level: 
   if (folder && reference) {
     return <Collapsible {...item} aria-expanded={expanded} open={expanded}
       onOpenChange={open => tree.model.setExpanded(folder, open)}>
-      {tooltip(<CollapsibleTrigger render={row}/>)}
+      {rowMenu(<CollapsibleTrigger render={row}/>)}
       <CollapsibleContent role="group">
         {expanded && <DirectoryRows tree={tree} directoryKey={folder} reference={reference} level={level + 1}/>}
       </CollapsibleContent>
     </Collapsible>;
   }
-  if (eligible) {
-    return <div {...item}>
-      <ContextMenu>
-        {tooltip(<ContextMenuTrigger render={row} data-files-menu onContextMenu={event => {
-          event.stopPropagation();
-          tree.focus(id);
-        }}/>)}
-        <ContextMenuContent>
-          {registered ? <ContextMenuItem onClick={() => tree.sources.onView(registered)}><Database aria-hidden="true"/>View registered source</ContextMenuItem>
-            : <ContextMenuItem disabled={tree.sources.busy} onClick={() => tree.sources.onRegister(reference)}><FilePlus2 aria-hidden="true"/>Register as source</ContextMenuItem>}
-        </ContextMenuContent>
-      </ContextMenu>
-    </div>;
-  }
-  return <div {...item}>{tooltip(row)}</div>;
+  return <div {...item}>{rowMenu(row)}</div>;
 }
 
 export function ProjectFiles({ model, projectName, active, sources }: { model: Model; projectName?: string; active: boolean; sources: SourceActions }) {
   const treeRef = useRef<HTMLDivElement>(null);
   const [focused, setFocused] = useState<string>();
+  const [action, setAction] = useState<FileAction>();
+  const [review, setReview] = useState<DeleteReview>();
+  const [deleting, setDeleting] = useState(false);
+  const [notice, setNotice] = useState('');
+  const [mutationError, setMutationError] = useState('');
+  const protectedPaths = useMemo(() => {
+    const paths = new Set<string>();
+    for (const relativePath of sources.registered.keys()) {
+      const parts: string[] = JSON.parse(relativePath);
+      for (let length = 1; length <= parts.length; length++) paths.add(JSON.stringify(parts.slice(0, length)));
+    }
+    return paths;
+  }, [sources.registered]);
   const focus = (id: string) => { setFocused(id); treeRef.current?.focus({ preventScroll: true }); };
-  const tree = { model, active, focused, focus, sources };
+  const actionBusy = sources.busy || !!action || !!review || deleting;
+  function edit(next: FileAction) {
+    setNotice('');
+    setMutationError('');
+    setAction(next);
+  }
+  async function prepareDelete(reference: EntryRef) {
+    setNotice('');
+    setMutationError('');
+    setDeleting(true);
+    try { setReview(await model.prepareDelete(reference)); }
+    catch (cause) { setMutationError(fileFailure(cause).message); }
+    finally { setDeleting(false); }
+  }
+  async function deleteReviewed() {
+    if (!review) return;
+    setDeleting(true);
+    try {
+      if (await model.mutate({ type: 'delete', review: review.review }, review.entry)) setNotice('Entry deleted.');
+    } catch (cause) { setMutationError(fileFailure(cause).message); }
+    finally { setReview(undefined); setDeleting(false); }
+  }
+  const selectedPath = model.selectedEntry?.relative_path;
+  const creationParent = (selectedPath && (model.directoryAt(selectedPath) ?? model.directoryAt(selectedPath.slice(0, -1)))) ?? model.root;
+  const tree = { model, active, focused, focus, sources, actionBusy, protectedPaths, edit, prepareDelete: (reference: EntryRef) => void prepareDelete(reference) };
 
   useLayoutEffect(() => {
     const root = treeRef.current;
@@ -204,10 +254,14 @@ export function ProjectFiles({ model, projectName, active, sources }: { model: M
     <div className="project-files-header">
       <FolderOpen aria-hidden="true"/>
       <h3 className="project-files-name" title={projectName}>{projectName ?? 'Project Files'}</h3>
+      <IconButton label="New File" disabled={!creationParent || actionBusy} onClick={() => creationParent && edit({ type: 'create_file', parent: creationParent })}><FilePlus2 aria-hidden="true"/></IconButton>
+      <IconButton label="New Folder" disabled={!creationParent || actionBusy} onClick={() => creationParent && edit({ type: 'create_directory', parent: creationParent })}><FolderPlus aria-hidden="true"/></IconButton>
       <IconButton label="Refresh files" disabled={!projectName} onClick={model.refresh}><RefreshCw aria-hidden="true"/></IconButton>
       <IconButton label="Collapse all folders" disabled={!model.expanded.size} onClick={model.collapseAll}><ChevronsUp aria-hidden="true"/></IconButton>
     </div>
     {sources.error && <p className="project-files-status inline-error" role="alert">{sources.error}</p>}
+    {mutationError && <p className="project-files-status inline-error" role="alert">{mutationError}</p>}
+    {notice && <p className="project-files-status" role="status">{notice}</p>}
     <ScrollArea className="project-files-scroll">
       {projectName && model.root ?
         <div role="tree" aria-label="Project files" tabIndex={0} aria-activedescendant={focused}
@@ -219,5 +273,10 @@ export function ProjectFiles({ model, projectName, active, sources }: { model: M
             : <><Spinner aria-hidden="true" className="motion-reduce:animate-none"/>Loading files…</>}
         </div>}
     </ScrollArea>
+    {action && <ProjectFileAction action={action} model={model} treeRef={treeRef} onClose={() => setAction(undefined)} onSuccess={setNotice}/>}
+    <ConfirmationDialog open={!!review} title="Delete entry?" confirmLabel="Delete" destructive busy={deleting} finalFocus={treeRef}
+      description={review ? 'Permanently delete “' + review.entry.relative_path.at(-1)
+        + '” from ' + displayFilePath(review.entry.relative_path.slice(0, -1)) + '?' : ''}
+      onCancel={() => setReview(undefined)} onConfirm={() => void deleteReviewed()}/>
   </div>;
 }

@@ -272,7 +272,11 @@ fn infer_schema(path: &Path, cancelled: &AtomicBool, timed_out: &AtomicBool, dea
 
 fn infer_schema_with_check(path: &Path, byte_limit: u64, check_next: impl Fn() -> Result<()>) -> Result<Vec<ColumnDef>> {
     let file = File::open(path).map_err(|_| error("malformed_csv", "Could not open the CSV for schema inspection."))?;
-    let mut reader = csv::ReaderBuilder::new().flexible(false).from_reader(file.take(byte_limit));
+    infer_schema_reader(file.take(byte_limit), check_next)
+}
+
+fn infer_schema_reader(reader: impl Read, check_next: impl Fn() -> Result<()>) -> Result<Vec<ColumnDef>> {
+    let mut reader = csv::ReaderBuilder::new().flexible(false).from_reader(reader);
     let headers = reader.headers().map_err(|_| error("malformed_csv", "CSV headers are malformed."))?.clone();
     if headers.is_empty() || headers.len() > MAX_COLUMNS { return Err(error("invalid_csv", "Analytical operations require 1–128 columns.")); }
     let mut seen = HashSet::new();
@@ -332,6 +336,10 @@ pub(super) fn inspect_sql_columns(path: &Path, size: u64, fingerprint: &str, che
 
 fn to_result_columns(columns: Vec<ColumnDef>) -> Vec<ResultColumn> {
     columns.into_iter().map(|column| ResultColumn { name: column.name, data_type: column.data_type }).collect()
+}
+
+pub(super) fn infer_registered_schema(bytes: &[u8], check_next: impl Fn() -> Result<()>) -> Result<Vec<ResultColumn>> {
+    infer_schema_reader(bytes, check_next).map(to_result_columns)
 }
 
 fn materialize(conn: &DuckConnection, path: &Path, table: &str, columns: &[ColumnDef], cancelled: &AtomicBool, timed_out: &AtomicBool, deadline: Instant) -> Result<()> {
@@ -818,22 +826,6 @@ pub(super) fn validate_proposed_request(project: &Path, dataset_id: &str, reques
         return Err(error("file_changed", "The CSV changed while validating this proposal."));
     }
     Ok(dataset)
-}
-pub(super) fn inspect_proposal_source(project: &Path, dataset_id: &str) -> Result<Vec<ResultColumn>> {
-    let metadata = db(project)?;
-    let dataset = list_datasets_inner(&metadata)?.into_iter().find(|item| item.id == dataset_id)
-        .ok_or_else(|| error("dataset_missing", "This dataset is not registered in the active project."))?;
-    if dataset.status != "ready" || dataset.size_bytes > MAX_SOURCE_BYTES {
-        return Err(error("dataset_unavailable", "The selected CSV is changed, missing, or exceeds the analytical limit."));
-    }
-    let cancelled = AtomicBool::new(false);
-    let timed_out = AtomicBool::new(false);
-    let columns = infer_schema(Path::new(&dataset.path), &cancelled, &timed_out, Instant::now() + QUERY_DEADLINE)?;
-    let (size, _, fingerprint) = source_info(Path::new(&dataset.path))?;
-    if size != dataset.size_bytes || fingerprint != dataset.fingerprint {
-        return Err(error("file_changed", "The CSV changed while preparing analytical context."));
-    }
-    Ok(columns.into_iter().map(|column| ResultColumn { name: column.name, data_type: column.data_type }).collect())
 }
 fn run_analytics_recorded(project: &Path, dataset_id: &str, request: AnalyticsRequest,
     control: &AnalyticsControl, execution_id: String, link: Option<crate::investigation::AuthorizedLink>) -> Result<AnalyticsResult> {
