@@ -24,7 +24,7 @@ mod conversation;
 #[cfg(test)]
 mod conversation_rpc;
 
-const SCHEMA_VERSION: i64 = 39;
+const SCHEMA_VERSION: i64 = 40;
 const MAX_SCAN_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_SCAN_ROWS: usize = 20_000;
 const MAX_COLUMNS: usize = 128;
@@ -153,6 +153,7 @@ fn db(project: &Path) -> Result<Connection> {
         if current < 37 { conversation::create_provider_choice_columns(&conn)?; }
         if current < 38 { source_schema::create_tables(&conn)?; }
         if current < 39 { conversation::title::create_column(&conn)?; }
+        if current < 40 { conversation::handoff::create_tables(&conn)?; }
         if (24..28).contains(&current) || current == 34 {
             let damaged: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM pragma_foreign_key_check)",[],|r|r.get(0))
                 .map_err(|_| storage_error())?;
@@ -244,6 +245,7 @@ fn create_project_inner(name: &str, location: &str) -> Result<ProjectState> {
     conversation::create_lifecycle_columns(&conn)?;
     conversation::create_provider_choice_columns(&conn)?;
     conversation::title::create_column(&conn)?;
+    conversation::handoff::create_tables(&conn)?;
     conversation::trace::create_column(&conn)?;
     conn.pragma_update(None, "user_version", SCHEMA_VERSION).map_err(|_| storage_error())?;
     conn.execute_batch("COMMIT").map_err(|_| storage_error())?;
@@ -979,15 +981,22 @@ async fn get_conversation_turn_evidence_v1(project_id: String, id: String, turn_
         .await.map_err(|_| storage_error())?
 }
 #[tauri::command]
+async fn resolve_conversation_analysis_handoff_v1(project_id: String, id: String, turn_id: String,
+    state: State<'_, ActiveProject>) -> Result<conversation::handoff::Preview> {
+    let project = active(&state)?;
+    tauri::async_runtime::spawn_blocking(move || conversation::handoff::resolve(&project, &project_id, &id, &turn_id))
+        .await.map_err(|_| storage_error())?
+}
+#[tauri::command]
 async fn prepare_conversation_turn_v1(
     project_id: String, id: String, text: String, model: String, effort: String, replace_thread: bool,
     mode: conversation::provider::ReplyMode, target_step_id: Option<String>,
-    request_origin: Option<conversation::RequestOrigin>,
+    request_origin: Option<conversation::RequestOrigin>, handoff_turn_id: Option<String>,
     state: State<'_, ActiveProject>,
 ) -> Result<conversation::provider::Preview> {
     let active_project = state.0.clone();
     tauri::async_runtime::spawn_blocking(move || conversation::provider::prepare(
-        || active_path(&active_project), &project_id, &id, text, model, effort, replace_thread, mode, target_step_id, request_origin.unwrap_or_default(),
+        || active_path(&active_project), &project_id, &id, text, model, effort, replace_thread, mode, target_step_id, request_origin.unwrap_or_default(), handoff_turn_id,
     )).await.map_err(|_| storage_error())?
 }
 #[tauri::command]
@@ -1044,12 +1053,12 @@ async fn revoke_conversation_scope_v1(project_id: String, id: String, grant_id: 
 async fn prepare_scoped_conversation_turn_v1(project_id: String, id: String, grant_id: String,
     investigation_id: Option<String>, text: String, model: String, effort: String, replace_thread: bool,
     mode: conversation::provider::ReplyMode, target_step_id: Option<String>,
-    request_origin: Option<conversation::RequestOrigin>,
+    request_origin: Option<conversation::RequestOrigin>, handoff_turn_id: Option<String>,
     state: State<'_, ActiveProject>) -> Result<conversation::provider::Preview> {
     let session=active_session(&state)?;
     if session.project_id()!=project_id { return Err(error("project_changed","Open the selected project again.")); }
     tauri::async_runtime::spawn_blocking(move || conversation::provider::prepare_scoped(session,grant_id,&id,
-        text,model,effort,replace_thread,mode,target_step_id,investigation_id,request_origin.unwrap_or_default())).await.map_err(|_| storage_error())?
+        text,model,effort,replace_thread,mode,target_step_id,investigation_id,request_origin.unwrap_or_default(),handoff_turn_id)).await.map_err(|_| storage_error())?
 }
 
 #[tauri::command]
@@ -1428,7 +1437,7 @@ pub fn run() {
             prepare_conversation_scope_v1, authorize_conversation_scope_v1, get_conversation_scope_v1,
             revoke_conversation_scope_v1, prepare_scoped_conversation_turn_v1,
             start_conversation_turn_v1, stop_conversation_turn_v1,
-            get_conversation_context_v1, set_conversation_context_v1, get_conversation_turn_evidence_v1,
+            get_conversation_context_v1, set_conversation_context_v1, get_conversation_turn_evidence_v1, resolve_conversation_analysis_handoff_v1,
             list_persistent_conversation_context_v1, add_persistent_conversation_context_v1,
             remove_persistent_conversation_context_v1, resolve_persistent_conversation_context_v1,
             pin_conversation_result_preview_v1,

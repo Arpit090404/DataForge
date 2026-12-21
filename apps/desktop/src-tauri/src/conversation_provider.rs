@@ -24,7 +24,7 @@ const CONTEXT_BYTES: usize = 48 * 1024;
 const MAX_ANSWER_BYTES: usize = 64 * 1024;
 const INTRO: &str = "# DataForge conversation\nReply to the latest user message. Earlier messages are conversation context. Do not use tools.\n\n";
 const ACTION_INTRO: &str = "# DataForge conversation\nReply to the requested investigation action. Earlier messages are conversation context. Do not use tools.\n\n";
-const PROPOSAL_INSTRUCTIONS: &str = "## Optional analytical proposals\n\nOnly propose an operation for a selected dataset record whose status is current and whose cached_schema lists the columns. Use that record's dataset_id and exact column names. The host will validate the source and every parameter; a proposal never runs automatically. Supported request kinds: rows (filtered/sorted row view) and group (group_by columns with count, sum, average, min, max, or distinct_count aggregations). Filters use {\"op\":\"eq|ne|gt|lt|ge|le|contains\",\"column\":\"name\",\"value\":\"text\"}, {\"op\":\"is_null|is_not_null\",\"column\":\"name\"}, or and/or conditions. Sort entries have column, direction asc/desc, and nulls first/last. Use a bounded limit and offset. Never emit SQL or Python.\n\nIf proposing, return only a fenced dataforge-response JSON object with schema_version 1, answer (ordinary Markdown), and proposals (up to eight objects, each with schema_version 1, dataset_id, and request). A request has kind, filters (or null), sort, group_by, aggregations, limit, and offset (or null). Example JSON body: {\"schema_version\":1,\"answer\":\"I can inspect the rows.\",\"proposals\":[{\"schema_version\":1,\"dataset_id\":\"<selected dataset_id>\",\"request\":{\"kind\":\"rows\",\"filters\":null,\"sort\":[],\"group_by\":[],\"aggregations\":[],\"limit\":50,\"offset\":0}}]}. Replace the placeholder dataset ID. If no supported proposal is warranted, reply in ordinary Markdown. Cite selected evidence IDs in the answer as usual.\n\n";
+const PROPOSAL_INSTRUCTIONS: &str = "## Optional analytical proposals\n\nOnly propose an operation for a selected dataset record whose status is current and whose cached_schema lists the columns. Use that record's dataset_id and exact column names. The host will validate the source and every parameter; a proposal never runs automatically. Supported request kinds: rows (filtered/sorted row view) and group (group_by columns with count, sum, average, min, max, or distinct_count aggregations). Filters use {\"op\":\"eq|ne|gt|lt|ge|le|contains\",\"column\":\"name\",\"value\":\"text\"}, {\"op\":\"is_null|is_not_null\",\"column\":\"name\"}, or and/or conditions. Sort entries have column, direction asc/desc, and nulls first/last. Use a bounded limit and offset. Never emit SQL or Python.\n\nIf proposing, return only a fenced dataforge-response JSON object with schema_version 1, answer (ordinary Markdown), and proposals (up to eight objects, each with schema_version 1, dataset_id, and request). A request has kind, filters (or null), sort, group_by, aggregations, limit, and offset (or null). Example JSON body: {\"schema_version\":1,\"answer\":\"I can inspect the rows.\",\"proposals\":[{\"schema_version\":1,\"dataset_id\":\"<selected dataset_id>\",\"request\":{\"kind\":\"rows\",\"filters\":null,\"sort\":[],\"group_by\":[],\"aggregations\":[],\"limit\":50,\"offset\":0}}]}. Replace the placeholder dataset ID. Answer directly from verified evidence when possible. Use the same frame with proposals: [] for a direct answer, and cite selected evidence IDs for data claims. If calculation is required and no valid typed proposal is warranted, use proposals: [] and include analysis_needed: {\"reason\":\"A short plain-text reason under 320 bytes\"}. Keep answer nonempty; the app presents the Analyze action. Never promise future execution or imply a calculation ran without a disclosed result. If adequate evidence is unavailable, say so. Never invent numerical results.\n\n";
 const ANALYZE_INSTRUCTIONS: &str = "## Analyst-requested typed analysis\n\nThe analyst selected Analyze. For a supported calculation, return one or more valid typed proposals instead of directions for how the analyst could perform it. Use only a selected current dataset and its exact cached_schema column names and dataset_id. For revenue by a category, group by the category column and sum the numeric revenue column. Do not invent columns, SQL, Python, or numeric results. A proposal does not execute; the analyst separately approves and runs it. Return only a fenced dataforge-response JSON object with schema_version 1, a concise Markdown answer, and a nonempty proposals array. Each proposal has schema_version 1, dataset_id, and request. The request uses kind group or rows, filters (or null), sort, group_by, aggregations, limit, and offset (or null). Group aggregations support count, sum, average, min, max, and distinct_count. Example: {\"schema_version\":1,\"answer\":\"I prepared a grouped revenue summary for your approval.\",\"proposals\":[{\"schema_version\":1,\"dataset_id\":\"<selected dataset_id>\",\"request\":{\"kind\":\"group\",\"filters\":null,\"sort\":[],\"group_by\":[\"<exact category column>\"],\"aggregations\":[{\"op\":\"sum\",\"column\":\"<exact numeric revenue column>\",\"alias\":\"total_revenue\"}],\"limit\":50,\"offset\":0}}]}. Cite selected evidence IDs for claims about the source.\n\n";
 const PLAN_INSTRUCTIONS: &str = "## Investigation plan request\n\nPropose an inert, ordered analytical plan for the objective below. Use only explicitly selected evidence. Current selected dataset records include exact cached_schema columns. Supported step capabilities are rows, group, and evidence_review. rows and group require the exact dataset_id of a selected current dataset with cached_schema. evidence_review needs no dataset_id. Do not claim an operation ran, invent results, or emit SQL or Python. Dependencies may refer only to earlier step keys. Return only a fenced dataforge-investigation JSON object with schema_version 1, purpose \"plan\", answer (concise Markdown), and plan_draft. plan_draft has schema_version 1, expected_plan_digest (exact value below or null), reason, and 1–12 steps. Each step has key, step_id (null for a new plan), title, intended_outcome, depends_on (earlier keys), capability (rows, group, or evidence_review), and dataset_id (exact selected ID for rows/group, null for evidence_review). This proposes a draft only; the analyst separately reviews and accepts it. Cite selected evidence IDs for claims about the source.\n\n";
 
@@ -193,27 +193,36 @@ struct StructuredReply {
     schema_version: u32,
     answer: String,
     proposals: Vec<Value>,
+    analysis_needed: Option<super::handoff::AnalysisNeeded>,
 }
 
-fn parse_reply(raw: &str, mode: ReplyMode) -> Result<(String, Vec<Value>)> {
+fn parse_reply(raw: &str, mode: ReplyMode) -> Result<(String, Vec<Value>, bool, Option<String>)> {
     let normalized = raw.replace("\r\n", "\n");
     let framed = normalized.trim();
     let Some(body) = framed.strip_prefix("```dataforge-response\n").and_then(|body| body.strip_suffix("\n```")) else {
-        return if mode == ReplyMode::Ask { Ok((raw.to_owned(), Vec::new())) }
+        return if mode == ReplyMode::Ask { Ok((raw.to_owned(), Vec::new(), false, None)) }
             else { Err(error("conversation_analyze_response", "Analyze returned advice without a structured analytical proposal. No operation was saved.")) };
     };
     let Ok(reply) = serde_json::from_str::<StructuredReply>(body) else {
-        return if mode == ReplyMode::Ask { Ok((raw.to_owned(), Vec::new())) }
+        return if mode == ReplyMode::Ask { Ok((raw.to_owned(), Vec::new(), false, None)) }
             else { Err(error("conversation_analyze_response", "Analyze returned a malformed proposal response. No operation was saved.")) };
     };
     if reply.schema_version != 1 || reply.proposals.len() > 8 || reply.answer.trim().is_empty() {
-        return if mode == ReplyMode::Ask { Ok((raw.to_owned(), Vec::new())) }
+        return if mode == ReplyMode::Ask { Ok((raw.to_owned(), Vec::new(), false, None)) }
             else { Err(error("conversation_analyze_response", "Analyze returned an unsupported proposal response. No operation was saved.")) };
+    }
+    if let Some(needed) = reply.analysis_needed {
+        if mode != ReplyMode::Ask {
+            return Err(error("conversation_analyze_response", "Analyze returned a handoff instead of a typed proposal."));
+        }
+        if !reply.proposals.is_empty() { return Ok((raw.to_owned(), Vec::new(), false, None)); }
+        let Some(reason) = needed.reason() else { return Ok((reply.answer, Vec::new(), false, None)); };
+        return Ok(("This question needs a calculation.".into(), Vec::new(), true, Some(reason)));
     }
     if mode == ReplyMode::Analyze && reply.proposals.is_empty() {
         return Err(error("conversation_analyze_response", "Analyze returned no analytical proposal. No operation was saved."));
     }
-    Ok((reply.answer, reply.proposals))
+    Ok((reply.answer, reply.proposals, true, None))
 }
 
 struct Grant {
@@ -223,6 +232,7 @@ struct Grant {
     conversation_id: String,
     expires: Instant,
     text: String,
+    handoff_turn_id: Option<String>,
     model: String,
     effort: String,
     identity: ConversationIdentity,
@@ -403,14 +413,15 @@ fn conversation_markdown_mode_for(project: Option<&Path>, conn: &Connection, pro
     investigation_id: Option<&str>) -> Result<(String, bool, context::EvidenceContext)>
 {
     conversation_markdown_mode_for_origin(project,conn,project_id,id,question,omit_history,mode,target_step_id,
-        investigation_id,RequestOrigin::Analyst)
+        investigation_id,RequestOrigin::Analyst,None)
 }
 
 fn conversation_markdown_mode_for_origin(project: Option<&Path>, conn: &Connection, project_id: &str, id: &str,
     question: &str, omit_history: bool, mode: ReplyMode, target_step_id: Option<&str>,
-    investigation_id: Option<&str>, request_origin: RequestOrigin) -> Result<(String, bool, context::EvidenceContext)>
+    investigation_id: Option<&str>, request_origin: RequestOrigin, handoff_turn_id: Option<&str>) -> Result<(String, bool, context::EvidenceContext)>
 {
     let intro = if request_origin == RequestOrigin::PlanTool { ACTION_INTRO } else { INTRO };
+    let handoff_instructions = handoff_turn_id.map(|_| "## Analyze an earlier Ask question\n\nInterpret the original analyst question using any earlier messages below and the current disclosed evidence.\n\n").unwrap_or("");
     const HISTORY_LIMITATION: &str = "Older conversation messages were omitted to fit the context limit.\n\n";
     fn section(role: &str, text: &str) -> String {
         let mut block = format!("## {role}\n\n");
@@ -472,7 +483,7 @@ fn conversation_markdown_mode_for_origin(project: Option<&Path>, conn: &Connecti
         ReplyMode::StepProposal => STEP_INSTRUCTIONS, ReplyMode::Progress => PROGRESS_INSTRUCTIONS,
         ReplyMode::Synthesis => synthesis::INSTRUCTIONS };
     let title_instructions = if title::pending(conn, id)? { title::INSTRUCTIONS } else { "" };
-    let mut size = intro.len() + title_instructions.len() + instructions.len() + plan_context.len() + latest.len();
+    let mut size = intro.len() + handoff_instructions.len() + title_instructions.len() + instructions.len() + plan_context.len() + latest.len();
     if size > CONTEXT_BYTES {
         return Err(error("conversation_context_limit", "The message exceeds the Codex disclosure limit."));
     }
@@ -496,7 +507,11 @@ fn conversation_markdown_mode_for_origin(project: Option<&Path>, conn: &Connecti
     let mut truncated = false;
     if !omit_history {
         let transcript = detail(conn, summary(conn, project_id, id)?)?;
+        let handoff_cutoff = handoff_turn_id.map(|origin| transcript.messages.iter().find(|message|
+            message.turn_id == origin && matches!(message.role, MessageRole::User)).map(|message| message.sequence)
+            .ok_or_else(consent_required)).transpose()?;
         for message in transcript.messages.iter().rev() {
+            if handoff_cutoff.is_some_and(|cutoff| message.sequence >= cutoff) { continue; }
             let role = match message.role { MessageRole::User => "User", MessageRole::Assistant => "Assistant" };
             let block = section(role, &super::mentions::display_history(&message.text));
             if size + block.len() + history_notice_bytes > CONTEXT_BYTES {
@@ -510,6 +525,7 @@ fn conversation_markdown_mode_for_origin(project: Option<&Path>, conn: &Connecti
     let mut markdown = String::with_capacity(size);
     markdown.push_str(intro);
     markdown.push_str(title_instructions);
+    markdown.push_str(handoff_instructions);
     markdown.push_str(instructions);
     markdown.push_str(&plan_context);
     if truncated {
@@ -531,10 +547,10 @@ pub(crate) fn clear_grant() -> Result<()> {
 
 pub(crate) fn prepare(
     active_project: impl FnOnce() -> Result<PathBuf>, project_id: &str, id: &str,
-    text: String, model: String, effort: String, replace: bool, mode: ReplyMode, target_step_id: Option<String>, request_origin: RequestOrigin,
+    text: String, model: String, effort: String, replace: bool, mode: ReplyMode, target_step_id: Option<String>, request_origin: RequestOrigin, handoff_turn_id: Option<String>,
 ) -> Result<Preview> {
     production_gate()?;
-    prepare_guarded_mode(active_project, project_id, id, text, model, effort, replace, mode, target_step_id,None,None,request_origin)
+    prepare_guarded_mode(active_project, project_id, id, text, model, effort, replace, mode, target_step_id,None,None,request_origin,handoff_turn_id)
 }
 
 pub(crate) fn prepare_for(
@@ -543,32 +559,32 @@ pub(crate) fn prepare_for(
     mode: ReplyMode, target_step_id: Option<String>, request_origin: RequestOrigin,
 ) -> Result<Preview> {
     production_gate()?;
-    prepare_guarded_mode(active_project,project_id,id,text,model,effort,replace,mode,target_step_id,Some(investigation_id),None,request_origin)
+    prepare_guarded_mode(active_project,project_id,id,text,model,effort,replace,mode,target_step_id,Some(investigation_id),None,request_origin,None)
 }
 
 fn prepare_guarded(
     active_project: impl FnOnce() -> Result<PathBuf>, project_id: &str, id: &str,
     text: String, model: String, replace: bool,
 ) -> Result<Preview> {
-    prepare_guarded_mode(active_project, project_id, id, text, model, "low".into(), replace, ReplyMode::Ask, None,None,None,RequestOrigin::Analyst)
+    prepare_guarded_mode(active_project, project_id, id, text, model, "low".into(), replace, ReplyMode::Ask, None,None,None,RequestOrigin::Analyst,None)
 }
 
 /// Scoped preparation reuses the exact bounded payload and evidence assembly path.
 pub(crate) fn prepare_scoped(session: super::grants::ProjectSession, grant_id: String,
     conversation_id: &str, text: String, model: String, effort: String, replace: bool, mode: ReplyMode,
-    target_step_id: Option<String>, investigation_id: Option<String>, request_origin: RequestOrigin) -> Result<Preview> {
+    target_step_id: Option<String>, investigation_id: Option<String>, request_origin: RequestOrigin, handoff_turn_id: Option<String>) -> Result<Preview> {
     production_gate()?;
     let project = session.path().to_path_buf();
     let project_id = session.project_id().to_owned();
     prepare_guarded_mode(|| Ok(project), &project_id,conversation_id,
-        text,model,effort,replace,mode,target_step_id,investigation_id,Some((session,grant_id)),request_origin)
+        text,model,effort,replace,mode,target_step_id,investigation_id,Some((session,grant_id)),request_origin,handoff_turn_id)
 }
 
 fn prepare_guarded_mode(
     active_project: impl FnOnce() -> Result<PathBuf>, project_id: &str, id: &str,
     text: String, model: String, effort: String, replace: bool, mode: ReplyMode, target_step_id: Option<String>,
     investigation_id: Option<String>, scoped_request: Option<(super::grants::ProjectSession,String)>,
-    request_origin: RequestOrigin,
+    request_origin: RequestOrigin, handoff_turn_id: Option<String>,
 ) -> Result<Preview> {
     let _slot = advisory::acquire_provider()?;
     let project = active_project()?;
@@ -581,6 +597,7 @@ fn prepare_guarded_mode(
     let tx = conn.transaction().map_err(|_| storage_error())?;
     summary(&tx, project_id, id)?;
     ensure_capacity(&tx, id)?;
+    check_handoff(&tx, project_id, id, handoff_turn_id.as_deref(), mode, request_origin, &text)?;
     if (mode == ReplyMode::StepProposal) != target_step_id.is_some() {
         return Err(error("plan_step_missing", "Select an accepted plan step for an operation request."));
     }
@@ -602,7 +619,7 @@ fn prepare_guarded_mode(
     } else { crate::investigation::plan::step_binding(&tx, project_id, id,
         target_step_id.as_deref().ok_or_else(storage_error)?)? }) } else { None };
     let (markdown, includes_history, evidence) = conversation_markdown_mode_for_origin(Some(&project), &tx, project_id, id, &text,
-        replace, mode, target_step_id.as_deref(),investigation_id.as_deref(),request_origin)?;
+        replace, mode, target_step_id.as_deref(),investigation_id.as_deref(),request_origin,handoff_turn_id.as_deref())?;
     if let Some(binding) = &progress_binding {
         let mut selected_result = false;
         for (_,execution,_,_) in &binding.completed {
@@ -639,7 +656,7 @@ fn prepare_guarded_mode(
     if state.closing { return Err(provider_error()); }
     state.grant = Some(Grant { token, project, project_id: project_id.into(), conversation_id: id.into(),
         expires: Instant::now() + GRANT_TTL, text, model, effort, identity, markdown, evidence, replace, mode,
-        plan_binding, step_binding, progress_binding, scoped, request_origin });
+        plan_binding, step_binding, progress_binding, scoped, request_origin, handoff_turn_id });
     Ok(preview)
 }
 
@@ -674,19 +691,36 @@ fn insert_message(tx: &Transaction<'_>, conversation: &str, turn: &str, role: &s
     Ok(())
 }
 
+fn check_handoff(conn: &Connection, project_id: &str, id: &str, origin: Option<&str>,
+    mode: ReplyMode, request_origin: RequestOrigin, question: &str) -> Result<()> {
+    let Some(origin) = origin else { return Ok(()) };
+    if mode != ReplyMode::Analyze || request_origin != RequestOrigin::Analyst {
+        return Err(error("conversation_handoff_unavailable", "The original Ask question must be continued in Analyze."));
+    }
+    let preview = super::handoff::checked(conn, project_id, id, origin)?;
+    if preview.question != question {
+        return Err(error("conversation_handoff_changed", "The original Ask question changed. Open the handoff again."));
+    }
+    if let Some(message) = preview.notice {
+        return Err(error("conversation_handoff_context", message));
+    }
+    Ok(())
+}
+
 fn claim(grant: &Grant) -> Result<()> {
     let _session_guard = grant.scoped.as_ref().map(|scoped| scoped.session.guard()).transpose()?;
     let mut conn = connected(&grant.project, &grant.project_id)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|_| storage_error())?;
     let id = &grant.conversation_id;
     summary(&tx, &grant.project_id, id)?;
+    check_handoff(&tx, &grant.project_id, id, grant.handoff_turn_id.as_deref(), grant.mode, grant.request_origin, &grant.text)?;
     let planned = grant.planned_identity()?;
     if grant.request_origin == RequestOrigin::PlanTool && planned.is_none() {
         return Err(error("plan_binding_invalid","Plan activity requires an explicit planned investigation request."));
     }
     let (markdown, _, evidence) = conversation_markdown_mode_for_origin(Some(&grant.project), &tx, &grant.project_id, id,
         &grant.text, grant.replace, grant.mode, grant.step_binding.as_ref().map(|step| step.step_id.as_str()),
-        planned.as_ref().map(|(investigation,_,_)| investigation.as_str()),grant.request_origin)?;
+        planned.as_ref().map(|(investigation,_,_)| investigation.as_str()),grant.request_origin,grant.handoff_turn_id.as_deref())?;
     if markdown != grant.markdown || evidence != grant.evidence {
         return Err(consent_required());
     }
@@ -835,19 +869,24 @@ fn finish_observed(grant: &Grant, outcome: Result<String>, summary_text: Option<
                     if draft_id.is_some() { validated.push(TraceActivity::PlanDraftValidated); }
                     return Ok(());
                 }
-                let (answer, proposals, draft) = if grant.mode == ReplyMode::Plan {
+                let (answer, proposals, draft, explicit_answer, analysis_needed) = if grant.mode == ReplyMode::Plan {
                     let (answer, draft) = parse_plan_reply(text, &grant.evidence)?;
-                    (answer, Vec::new(), Some(draft))
+                    (answer, Vec::new(), Some(draft), false, None)
                 } else if grant.mode == ReplyMode::StepProposal {
                     let (answer, proposal) = parse_step_reply(text, &grant.evidence,
                         grant.step_binding.as_ref().ok_or_else(storage_error)?)?;
-                    (answer, vec![proposal], None)
+                    (answer, vec![proposal], None, false, None)
                 } else {
-                    let (answer, proposals) = parse_reply(text, grant.mode)?;
-                    (answer, proposals, None)
+                    let (answer, proposals, structured, analysis_needed) = parse_reply(text, grant.mode)?;
+                    let explicit_answer = structured && proposals.is_empty() && analysis_needed.is_none();
+                    (answer, proposals, None, explicit_answer, analysis_needed)
                 };
                 // Resolve links against this turn's saved disclosure before publishing the answer.
-                context::citations(&tx, id, &turn, &answer)?;
+                let answer = if analysis_needed.is_some() && crate::investigation::plan::is_managed(
+                    &tx, &summary(&tx, &grant.project_id, id)?.investigation_id)? {
+                    "This question needs a calculation. Use Plan to request an operation for an accepted step.".to_owned()
+                } else { answer };
+                let citations = context::citations(&tx, id, &turn, &answer)?;
                 if let Some(draft) = draft {
                     crate::investigation::plan::propose_model_in_tx(&tx, &grant.project_id, id, &turn,
                         grant.plan_binding.as_ref().ok_or_else(storage_error)?, draft)?;
@@ -864,6 +903,12 @@ fn finish_observed(grant: &Grant, outcome: Result<String>, summary_text: Option<
                     }
                 }
                 insert_message(&tx, id, &turn, "assistant", &answer)?;
+                let verified_answer = explicit_answer && grant.evidence.citations_are_selected(&answer)
+                    && (grant.evidence.pins.is_empty() || citations.iter().any(|citation|
+                        citation.verified && citation.status.as_deref() == Some("current")));
+                if grant.mode == ReplyMode::Ask && (analysis_needed.is_some() || verified_answer) {
+                    super::handoff::save(&tx, &turn, analysis_needed.as_deref())?;
+                }
                 if valid_count > 0 { validated.push(TraceActivity::ProposalValidated { count: valid_count }); }
                 Ok(())
             })();
@@ -1209,7 +1254,7 @@ mod tests {
             let conn = connected(&grant.project,&grant.project_id).unwrap();
             (grant.markdown,_,grant.evidence) = conversation_markdown_mode_for_origin(Some(&grant.project),&conn,
                 &grant.project_id,&grant.conversation_id,&grant.text,grant.replace,grant.mode,None,
-                Some(&grant.plan_binding.as_ref().unwrap().investigation_id),grant.request_origin).unwrap();
+                Some(&grant.plan_binding.as_ref().unwrap().investigation_id),grant.request_origin,None).unwrap();
             assert!(grant.markdown.contains("## Requested investigation action"));
             assert!(!grant.markdown.contains("## Latest user message"));
             drop(conn);
@@ -2298,6 +2343,7 @@ mod tests {
         let citation = serde_json::to_value(&context.pins[0]).unwrap()["evidence_id"].as_str().unwrap().to_owned();
         drop(conn);
         let follow_up = Grant { token:Uuid::new_v4(), text:"Interpret the two grouped totals and their combined amount.".into(),
+            handoff_turn_id:None,
             markdown, evidence:context, replace:false, expires:Instant::now()+GRANT_TTL,
             project:grant.project.clone(), project_id:grant.project_id.clone(), conversation_id:grant.conversation_id.clone(),
             model:grant.model.clone(), effort:grant.effort.clone(), identity:grant.identity.clone(), mode:ReplyMode::Ask, plan_binding:None, step_binding:None, progress_binding:None, scoped:None, request_origin:RequestOrigin::Analyst };
@@ -2472,7 +2518,7 @@ mod tests {
         assert_eq!(detail.messages.last().unwrap().text, text);
         assert!(proposal::list(&grant.project, &grant.project_id, &grant.conversation_id).unwrap().is_empty());
         let malformed = "```dataforge-response\n{bad}\n```";
-        assert_eq!(parse_reply(malformed, ReplyMode::Ask).unwrap(), (malformed.into(), Vec::new()));
+        assert_eq!(parse_reply(malformed, ReplyMode::Ask).unwrap(), (malformed.into(), Vec::new(), false, None));
         assert!(root.exists());
     }
 
@@ -2858,9 +2904,103 @@ mod tests {
             token: Uuid::new_v4(), project, project_id: state.project.id,
             conversation_id: chat.summary.id, expires: Instant::now() + GRANT_TTL,
             text, model: "synthetic".into(), effort: "low".into(),
+            handoff_turn_id:None,
             identity: ConversationIdentity { harness: "fixture".into(), account: [1; 32] },
             markdown, evidence: context::EvidenceContext::default(), replace: false, mode: ReplyMode::Ask, plan_binding:None, step_binding:None, progress_binding:None, scoped:None, request_origin:RequestOrigin::Analyst,
         })
+    }
+
+    #[test]
+    fn ask_handoff_persists_exact_mentions_and_uses_only_history_before_origin() {
+        let (root, mut grant) = setup();
+        let csv = root.join("regions.csv");
+        fs::write(&csv, "region,revenue\nwest,5\n").unwrap();
+        let dataset = crate::register_csv_inner(&grant.project, csv.to_str().unwrap()).unwrap();
+        let earlier = "Compare the sales regions";
+        save_message(&grant.project, &grant.project_id, &grant.conversation_id, &Uuid::new_v4().to_string(), earlier).unwrap();
+        grant.text = format!("And what is the total for @{{dataset:{}|726567696f6e732e637376}}?", dataset.id);
+        select_context(&mut grant, Vec::new());
+        claim(&grant).unwrap();
+        let reply = "```dataforge-response\n{\"schema_version\":1,\"answer\":\"I will execute it.\",\"proposals\":[],\"analysis_needed\":{\"reason\":\"Sum the revenue for the selected regions.\"}}\n```";
+        let saved = finish(&grant, Ok(reply.into())).unwrap();
+        assert_eq!(saved.messages.last().unwrap().text, "This question needs a calculation.");
+        let origin = grant.token.to_string();
+        let persisted = open(&grant.project, &grant.project_id, &grant.conversation_id).unwrap();
+        let turn = serde_json::to_value(persisted.turns.last().unwrap()).unwrap();
+        assert_eq!(turn["analysis_handoff"]["kind"], "analysis_needed");
+        assert_eq!(turn["analysis_handoff"]["reason"], "Sum the revenue for the selected regions.");
+        let preview = super::super::handoff::resolve(&grant.project, &grant.project_id, &grant.conversation_id, &origin).unwrap();
+        assert_eq!(preview.question, grant.text);
+        assert!(preview.notice.is_none());
+        save_message(&grant.project, &grant.project_id, &grant.conversation_id, &Uuid::new_v4().to_string(), "Unrelated later topic").unwrap();
+        let conn = connected(&grant.project, &grant.project_id).unwrap();
+        assert_eq!(check_handoff(&conn, &grant.project_id, &grant.conversation_id, Some(&origin), ReplyMode::Analyze,
+            RequestOrigin::Analyst, "Changed question").unwrap_err().code, "conversation_handoff_changed");
+        assert!(check_handoff(&conn, &grant.project_id, &grant.conversation_id, Some(&origin), ReplyMode::Analyze,
+            RequestOrigin::Analyst, &grant.text).is_ok());
+        let (markdown, history, evidence) = conversation_markdown_mode_for_origin(Some(&grant.project), &conn,
+            &grant.project_id, &grant.conversation_id, &grant.text, false, ReplyMode::Analyze, None, None,
+            RequestOrigin::Analyst, Some(&origin)).unwrap();
+        assert!(history && markdown.contains(earlier) && markdown.contains("total for @regions.csv"));
+        assert!(!markdown.contains("Unrelated later topic") && !markdown.contains("This question needs a calculation."));
+        assert!(evidence.has_plan_dataset(&dataset.id));
+        drop(conn);
+        context::persistent::add(&grant.project, &grant.project_id, &grant.conversation_id,
+            context::Selection::Dataset { id: dataset.id.clone() }, 0).unwrap();
+        let conn = connected(&grant.project, &grant.project_id).unwrap();
+        grant.token = Uuid::new_v4();
+        grant.mode = ReplyMode::Analyze;
+        grant.handoff_turn_id = Some(origin.clone());
+        (grant.markdown, _, grant.evidence) = conversation_markdown_mode_for_origin(Some(&grant.project), &conn,
+            &grant.project_id, &grant.conversation_id, &grant.text, false, grant.mode, None, None,
+            RequestOrigin::Analyst, Some(&origin)).unwrap();
+        drop(conn);
+        let _session = attach_scoped(&mut grant, 2);
+        claim(&grant).unwrap();
+        let proposal = json!({"schema_version":1,"dataset_id":dataset.id,"request":{"kind":"rows",
+            "filters":null,"sort":[],"group_by":[],"aggregations":[],"limit":5,"offset":0}});
+        let completed = finish(&grant, Ok(framed("I prepared a rows proposal for review.", vec![proposal]))).unwrap();
+        assert!(matches!(completed.turns.last().unwrap().status, TurnStatus::Completed));
+        assert_eq!(completed.turns.last().unwrap().purpose, "analyze");
+        fs::write(csv, "region,revenue\nwest,50\n").unwrap();
+        assert!(super::super::handoff::resolve(&grant.project, &grant.project_id, &grant.conversation_id, &origin).unwrap().notice.is_some());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn structured_ask_answers_skip_handoff_and_legacy_replies_keep_neutral_action() {
+        let (root, mut grant) = setup();
+        claim(&grant).unwrap();
+        let saved = finish(&grant, Ok(framed("The answer is shown by the selected evidence.", Vec::new()))).unwrap();
+        assert!(saved.turns.last().unwrap().analysis_handoff.is_none());
+        assert!(super::super::handoff::resolve(&grant.project, &grant.project_id, &grant.conversation_id,
+            &grant.token.to_string()).is_err());
+        grant.token = Uuid::new_v4();
+        select_context(&mut grant, Vec::new());
+        claim(&grant).unwrap();
+        let saved = finish(&grant, Ok("An older reply.".into())).unwrap();
+        let turn = serde_json::to_value(saved.turns.last().unwrap()).unwrap();
+        assert_eq!(turn["analysis_handoff"]["kind"], "analysis_needed");
+        assert!(turn["analysis_handoff"].get("reason").is_none());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn ask_direct_evidence_requires_verified_citations_to_suppress_fallback() {
+        let (root, mut grant) = setup();
+        let csv = root.join("data.csv");
+        fs::write(&csv, "value\n5\n").unwrap();
+        let dataset = crate::register_csv_inner(&grant.project, csv.to_str().unwrap()).unwrap();
+        for verified in [false, true] {
+            grant.token = Uuid::new_v4();
+            select_context(&mut grant, vec![context::Selection::Dataset { id: dataset.id.clone() }]);
+            claim(&grant).unwrap();
+            let evidence = serde_json::to_value(&grant.evidence.pins[0]).unwrap();
+            let citation = if verified { evidence["evidence_id"].as_str().unwrap() } else { "EV-chat-unsupported" };
+            let saved = finish(&grant, Ok(framed(&format!("The dataset contains a value column [{citation}]."), Vec::new()))).unwrap();
+            assert_eq!(saved.turns.last().unwrap().analysis_handoff.is_none(), verified);
+        }
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

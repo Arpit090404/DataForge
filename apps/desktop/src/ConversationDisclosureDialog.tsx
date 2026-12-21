@@ -12,13 +12,14 @@ import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigg
 
 export type DisclosureMode = 'ask' | 'analyze' | 'plan' | 'step_proposal' | 'progress' | 'synthesis';
 
-export function ConversationDisclosureDialog({ projectId, id, investigationId, question, mode, targetStepId, requestOrigin = 'analyst', regeneration, contextItems, configuration, modelLabel, inline, onClose, onAuthorize }: {
+export function ConversationDisclosureDialog({ projectId, id, investigationId, question, mode, targetStepId, handoffTurnId, requestOrigin = 'analyst', regeneration, contextItems, configuration, modelLabel, inline, onClose, onAuthorize }: {
   projectId: string;
   id: string;
   investigationId?: string;
   question: string;
   mode: DisclosureMode;
   targetStepId?: string;
+  handoffTurnId?: string;
   requestOrigin?: 'analyst' | 'plan_tool';
   regeneration?: boolean;
   contextItems: ContextOption[];
@@ -50,7 +51,7 @@ export function ConversationDisclosureDialog({ projectId, id, investigationId, q
     const command = isPlannedMode ? 'prepare_conversation_turn_v2' : 'prepare_conversation_turn_v1';
     const args = isPlannedMode
       ? { projectId, id, investigationId, text: question, model, effort, replaceThread, mode, targetStepId, requestOrigin }
-      : { projectId, id, text: question, model, effort, replaceThread, mode, targetStepId };
+      : { projectId, id, text: question, model, effort, replaceThread, mode, targetStepId, handoffTurnId };
     invoke<TurnDisclosure>(command, args)
       .then(disclosure => {
         if (!current) return;
@@ -67,7 +68,7 @@ export function ConversationDisclosureDialog({ projectId, id, investigationId, q
       current = false;
       window.clearTimeout(expiry);
     };
-  }, [projectId, id, investigationId, question, model, effort, replaceThread, mode, targetStepId, requestOrigin, revision]);
+  }, [projectId, id, investigationId, question, model, effort, replaceThread, mode, targetStepId, handoffTurnId, requestOrigin, revision]);
 
   function resetPreview() {
     setPreview(undefined);

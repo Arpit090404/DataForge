@@ -37,6 +37,7 @@ export type ConversationTurn = {
   updated_at: string;
   request_origin?: 'analyst' | 'plan_tool';
   purpose?: 'ask' | 'analyze' | 'plan' | 'step_proposal' | 'progress' | 'synthesis' | 'local_note' | 'investigation_objective';
+  analysis_handoff?: { schema_version: 1; kind: 'analysis_needed'; reason?: string };
   trace?: TraceActivity[];
 };
 
@@ -200,9 +201,10 @@ export function useConversations(projectId: string | undefined, projectSession: 
 
   function startReply(id: string, question: string, disclosure: TurnDisclosure, automaticReloadDisabled: boolean,
     attachments: string[] = [], originalDraft = question, onContextPinned?: () => void, scoped = false,
-    origin: ActiveReply['origin'] = 'analyst', purpose: ActiveReply['purpose'] = 'ask') {
+    origin: ActiveReply['origin'] = 'analyst', purpose: ActiveReply['purpose'] = 'ask', preserveDraft = false) {
+    const consumesDraft = origin === 'analyst' && !preserveDraft;
     if (!projectId || liveDraft.current.projectId !== projectId || liveDraft.current.id !== id || locked.current ||
-      (origin === 'analyst' && liveDraft.current.draft !== originalDraft) || (!scoped && !automaticReloadDisabled)) return false;
+      (consumesDraft && liveDraft.current.draft !== originalDraft) || (!scoped && !automaticReloadDisabled)) return false;
     const current = generation.current;
     const request: ReplyRequest = { token: disclosure.token, id, projectId, ready: false, stopping: false };
     let contextPinned = false;
@@ -212,7 +214,7 @@ export function useConversations(projectId: string | undefined, projectSession: 
     replyRequest.current = request;
     setReply({ ...request, question, attachments, stage: 'subscription_check', startedAt: Date.now(), origin, purpose, trace: [] });
     setReplyError(null);
-    if (origin === 'analyst') setDrafts(previous => ({ ...previous, [id]: '' }));
+    if (consumesDraft) setDrafts(previous => ({ ...previous, [id]: '' }));
     const events = new Channel<TurnEvent>(event => {
       if (current !== generation.current || replyRequest.current !== request || request.terminal) return;
       request.ready = true;
@@ -249,7 +251,7 @@ export function useConversations(projectId: string | undefined, projectSession: 
         updateSummary(detail);
         select(detail);
         if (detail.turns.some(turn => turn.id === request.token)) reconcileContext();
-        if (origin === 'analyst' && !detail.turns.some(turn => turn.id === request.token)) {
+        if (consumesDraft && !detail.turns.some(turn => turn.id === request.token)) {
           setDrafts(previous => ({ ...previous, [id]: previous[id] || originalDraft }));
         }
       } catch (failure) {
@@ -262,11 +264,11 @@ export function useConversations(projectId: string | undefined, projectSession: 
           updateSummary(detail);
           select(detail);
           if (detail.turns.some(turn => turn.id === request.token)) reconcileContext();
-          if (origin === 'analyst' && !detail.turns.some(turn => turn.id === request.token)) {
+          if (consumesDraft && !detail.turns.some(turn => turn.id === request.token)) {
             setDrafts(previous => ({ ...previous, [id]: previous[id] || originalDraft }));
           }
         } catch {
-          if (current === generation.current && origin === 'analyst') setDrafts(previous => ({ ...previous, [id]: previous[id] || originalDraft }));
+          if (current === generation.current && consumesDraft) setDrafts(previous => ({ ...previous, [id]: previous[id] || originalDraft }));
         }
       } finally {
         if (current === generation.current) { locked.current = false; setPending(false); }
