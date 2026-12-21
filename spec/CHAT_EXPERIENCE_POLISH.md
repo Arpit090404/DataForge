@@ -4,6 +4,8 @@
 
 ## Purpose
 
+After Send the conversation shows a local pending bubble marked Preparing. A provider turn is saved only after the host claim. Declining authorization, cancelling preparation, or a failed admission leaves the draft available. Preparing advances to Working on the validated Codex turn-start event. The same bubble reconciles to the saved user message without adding a duplicate. [Chat architecture plan](CHAT_ARCHITECTURE_PLAN.md)
+
 The proposed [pre-Dashboard Chat architecture plan](CHAT_ARCHITECTURE_PLAN.md) covers the pending-send UI, evidence-based Ask handoff, a single approval gesture for typed analysis, and the provider comparison. Existing authorization and execution contracts apply until those slices are accepted.
 
 **Analyze this question** appears next to an eligible Ask reply that needs computation. It starts Analyze in the same conversation with the original saved question and source mentions. The composer keeps a separate draft. If an original dataset needs attention, the reply shows how to restore the selection or edit a missing mention. The normal authorization popover presents any newly required review.

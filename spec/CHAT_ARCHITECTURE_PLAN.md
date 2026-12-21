@@ -40,7 +40,20 @@ Use a project-owned Windows Job Object and isolated project scratch/session stor
 
 ## Latency baseline and first changes
 
-These measurements used monotonic clocks on Windows on 2026-12-21. Current measurements used disposable projects, UI fixtures or read-only official metadata calls. No inference was dispatched.
+Send now inserts a local pending message immediately and keeps its rendering identity when the host claims the turn. The composer retains the draft through preparation. A pre-claim cancellation or error returns control to the draft. A claimed turn reconciles to its saved record. Preparing covers evidence, authorization, subscription, and process startup. Working starts on the validated provider `turn.started` event. Codex exec still launches fresh for each turn.
+
+The host reads only a bounded newest-message suffix for disclosure and revalidation, including the original cutoff for Ask-to-Analyze handoffs. Scoped preparation binds the reviewed provider identity from the active project grant. Dispatch proves that same identity, effective settings, and fresh subscription admission before claim. Exact disclosure still resolves the identity shown at review and compares it again at admission. The local CLI version check and independent read-only status probe run in parallel. Preparation, evidence, admission, claim, first validated provider event, and provider startup report elapsed milliseconds without payload contents. The frontend exposes the latest stage timings through `performance` measures.
+
+| Current comparison | Before | After |
+| --- | ---: | ---: |
+| Send to message DOM, 12 scoped Chromium fixture samples per build | 38.1 ms median | 17.1 ms median |
+| Two-frame paint proxy, same fixture | 61.3 ms median | 61.9 ms median |
+| History-related preparation, 2,401-message Rust fixture with byte-identical output | 129.4 ms median | 1.0 ms median |
+| Full provider diagnostics for a compatible scoped send | 2 | 1 at dispatch |
+
+The history benchmark compares the former full-detail strategy and the bounded query in one local run. The packaged WebView2 fixture measured one Send-to-DOM sample per build at 22.2 ms before and 4.3 ms after. Seven real read-only diagnostics on the rebuilt executable took 2.74 s median including IPC. Scoped sends now perform one of these diagnostics instead of two. A comparable pre-change diagnostic timing is unavailable. Provider startup and first-turn-event timing are available from the host instrumentation, and their live before/after comparison remains open. The fixture tests use controlled provider events without inference.
+
+The original audit measurements below used monotonic clocks on Windows on 2026-12-21. The measurements used disposable projects, UI fixtures or read-only official metadata calls. No inference was dispatched.
 
 | Measurement | Result | Method and scope |
 | --- | --- | --- |

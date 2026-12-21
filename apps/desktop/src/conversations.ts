@@ -61,16 +61,26 @@ export type TurnDisclosure = {
   includes_history: boolean;
   evidence?: ContextEvidence[];
   expires_in_seconds?: number;
+  preparation_ms?: number;
+  evidence_preparation_ms?: number;
 };
 
 type TurnStage = 'subscription_check' | 'subscription_admitted' | 'context_saved' | 'provider_starting';
 type TurnEvent = { kind: 'progress'; text: string } | { kind: 'waiting' } | { kind: 'stage'; stage: Exclude<TurnStage, 'subscription_check'> }
-  | { kind: 'activity'; activity: TraceCheckpoint };
+  | { kind: 'activity'; activity: TraceCheckpoint }
+  | { kind: 'timing'; phase: 'admission' | 'claim' | 'first_provider_event' | 'provider_startup'; elapsed_ms: number };
 type ReplyRequest = { token: string; id: string; projectId: string; ready: boolean; stopping: boolean; terminal?: boolean };
 type ActiveReply = ReplyRequest & { question: string; attachments: string[]; stage: TurnStage; startedAt: number;
   origin: 'analyst' | 'plan_tool'; purpose: 'ask' | 'analyze' | 'plan' | 'step_proposal' | 'progress' | 'synthesis';
   trace: TraceCheckpoint[] };
 type LocalSubmission = { id: string; token: string; question: string; attachments: string[]; startedAt: number };
+
+export function recordChatTiming(phase: string, elapsed?: number) {
+  if (elapsed === undefined || !Number.isFinite(elapsed) || elapsed < 0) return;
+  const name = `dataforge.chat.${phase}`;
+  performance.clearMeasures(name);
+  performance.measure(name, { start: Math.max(0, performance.now() - elapsed), duration: elapsed });
+}
 
 export function conversationError(failure: unknown): string {
   if (failure && typeof failure === 'object' && 'message' in failure && typeof failure.message === 'string') {
@@ -217,6 +227,11 @@ export function useConversations(projectId: string | undefined, projectSession: 
     if (consumesDraft) setDrafts(previous => ({ ...previous, [id]: '' }));
     const events = new Channel<TurnEvent>(event => {
       if (current !== generation.current || replyRequest.current !== request || request.terminal) return;
+      if (event.kind === 'timing') {
+        recordChatTiming(event.phase, event.elapsed_ms);
+        return;
+      }
+      const becameReady = !request.ready;
       request.ready = true;
       setReply(previous => {
         if (previous?.token !== request.token) return previous;
@@ -229,6 +244,7 @@ export function useConversations(projectId: string | undefined, projectSession: 
         const stage = event.kind === 'waiting' ? 'subscription_check' : event.kind === 'stage' ? event.stage : previous.stage;
         return previous.ready && previous.stage === stage ? previous : { ...previous, ready: true, stage };
       });
+      if (becameReady && request.stopping) void sendStop(request, current);
       if (event.kind === 'stage' && event.stage === 'context_saved') {
         reconcileContext();
         void invoke<Conversation>('open_conversation_v1', { projectId, id }).then(detail => {
@@ -282,13 +298,17 @@ export function useConversations(projectId: string | undefined, projectSession: 
 
   async function stopReply() {
     const request = replyRequest.current;
-    if (!request || request.id !== active?.id || request.projectId !== projectId || !request.ready || request.stopping) return;
+    if (!request || request.id !== active?.id || request.projectId !== projectId || request.stopping) return;
     const current = generation.current;
     request.stopping = true;
     setReply(previous => previous?.token === request.token ? { ...previous, stopping: true } : previous);
     setReplyError(null);
+    if (request.ready) await sendStop(request, current);
+  }
+
+  async function sendStop(request: ReplyRequest, current: number) {
     try {
-      await invoke('stop_conversation_turn_v1', { projectId, id: request.id, token: request.token });
+      await invoke('stop_conversation_turn_v1', { projectId: request.projectId, id: request.id, token: request.token });
     } catch (failure) {
       if (current !== generation.current || replyRequest.current !== request) return;
       request.stopping = false;

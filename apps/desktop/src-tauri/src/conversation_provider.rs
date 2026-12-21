@@ -235,7 +235,7 @@ struct Grant {
     handoff_turn_id: Option<String>,
     model: String,
     effort: String,
-    identity: ConversationIdentity,
+    identity: Option<ConversationIdentity>,
     markdown: String,
     evidence: context::EvidenceContext,
     replace: bool,
@@ -286,6 +286,8 @@ pub(crate) struct Preview {
     recipient: &'static str,
     includes_history: bool,
     evidence: Vec<context::EvidenceNotice>,
+    preparation_ms: u64,
+    evidence_preparation_ms: u64,
 }
 
 #[derive(Serialize, Clone)]
@@ -294,7 +296,12 @@ pub(crate) enum Progress {
     Waiting,
     Stage { stage: &'static str },
     Activity { activity: TraceActivity },
+    Timing { phase: &'static str, elapsed_ms: u64 },
     Progress { text: String },
+}
+
+fn elapsed_ms(started: Instant) -> u64 {
+    u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
 struct Running {
@@ -506,14 +513,28 @@ fn conversation_markdown_mode_for_origin(project: Option<&Path>, conn: &Connecti
     let mut retained = Vec::new();
     let mut truncated = false;
     if !omit_history {
-        let transcript = detail(conn, summary(conn, project_id, id)?)?;
-        let handoff_cutoff = handoff_turn_id.map(|origin| transcript.messages.iter().find(|message|
-            message.turn_id == origin && matches!(message.role, MessageRole::User)).map(|message| message.sequence)
-            .ok_or_else(consent_required)).transpose()?;
-        for message in transcript.messages.iter().rev() {
-            if handoff_cutoff.is_some_and(|cutoff| message.sequence >= cutoff) { continue; }
-            let role = match message.role { MessageRole::User => "User", MessageRole::Assistant => "Assistant" };
-            let block = section(role, &super::mentions::display_history(&message.text));
+        let handoff_cutoff = handoff_turn_id.map(|origin| conn.query_row(
+            "SELECT sequence FROM conversation_messages WHERE conversation_id=?1 AND turn_id=?2
+             AND role='user' ORDER BY sequence LIMIT 1",
+            params![id, origin], |row| row.get::<_, i64>(0),
+        ).optional().map_err(|_| storage_error())?.ok_or_else(consent_required)).transpose()?;
+        // The shortest possible history block is an empty User section. Include one
+        // extra row to distinguish omitted history from an exact fit.
+        let row_limit = (CONTEXT_BYTES.saturating_sub(size + history_notice_bytes) / section("User", "").len() + 1) as i64;
+        let mut statement = conn.prepare(if handoff_cutoff.is_some() {
+            "SELECT role,body FROM conversation_messages WHERE conversation_id=?1 AND sequence<?2
+             ORDER BY sequence DESC LIMIT ?3"
+        } else {
+            "SELECT role,body FROM conversation_messages WHERE conversation_id=?1
+             ORDER BY sequence DESC LIMIT ?3"
+        }).map_err(|_| storage_error())?;
+        let mut rows = statement.query(params![id, handoff_cutoff, row_limit]).map_err(|_| storage_error())?;
+        while let Some(row) = rows.next().map_err(|_| storage_error())? {
+            let role = match row.get_ref(0).map_err(|_| storage_error())?.as_str().map_err(|_| storage_error())? {
+                "user" => "User", "assistant" => "Assistant", _ => return Err(storage_error()),
+            };
+            let text = row.get_ref(1).map_err(|_| storage_error())?.as_str().map_err(|_| storage_error())?;
+            let block = section(role, &super::mentions::display_history(text));
             if size + block.len() + history_notice_bytes > CONTEXT_BYTES {
                 truncated = true;
                 break;
@@ -586,6 +607,7 @@ fn prepare_guarded_mode(
     investigation_id: Option<String>, scoped_request: Option<(super::grants::ProjectSession,String)>,
     request_origin: RequestOrigin, handoff_turn_id: Option<String>,
 ) -> Result<Preview> {
+    let started = Instant::now();
     let _slot = advisory::acquire_provider()?;
     let project = active_project()?;
     validate_message(&text)?;
@@ -618,8 +640,10 @@ fn prepare_guarded_mode(
             target_step_id.as_deref().ok_or_else(storage_error)?)?
     } else { crate::investigation::plan::step_binding(&tx, project_id, id,
         target_step_id.as_deref().ok_or_else(storage_error)?)? }) } else { None };
+    let evidence_started = Instant::now();
     let (markdown, includes_history, evidence) = conversation_markdown_mode_for_origin(Some(&project), &tx, project_id, id, &text,
         replace, mode, target_step_id.as_deref(),investigation_id.as_deref(),request_origin,handoff_turn_id.as_deref())?;
+    let evidence_preparation_ms = elapsed_ms(evidence_started);
     if let Some(binding) = &progress_binding {
         let mut selected_result = false;
         for (_,execution,_,_) in &binding.completed {
@@ -638,20 +662,18 @@ fn prepare_guarded_mode(
         Some((session,grant_id,resources,history_policy,digest))
     } else { None };
     tx.commit().map_err(|_| storage_error())?;
-    let diagnostic = advisory::probe()?;
-    let identity = codex::chat_admission(&diagnostic, &model, &effort)?;
-    let scoped = if let Some((session,grant_id,resources,history_policy,digest))=scoped_manifest {
-        let provider = super::grants::ProviderBinding::verified(&diagnostic,&model,&effort,"auto")?;
-        Some(ScopedPrepared { session,grant_id,provider,resources,history_policy,evidence_digest:digest })
-    } else { None };
-    if let Some(scoped) = &scoped {
-        let standing = super::grants::validate(&scoped.session,id,&scoped.grant_id,&scoped.provider)?;
-        super::grants::check_prepared(&standing,&scoped.provider,mode.purpose(),
-            investigation_id.as_deref(),scoped.history_policy,&scoped.resources)?;
-    }
+    let (identity, scoped) = if let Some((session,grant_id,resources,history_policy,digest))=scoped_manifest {
+        let standing = super::grants::prepare_bound(&session,id,&grant_id,&model,&effort)?;
+        let provider = standing.scope.provider.clone();
+        super::grants::check_prepared(&standing,&provider,mode.purpose(),investigation_id.as_deref(),history_policy,&resources)?;
+        (None, Some(ScopedPrepared { session,grant_id,provider,resources,history_policy,evidence_digest:digest }))
+    } else {
+        let diagnostic = advisory::probe()?;
+        (Some(codex::chat_admission(&diagnostic, &model, &effort)?), None)
+    };
     let token = Uuid::new_v4();
     let preview = Preview { token, model: model.clone(), effort: effort.clone(), text: markdown.clone(), recipient: RECIPIENT,
-        includes_history, evidence: evidence.notices() };
+        includes_history, evidence: evidence.notices(), preparation_ms: elapsed_ms(started), evidence_preparation_ms };
     let mut state = CONTROL.lock().map_err(|_| storage_error())?;
     if state.closing { return Err(provider_error()); }
     state.grant = Some(Grant { token, project, project_id: project_id.into(), conversation_id: id.into(),
@@ -981,16 +1003,21 @@ fn start_guarded(
     let (grant, cancel, _active) = consume(&CONTROL, &project, project_id, id, token, consent, reload_disabled)?;
     emit(Progress::Waiting);
     let cancelled = || cancel.load(Ordering::Acquire);
-    let diagnostic = advisory::probe()?;
+    let admission_started = Instant::now();
+    let diagnostic = advisory::probe();
+    emit(Progress::Timing { phase: "admission", elapsed_ms: elapsed_ms(admission_started) });
     if cancelled() { return open(&project, project_id, id); }
-    if codex::chat_admission(&diagnostic, &grant.model, &grant.effort)? != grant.identity {
-        return Err(error("conversation_provider_identity", "The Codex harness or ChatGPT account changed. Review a fresh disclosure."));
-    }
+    let diagnostic = diagnostic?;
     if let Some(scoped) = &grant.scoped {
         let current = super::grants::ProviderBinding::verified(&diagnostic,&grant.model,&grant.effort,"auto")?;
         let standing = super::grants::validate(&scoped.session,id,&scoped.grant_id,&current)?;
+        if current != scoped.provider {
+            return Err(consent_required());
+        }
         super::grants::check_prepared(&standing,&current,grant.mode.purpose(),
             grant.planned_identity()?.as_ref().map(|(i,_,_)|i.as_str()),scoped.history_policy,&scoped.resources)?;
+    } else if Some(codex::chat_admission(&diagnostic, &grant.model, &grant.effort)?) != grant.identity {
+        return Err(error("conversation_provider_identity", "The Codex harness or ChatGPT account changed. Review a fresh disclosure."));
     }
     emit(Progress::Stage { stage: "subscription_admitted" });
     #[cfg(test)]
@@ -1006,6 +1033,7 @@ fn start_guarded(
 fn dispatch(grant: &Grant, command: &mut std::process::Command, cancelled: impl Fn() -> bool,
     emit: &mut impl FnMut(Progress), verified_summary_stream: bool, #[cfg(test)] live_diagnostics: bool,
 ) -> Result<ConversationDetail> {
+    let claim_started = Instant::now();
     {
         let state = CONTROL.lock().map_err(|_| storage_error())?;
         if state.closing || cancelled() {
@@ -1013,6 +1041,7 @@ fn dispatch(grant: &Grant, command: &mut std::process::Command, cancelled: impl 
         }
         claim(grant)?;
     }
+    emit(Progress::Timing { phase: "claim", elapsed_ms: elapsed_ms(claim_started) });
     let mut activity = vec![TraceActivity::ContextPinned { records: grant.evidence.pins.len() }];
     emit(Progress::Stage { stage: "context_saved" });
     emit(Progress::Activity { activity: activity[0].clone() });
@@ -1030,11 +1059,17 @@ fn dispatch(grant: &Grant, command: &mut std::process::Command, cancelled: impl 
     }
     emit(Progress::Stage { stage: "provider_starting" });
     let mut diagnostics = stream::Diagnostics::default();
-    #[cfg(test)]
     let started = Instant::now();
     let completed = stream::chat_text(command, grant.markdown.clone(), &mut || Ok(cancelled()), &mut |event| {
         let milestone = match event {
-            stream::Progress::Reviewing => TraceActivity::ProviderStarted,
+            stream::Progress::Connected => {
+                emit(Progress::Timing { phase: "first_provider_event", elapsed_ms: elapsed_ms(started) });
+                return;
+            }
+            stream::Progress::Reviewing => {
+                emit(Progress::Timing { phase: "provider_startup", elapsed_ms: elapsed_ms(started) });
+                TraceActivity::ProviderStarted
+            }
             stream::Progress::ResponseReceived => TraceActivity::ResponseReceived,
             _ => return,
         };
@@ -1083,10 +1118,16 @@ fn mark_stop(project: &Path, project_id: &str, id: &str, token: &str) -> Result<
 }
 
 pub(crate) fn stop(project: &Path, project_id: &str, id: &str, token: &str) -> Result<()> {
-    let state = CONTROL.lock().map_err(|_| storage_error())?;
+    let mut state = CONTROL.lock().map_err(|_| storage_error())?;
+    let token = Uuid::parse_str(token).ok();
+    if state.grant.as_ref().is_some_and(|grant|
+        grant.project == project && grant.project_id == project_id && grant.conversation_id == id && token == Some(grant.token)) {
+        state.grant = None;
+        return Ok(());
+    }
     let Some(run) = state.running.as_ref().filter(|run| {
         run.project == project && run.project_id == project_id && run.conversation_id == id &&
-        Uuid::parse_str(token).ok() == Some(run.token)
+        token == Some(run.token)
     }) else { return Err(error("conversation_turn_inactive", "This Codex turn is no longer active.")); };
     mark_stop(project, project_id, id, &run.token.to_string())?;
     run.cancel.store(true, Ordering::Release);
@@ -2905,9 +2946,53 @@ mod tests {
             conversation_id: chat.summary.id, expires: Instant::now() + GRANT_TTL,
             text, model: "synthetic".into(), effort: "low".into(),
             handoff_turn_id:None,
-            identity: ConversationIdentity { harness: "fixture".into(), account: [1; 32] },
+            identity: Some(ConversationIdentity { harness: "fixture".into(), account: [1; 32] }),
             markdown, evidence: context::EvidenceContext::default(), replace: false, mode: ReplyMode::Ask, plan_binding:None, step_binding:None, progress_binding:None, scoped:None, request_origin:RequestOrigin::Analyst,
         })
+    }
+
+    #[test]
+    fn bounded_history_matches_the_full_transcript_suffix() {
+        let (root, grant) = setup();
+        claim(&grant).unwrap();
+        let mut conn = connected(&grant.project, &grant.project_id).unwrap();
+        let tx = conn.transaction().unwrap();
+        for sequence in 2..=2401 {
+            let role = if sequence % 2 == 0 { "assistant" } else { "user" };
+            let body = format!("Record {sequence}\n{}", "history ".repeat(120));
+            tx.execute("INSERT INTO conversation_messages(id,conversation_id,turn_id,sequence,role,status,body,created_at)
+                VALUES(?1,?2,?3,?4,?5,'saved',?6,?7)",
+                params![Uuid::new_v4().to_string(), grant.conversation_id, grant.token.to_string(), sequence, role, body, now()]).unwrap();
+        }
+        tx.commit().unwrap();
+        let without_history = conversation_markdown(&conn, &grant.project_id, &grant.conversation_id, "Newest question", true).unwrap().0;
+        let (intro, latest) = without_history.split_once("## Latest user message").unwrap();
+        let notice = "Older conversation messages were omitted to fit the context limit.\n\n";
+        let mut samples = Vec::new();
+        for _ in 0..7 {
+            let before = Instant::now();
+            let transcript = detail(&conn, summary(&conn, &grant.project_id, &grant.conversation_id).unwrap()).unwrap();
+            let mut expected_size = without_history.len() + notice.len();
+            let mut suffix = Vec::new();
+            for message in transcript.messages.iter().rev() {
+                let role = if matches!(message.role, MessageRole::User) { "User" } else { "Assistant" };
+                let block = format!("## {role}\n\n    {}\n\n", message.text.replace('\n', "\n    "));
+                if expected_size + block.len() > CONTEXT_BYTES { break; }
+                expected_size += block.len();
+                suffix.push(block);
+            }
+            suffix.reverse();
+            let expected = format!("{intro}{notice}{}## Latest user message{latest}", suffix.concat());
+            let before = before.elapsed();
+            let after = Instant::now();
+            let (actual, has_history, _) = conversation_markdown(&conn, &grant.project_id, &grant.conversation_id, "Newest question", false).unwrap();
+            samples.push((before.as_secs_f64() * 1000.0, after.elapsed().as_secs_f64() * 1000.0));
+            assert!(has_history && actual.len() <= CONTEXT_BYTES);
+            assert_eq!(actual, expected);
+        }
+        println!("Chat history full versus bounded (ms): {samples:?}");
+        drop(conn);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -3366,7 +3451,7 @@ mod tests {
                         assert_eq!(saved.messages.last().unwrap().text, text);
                         published = true;
                     }
-                    Progress::Waiting | Progress::Activity { .. } => {}
+                    Progress::Waiting | Progress::Activity { .. } | Progress::Timing { .. } => {}
                 }
             }, false, false).unwrap();
             assert!(published);
