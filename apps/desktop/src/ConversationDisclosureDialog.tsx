@@ -3,7 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { History, MessageSquare, Paperclip, Send } from 'lucide-react';
 import { contextKey, contextKinds, contextNotices, type ContextOption } from './chatContext';
 import { DEFAULT_CHAT_EFFORT, effortLabel, type ChatConfiguration } from './aiProvidersStatus';
-import { conversationError, type TurnDisclosure } from './conversations';
+import { conversationError, recordChatTiming, type TurnDisclosure } from './conversations';
 import { AuthorizationCheckbox, AuthorizationDetails } from './ConversationScope';
 import { Button } from './components/ui/button';
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogHeader, DialogTitle } from './components/ui/dialog';
@@ -55,6 +55,8 @@ export function ConversationDisclosureDialog({ projectId, id, investigationId, q
     invoke<TurnDisclosure>(command, args)
       .then(disclosure => {
         if (!current) return;
+        recordChatTiming('preparation', disclosure.preparation_ms);
+        recordChatTiming('evidence_preparation', disclosure.evidence_preparation_ms);
         if (disclosure.model !== model || (disclosure.effort ?? DEFAULT_CHAT_EFFORT) !== effort) {
           setFailure({ message: 'The prepared model or effort differs from the selected settings.' });
           return;

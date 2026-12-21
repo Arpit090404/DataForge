@@ -198,6 +198,8 @@ let lastMentionEvidenceIds: string[] = [];
 const turnSnapshots = new Map<string, ContextOption[]>();
 let stopped = false;
 let finish: (() => void) | undefined;
+let finishSendPreparation: (() => void) | undefined;
+let beginProviderTurn: (() => void) | undefined;
 let dispatches = 0;
 let chartSaved: Record<string, unknown> | null = null;
 let clipboardText = '';
@@ -619,6 +621,7 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
       }
       case 'prepare_conversation_turn_v2':
       case 'prepare_conversation_turn_v1': {
+        if (fixtureMode.has('send-responsive')) await new Promise<void>(resolve => { finishSendPreparation = resolve; });
         if (handoffMode) {
           if (handoffScoped || args?.id !== id || args?.handoffTurnId !== handoffTurnId || args?.text !== handoffQuestion || args?.mode !== 'analyze') throw Error('Wrong exact handoff request');
           handoffPreparations++;
@@ -704,8 +707,9 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
           emit({ kind: 'stage', stage: 'context_saved' });
           if (lifecycleMode) await new Promise(resolve => setTimeout(resolve, 120));
           emit({ kind: 'stage', stage: 'provider_starting' });
+          if (fixtureMode.has('send-responsive')) await new Promise<void>(resolve => { beginProviderTurn = resolve; });
+          checkpoint({ kind: 'provider_started' });
           if (fixtureMode.has('trace')) {
-            checkpoint({ kind: 'provider_started' });
             await new Promise(resolve => setTimeout(resolve, 130));
             checkpoint({ kind: 'response_received' });
           }
@@ -1073,6 +1077,59 @@ if (fixtureMode.has('verify')) {
       await waitFor('reopened title', () => titleIs('My regional report'));
       return;
     }
+    if (fixtureMode.has('send-responsive')) {
+      const composer = await waitFor('responsive composer', () => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]'));
+      const bubble = () => [...document.querySelectorAll<HTMLElement>('.chat-message[data-role="user"]')]
+        .find(message => message.querySelector('.chat-message-body')?.textContent === question);
+      const count = () => [...document.querySelectorAll('.chat-message[data-role="user"]')]
+        .filter(message => message.querySelector('.chat-message-body')?.textContent === question).length;
+      const send = async () => {
+        const submit = await waitFor('Send enabled', () => !button('Send to Codex')?.disabled && button('Send to Codex'));
+        submit.click();
+        submit.click();
+        const preparing = await waitFor('immediate message before preparation completes', bubble);
+        check(preparing.dataset.messageState === 'preparing' && count() === 1 && dispatches === 0,
+          'Early message was dispatched, persisted, or duplicated');
+        return preparing;
+      };
+      const releasePreparation = async () => {
+        const release = await waitFor('held host preparation', () => finishSendPreparation);
+        finishSendPreparation = undefined;
+        release();
+      };
+      type(composer, question);
+      await send();
+      await waitFor('held first preparation', () => finishSendPreparation);
+      (await waitFor('Cancel preparation action', () => button('Cancel preparation'))).click();
+      await releasePreparation();
+      await waitFor('restored unsent question', () => !bubble() && composer.value === question);
+      check(messages.every(message => message.text !== question) && dispatches === 0, 'Cancelled preparation persisted or dispatched');
+
+      await send();
+      await releasePreparation();
+      await waitFor('exact review', () => document.querySelector('pre[aria-label="Message to send"]'));
+      (await waitFor('Cancel exact review', () => button('Cancel'))).click();
+      await waitFor('restored question after review dismissal', () => !bubble() && composer.value === question);
+      check(messages.every(message => message.text !== question) && dispatches === 0, 'Dismissed review persisted or dispatched');
+
+      const early = await send();
+      await releasePreparation();
+      await waitFor('new exact review', () => document.querySelector('pre[aria-label="Message to send"]'));
+      document.querySelectorAll<HTMLElement>(checkboxSelector).forEach(box => box.click());
+      (await waitFor('Authorize and send', () => !button('Authorize and send')?.disabled && button('Authorize and send'))).click();
+      const begin = await waitFor('provider startup gate', () => beginProviderTurn);
+      await waitFor('preparing through provider startup', () => document.querySelector('[data-slot="chat-turn-trace"][data-state="preparing"]'));
+      check(early.isConnected && count() === 1 && !document.querySelector('[data-slot="chat-turn-trace"][data-state="working"]'),
+        'Provider startup appeared as active work or remounted the message');
+      begin();
+      await waitFor('working after actual provider event', () => document.querySelector('[data-slot="chat-turn-trace"][data-state="working"]'));
+      (await waitFor('synthetic result completion', () => finish))();
+      await waitFor('saved turn', () => document.querySelector('[data-slot="chat-turn-trace"][data-state="completed"]'));
+      check(early.isConnected && count() === 1 && Number(dispatches) === 1 &&
+        messages.filter(message => message.role === 'user' && message.text === question).length === 1,
+        'Claim or publication replaced or duplicated the optimistic message');
+      return;
+    }
     if (lifecycleMode) {
       const composer = await waitFor('lifecycle composer', () => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]'));
       await waitFor('lifecycle context', () => button('Remove Forecast cell') && button('Conversation sources, 1 selected'));
@@ -1089,18 +1146,20 @@ if (fixtureMode.has('verify')) {
         const action = button(mode === 'Investigate' ? 'Review plan disclosure' : 'Send to Codex');
         return action && !action.disabled && action;
       })).click();
-      await waitFor('lifecycle disclosure', () => document.querySelector('pre[aria-label="Message to send"]'));
-      check(composer.value === exactDisplay && !dispatches, 'Disclosure preparation cleared or sent the draft');
-      document.querySelectorAll<HTMLElement>(checkboxSelector).forEach(box => box.click());
-      (await waitFor('lifecycle authorization', () => !button('Authorize and send')?.disabled && button('Authorize and send'))).click();
-      const optimistic = await waitFor('optimistic exact bubble', () => {
+      const optimistic = await waitFor('immediate optimistic bubble', () => {
         const user = [...document.querySelectorAll<HTMLElement>('.chat-message[data-role="user"]')].at(-1);
         return user?.querySelector('.chat-message-body')?.textContent === exactDisplay && user;
       });
-      check(composer.value === '' && optimistic.dataset.messageState === 'pending' &&
+      check(optimistic.dataset.messageState === 'preparing' && !dispatches, 'Send did not display an unsaved message before authorization');
+      await waitFor('lifecycle disclosure', () => document.querySelector('pre[aria-label="Message to send"]'));
+      check(optimistic.isConnected && !dispatches, 'Disclosure preparation replaced or sent the pending message');
+      document.querySelectorAll<HTMLElement>(checkboxSelector).forEach(box => box.click());
+      (await waitFor('lifecycle authorization', () => !button('Authorize and send')?.disabled && button('Authorize and send'))).click();
+      await waitFor('authorized message reconciliation', () => composer.value === '' && optimistic.dataset.messageState === 'pending');
+      check(optimistic.isConnected && composer.value === '' && optimistic.dataset.messageState === 'pending' &&
         optimistic.querySelector('.chat-inline-mention')?.getAttribute('data-resource-id') === mentionIds[0],
         'Accepted submission did not clear the composer or preserve optimistic mention identity');
-      await waitFor('sending lifecycle state', () => document.querySelector('[data-slot="chat-turn-trace"][data-state="sending"]'));
+      await waitFor('preparing lifecycle state', () => document.querySelector('[data-slot="chat-turn-trace"][data-state="preparing"]'));
       if (fixtureMode.has('preflight-failed')) {
         await waitFor('preclaim failure recovery', () => composer.value === exactDisplay &&
           document.body.textContent?.includes('Subscription admission failed before dispatch'));
@@ -1109,7 +1168,7 @@ if (fixtureMode.has('verify')) {
           'Preclaim failure lost draft, attachment, or mention identity');
         return;
       }
-      await waitFor('processing lifecycle state', () => document.querySelector('[data-slot="chat-turn-trace"][data-state="processing"]'));
+      await waitFor('working lifecycle state', () => document.querySelector('[data-slot="chat-turn-trace"][data-state="working"]'));
       if (fixtureMode.has('trace')) {
         const live = await waitFor('received response checkpoint', () => document.querySelector('[data-trace-kind="response_received"]'));
         const trace = live.closest('[data-slot="chat-turn-trace"]')!;
@@ -1183,10 +1242,10 @@ if (fixtureMode.has('verify')) {
         document.querySelectorAll<HTMLElement>(checkboxSelector).forEach(box => box.click());
         (await waitFor('lifecycle regenerate authorization', () => !button('Authorize and send')?.disabled && button('Authorize and send'))).click();
         await waitFor('lifecycle regenerated processing', () => dispatches === 2 &&
-          document.querySelector('[data-slot="chat-turn-trace"][data-state="processing"]'));
+          document.querySelector('[data-slot="chat-turn-trace"][data-state="working"]'));
         finish?.();
         await waitFor('lifecycle regenerated answer', () => messages.filter(message => message.role === 'assistant').length === 2 &&
-          !document.querySelector('[data-slot="chat-turn-trace"][data-state="processing"]'));
+          !document.querySelector('[data-slot="chat-turn-trace"][data-state="working"]'));
         check(messages.some(message => message.id === originalAnswer.id && message.text === originalAnswer.text) &&
           document.querySelectorAll('.chat-message[data-role="user"]').length === originalUserCount + 2,
           'Regeneration replaced history or duplicated optimistic messages');
@@ -1228,7 +1287,7 @@ if (fixtureMode.has('verify')) {
         composer.value === draft, 'Sidebar action consumed or impersonated the composer draft');
       document.querySelectorAll<HTMLElement>(checkboxSelector).forEach(box => box.click());
       (await waitFor('sidebar lifecycle authorization', () => !button('Authorize and send')?.disabled && button('Authorize and send'))).click();
-      await waitFor('genuine sidebar activity', () => document.querySelector('[data-slot="chat-turn-trace"][data-origin="plan_tool"][data-state="processing"]'));
+      await waitFor('genuine sidebar activity', () => document.querySelector('[data-slot="chat-turn-trace"][data-origin="plan_tool"][data-state="working"]'));
       check(composer.value === draft && messages.filter(message => message.role === 'user').length === priorUsers &&
         document.querySelectorAll('.chat-message[data-role="user"]').length === priorUsers &&
         document.body.textContent?.includes('Operation suggestion requested'),
@@ -1329,15 +1388,36 @@ if (fixtureMode.has('verify')) {
         await waitFor('standing grant', () => button('Conversation authorization: Authorized · 20 left'));
         check(dispatches === 0, 'Pre-authorization dispatched inference');
         const composer = await waitFor('composer', () => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]'));
-        for (const question of ['Inspect revenue.', 'Compare revenue categories.']) {
+        const measure = fixtureMode.has('timing');
+        const samples: Array<{ domMs: number; twoFrameMs: number }> = [];
+        const questions = measure ? Array.from({ length: 12 }, (_, i) => `Inspect revenue ${i + 1}.`)
+          : ['Inspect revenue.', 'Compare revenue categories.'];
+        for (const question of questions) {
           const next = scopedPreparations + 1;
           type(composer, question);
-          (await waitFor('send with existing scope', () => !button('Send to Codex')?.disabled && button('Send to Codex'))).click();
+          const send = await waitFor('send with existing scope', () => !button('Send to Codex')?.disabled && button('Send to Codex'));
+          if (measure) {
+            const sample = new Promise<{ domMs: number; twoFrameMs: number }>((resolve, reject) => {
+              const started = performance.now();
+              const observer = new MutationObserver(() => {
+                if (![...document.querySelectorAll('[data-role="user"]')].some(bubble => bubble.textContent?.includes(question))) return;
+                observer.disconnect();
+                clearTimeout(timeout);
+                const domMs = performance.now() - started;
+                requestAnimationFrame(() => requestAnimationFrame(() => resolve({ domMs, twoFrameMs: performance.now() - started })));
+              });
+              const timeout = window.setTimeout(() => { observer.disconnect(); reject(Error('Message did not reach the DOM')); }, 3000);
+              observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+            });
+            send.click();
+            samples.push(await sample);
+          } else send.click();
           await waitFor('direct dispatch', () => dispatches === next && !!finish);
           check(!scopeReviewShown() && !document.querySelector('pre[aria-label="Message to send"]'), 'Pre-authorization reopened consent');
           finish?.();
           await waitFor('claim settled', () => button(`Conversation authorization: Authorized · ${20 - next} left`) && !composer.readOnly);
         }
+        if (measure) document.documentElement.dataset.sendTiming = JSON.stringify(samples);
         return;
       }
       if (fixtureMode.has('scope-chat') && !fixtureMode.has('scope-race') && !fixtureMode.has('scope-admission') && !fixtureMode.has('scope-expired')) {
@@ -2516,7 +2596,7 @@ if (fixtureMode.has('verify')) {
     }
     check(composer.value === '', 'Composer did not clear after authorization');
     check(document.querySelector('[data-slot="chat-turn-trace"] button[aria-expanded="true"]'), 'Active trace is not expanded');
-    if (!fixtureMode.has('preflight')) await waitFor('host processing checkpoint', () => document.body.textContent?.includes('Starting Codex'));
+    if (!fixtureMode.has('preflight')) await waitFor('provider turn started', () => document.querySelector('[data-slot="chat-turn-trace"][data-state="working"]'));
     if (!fixtureMode.has('preflight')) check(messages.length === 1, 'Claimed question was not persisted');
     if (fixtureMode.has('cancel') || fixtureMode.has('preflight')) {
       (await waitFor('stop', () => button('Stop reply'))).click();

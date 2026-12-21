@@ -12,7 +12,7 @@ import { CompleteInvestigation, InvestigationPlan, InvestigationRecommendation, 
 import { planRequestLabel, type PlanRequestState, type PlanToolAction } from './PlanTool';
 import { ChatTurnContext } from './ChatTurnContext';
 import { contextKey, useChatContext, usePersistentChatContext, type ContextOption } from './chatContext';
-import { conversationError, conversationErrorCode, type TurnDisclosure } from './conversations';
+import { conversationError, conversationErrorCode, recordChatTiming, type TurnDisclosure } from './conversations';
 import type { Conversations, ConversationMessage, ConversationSummary, ConversationTurn } from './conversations';
 import { ConversationDisclosureDialog, type DisclosureMode } from './ConversationDisclosureDialog';
 import { ConversationScopeDialog, ConversationScopeIndicator, type ScopeStatus } from './ConversationScope';
@@ -28,6 +28,7 @@ import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTi
 import { Input } from './components/ui/input';
 import { Item, ItemActions, ItemContent, ItemDescription } from './components/ui/item';
 import { ChoiceSelect } from './components/ui/select';
+import { Spinner } from './components/ui/spinner';
 import { InputGroup, InputGroupAddon, InputGroupButton } from './components/ui/prompt-input/input-group';
 import { Bubble, BubbleContent } from './components/ui/bubble';
 import { Message, MessageContent, MessageFooter } from './components/ui/message';
@@ -38,8 +39,10 @@ import { TurnActivityTrace, type SavedRationale } from './ChatTurnTrace';
 
 type ChatActions = Conversations & { start: () => void };
 type OutboundDraft = { id: string; investigationId?: string; question: string; mode: DisclosureMode;
-  targetStepId?: string; regenerateFrom?: string; originalDraft?: string; handoffTurnId?: string; requestOrigin?: 'analyst' | 'plan_tool' };
+  targetStepId?: string; regenerateFrom?: string; originalDraft?: string; handoffTurnId?: string; requestOrigin?: 'analyst' | 'plan_tool';
+  presentationId?: string };
 type OutboundRequest = OutboundDraft & { configuration: ChatConfiguration; modelLabel: string };
+type PendingSend = { token: string; question: string; attachments: string[]; mode: DisclosureMode; startedAt: number; sentAt: number };
 type Edit = { kind: 'rename' | 'delete'; item: ConversationSummary };
 const chatModes = [
   { value: 'ask', label: 'Ask' },
@@ -81,7 +84,9 @@ function MessageActions({ text, createdAt, user, canEdit, canRegenerate, onEdit,
     <time dateTime={createdAt} title={new Date(createdAt).toLocaleString()}>
       {new Date(createdAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}
     </time>
-    {pendingLabel && <span role="status">{pendingLabel}</span>}
+    {pendingLabel && <span role="status" className="inline-flex items-center gap-1">
+      {pendingLabel === 'Preparing' && <Spinner aria-hidden="true" className="motion-reduce:animate-none"/>}{pendingLabel}
+    </span>}
     <span className="chat-message-actions">
       <MessageAction label={copyFailed ? 'Copy failed' : copied ? 'Copied' : 'Copy message'} onClick={() => void copy()}>
         {copied ? <Check aria-hidden="true"/> : <Copy aria-hidden="true"/>}
@@ -323,6 +328,9 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
   const scopeBusy = useRef(false);
   const [exactNext, setExactNext] = useState(false);
   const [preparing, setPreparing] = useState(false);
+  const [pendingSend, setPendingSend] = useState<PendingSend | null>(null);
+  const pendingSendRef = useRef<PendingSend | null>(null);
+  const presentationIds = useRef(new Map<string, string>());
   const [trackedPlanAction, setTrackedPlanAction] = useState<number>();
   const planReplyToken = useRef<string | undefined>(undefined);
   const requestPreparation = useRef<symbol | null>(null);
@@ -352,7 +360,7 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
   const promptActions = useRef<HTMLButtonElement>(null);
   const priorReply = useRef(false);
   const reply = chat.reply;
-  const optimistic = chat.localSubmission ?? (reply?.origin === 'analyst' ? reply : null);
+  const optimistic = chat.localSubmission ?? (reply?.origin === 'analyst' ? reply : pendingSend);
   const rationaleByTurn = useMemo(() => {
     const result = new Map<string, SavedRationale[]>();
     function add(turnId: string, rationale: SavedRationale) {
@@ -388,7 +396,7 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
       created_at: new Date(optimistic.startedAt).toISOString(), citations: [],
     });
     return buildChatTimeline(messages, turns, plans.entries, proposals.items);
-  }, [active?.messages, active?.turns, active?.id, reply?.token, chat.localSubmission, plans.entries, proposals.items]);
+  }, [active?.messages, active?.turns, active?.id, reply?.token, chat.localSubmission, pendingSend, plans.entries, proposals.items]);
   const activeIdentity = useRef(`${active?.project_id}:${active?.id}`);
   activeIdentity.current = `${active?.project_id}:${active?.id}`;
   const identity = activeIdentity.current;
@@ -417,15 +425,56 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
     return () => window.clearTimeout(timer);
   }, [identity, scopeStatus]);
 
+  function clearPendingSend(id?: string) {
+    if (id && pendingSendRef.current?.token !== id) return;
+    pendingSendRef.current = null;
+    setPendingSend(null);
+  }
+
+  function submitRequest(draft: OutboundDraft) {
+    if (pendingSendRef.current || requestPreparation.current || scopeBusy.current || disclosure || consentRequest) return;
+    const request = captureRequest(draft);
+    if (!request) return;
+    const pending = { token: crypto.randomUUID(), question: request.question, mode: request.mode, startedAt: Date.now(), sentAt: performance.now(),
+      attachments: allContextItems.map(item => item.label) };
+    pendingSendRef.current = pending;
+    followBottom.current = true;
+    setPendingSend(pending);
+    void beginRequest({ ...request, presentationId: pending.token });
+  }
+
+  useLayoutEffect(() => {
+    if (pendingSend) recordChatTiming('send_to_dom', performance.now() - pendingSend.sentAt);
+  }, [pendingSend]);
+
+  function reconcilePresentation(request: OutboundRequest, token?: string) {
+    if (!request.presentationId || pendingSendRef.current?.token !== request.presentationId) return;
+    if (token) presentationIds.current.set(token, request.presentationId);
+    clearPendingSend(request.presentationId);
+  }
+
+  function cancelPreparation() {
+    requestPreparation.current = null;
+    currentConsent.current = null;
+    setPreparing(false);
+    clearPendingSend();
+    setConsentRequest(null);
+    setDisclosure(null);
+    setAuthorizationReason(undefined);
+    setAuthorizationOpen(false);
+    setReuseReviewedGrant(false);
+  }
+
   async function beginRequest(draft: OutboundDraft | OutboundRequest, authorized?: ScopeStatus) {
     const request = 'configuration' in draft ? draft : captureRequest(draft);
     if (!request) return;
     const expected = `${active?.project_id}:${request.id}`;
     if (!active || activeIdentity.current !== expected || chat.pending || reply || requestPreparation.current ||
-      scopeBusy.current && !authorized) return;
+      scopeBusy.current && !authorized || request.presentationId && pendingSendRef.current?.token !== request.presentationId) return;
     const preparation = Symbol();
     const planned = request.mode !== 'ask' && request.mode !== 'analyze';
     const currentPreparation = () => activeIdentity.current === expected && requestPreparation.current === preparation &&
+      (!request.presentationId || pendingSendRef.current?.token === request.presentationId) &&
       (!planned || currentPlanBinding.current === planBinding);
     requestPreparation.current = preparation;
     setPreparing(true);
@@ -453,24 +502,34 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
         requestOrigin: request.requestOrigin ?? 'analyst',
       });
       if (!currentPreparation()) return;
+      recordChatTiming('preparation', prepared.preparation_ms);
+      recordChatTiming('evidence_preparation', prepared.evidence_preparation_ms);
       if (prepared.model !== request.configuration.model || (prepared.effort ?? DEFAULT_CHAT_EFFORT) !== request.configuration.effort) {
+        reconcilePresentation(request);
         setContextError('Codex prepared different settings. Review the current model and effort before sending.'); return;
       }
       if (chat.startReply(request.id, request.question, prepared, false,
         (prepared.evidence ?? []).map(evidence => allContextItems.find(item => contextKey(item.selection) === contextKey(evidence.selection))?.label ?? evidence.selection.kind),
         request.originalDraft ?? (request.regenerateFrom ? '' : request.question), context.refresh, true,
         request.requestOrigin, request.mode, !!request.handoffTurnId)) {
+        reconcilePresentation(request, prepared.token);
         if (request.requestOrigin !== 'plan_tool') followBottom.current = true;
         setHiddenDraftToken(prepared.token);
         void refreshScope();
-      } else setContextError('The conversation or draft changed. Send again from the current conversation.');
+      } else {
+        reconcilePresentation(request);
+        setContextError('The conversation or draft changed. Send again from the current conversation.');
+      }
     } catch (cause) {
       if (!currentPreparation()) return;
       const code = conversationErrorCode(cause);
       if (code?.startsWith('conversation_grant_')) {
         void refreshScope(); setConsentRequest(request);
         setAuthorizationReason(conversationError(cause));
-      } else setContextError(`${conversationError(cause)} Your draft and attachments are still available.`);
+      } else {
+        reconcilePresentation(request);
+        setContextError(`${conversationError(cause)} Your draft and attachments are still available.`);
+      }
     } finally {
       if (requestPreparation.current === preparation) { requestPreparation.current = null; setPreparing(false); }
     }
@@ -567,10 +626,12 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
   useLayoutEffect(() => {
     requestPreparation.current = null;
     setPreparing(false);
+    clearPendingSend();
     setDisclosure(current => current && !current.regenerateFrom ? null : current);
     setConsentRequest(null);
   }, [mode]);
   useLayoutEffect(() => {
+    if (pendingSendRef.current?.mode === 'plan') clearPendingSend();
     setDisclosure(current => {
       if (!current) return null;
       if (current.mode !== 'ask' && current.mode !== 'analyze') {
@@ -583,6 +644,7 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
   useLayoutEffect(() => {
     requestPreparation.current = null;
     setPreparing(false);
+    clearPendingSend();
     setDisclosure(null);
     setConsentRequest(current => current?.question.trim() ? null : current);
     setAnalysisRecovery(undefined);
@@ -694,10 +756,12 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
   }, [active?.id, empty]);
   useLayoutEffect(() => {
     if (followBottom.current) scrollToLatest();
-  }, [active?.messages.length, replyToken, chat.localSubmission?.token, proposals.items, plans.entries.length]);
+  }, [active?.messages.length, replyToken, pendingSend?.token, chat.localSubmission?.token, proposals.items, plans.entries.length]);
   useLayoutEffect(() => {
     requestPreparation.current = null;
     setPreparing(false);
+    clearPendingSend();
+    presentationIds.current.clear();
     setDisclosure(null);
     setConsentRequest(null);
     setExactNext(false);
@@ -788,7 +852,7 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
     if (request) setDisclosure(request);
   }
 
-  const canSave = !chat.pending && !reply && !preparing && !!chat.draft.trim();
+  const canSave = !chat.pending && !reply && !preparing && !pendingSend && !!chat.draft.trim();
   const hasDatasetContext = allContextItems.some(item => item.selection.kind === 'dataset') || datasetMentions(chat.draft).length > 0;
   const canSend = canSave && configurationReady && context.ready && persistent.ready && !persistent.busy &&
     (mode === 'ask' || mode === 'analyze' && hasDatasetContext);
@@ -834,8 +898,10 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
       contextItems={allContextItems}
       onClose={() => closeAuthorization(false)}
       onAuthorize={(grant, reloadOff) => {
+        if (disclosure.presentationId && pendingSendRef.current?.token !== disclosure.presentationId) return;
         const isPlanned = disclosure.mode !== 'ask' && disclosure.mode !== 'analyze';
         if (isPlanned && (!activePlan || disclosure.investigationId !== activePlan.investigation_id)) {
+          reconcilePresentation(disclosure);
           setDisclosure(null);
           setContextError('The active investigation changed. Review a fresh disclosure.');
           return;
@@ -844,11 +910,13 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
           (grant.evidence ?? []).map(evidence => allContextItems.find(item => contextKey(item.selection) === contextKey(evidence.selection))?.label ?? evidence.selection.kind),
           disclosure.originalDraft ?? (disclosure.regenerateFrom ? '' : disclosure.question), context.refresh, false,
           disclosure.requestOrigin, disclosure.mode, !!disclosure.handoffTurnId)) {
+          reconcilePresentation(disclosure, grant.token);
           if (disclosure.requestOrigin !== 'plan_tool') followBottom.current = true;
           setHiddenDraftToken(grant.token);
           setDisclosure(null);
           setAuthorizationOpen(false);
         } else {
+          reconcilePresentation(disclosure);
           setDisclosure(null);
           setContextError('The conversation or draft changed. Review a fresh disclosure.');
         }
@@ -893,7 +961,8 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
     if (open) {
       void refreshScope();
       selectAuthorizationScope(exactNext ? 'request' : 'conversation');
-    } else { setConsentRequest(null); setDisclosure(null); setAuthorizationReason(undefined); setReuseReviewedGrant(false); }
+    } else if (pendingSendRef.current) cancelPreparation();
+    else { setConsentRequest(null); setDisclosure(null); setAuthorizationReason(undefined); setReuseReviewedGrant(false); }
     setAuthorizationOpen(open);
   }
   return <section className="chat-workspace" aria-labelledby="chat-title">
@@ -946,10 +1015,11 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
                 const pending = optimistic?.token === message.turn_id ? optimistic : null;
                 const synthesis = user ? undefined : synthesisByTurn.get(message.turn_id);
                 const response = <ChatResponse message={message} projectId={active.project_id} conversationId={active.id} onNavigate={onNavigateEvidence}/>;
-                const itemId = user ? `user-${message.turn_id}` : message.id;
+                const preparingBubble = user && pendingSend?.token === message.turn_id;
+                const itemId = user ? `user-${presentationIds.current.get(message.turn_id) ?? message.turn_id}` : message.id;
                 return <MessageScrollerItem key={itemId} messageId={itemId} data-response-turn={!user ? message.turn_id : undefined}>
                   <Message align={user ? 'end' : 'start'} className="chat-message" data-role={message.role}
-                    data-message-state={unsaved ? 'pending' : turn?.status} data-arrival={arriving.current.responses.has(message.id) ? 'response' : undefined}>
+                    data-message-state={preparingBubble ? 'preparing' : unsaved ? 'pending' : turn?.status} data-arrival={arriving.current.responses.has(message.id) ? 'response' : undefined}>
                     <MessageContent>
                       {user && <ChatTurnContext projectId={active.project_id} conversationId={active.id}
                         turnId={message.turn_id} pendingOnly={unsaved} localOnly={turn?.status === 'local_only' || chat.localSubmission?.token === message.turn_id}
@@ -967,7 +1037,8 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
                         {response}
                       </SynthesisReview> : response}
                       <MessageActions text={user ? visibleMentionText(message.text) : message.text} createdAt={message.created_at} user={user}
-                        pendingLabel={unsaved && chat.localSubmission?.token === message.turn_id ? 'Saving' : undefined}
+                        pendingLabel={preparingBubble ? hasAuthorizationReview ? 'Awaiting authorization' : 'Preparing'
+                          : unsaved && chat.localSubmission?.token === message.turn_id ? 'Saving' : undefined}
                         canEdit={!chat.pending && !reply && !chat.draft} canRegenerate={synthesis || !active.messages.some(item => item.role === 'user' && item.turn_id === message.turn_id)
                           ? undefined : !chat.pending && !reply && !chat.draft && context.ready}
                         onEdit={() => { chat.setDraft(message.text); composer.current?.focus(); }}
@@ -1040,14 +1111,14 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
         event.preventDefault();
         if (mode === 'investigate' && canSave && plans.ready && !plans.error) {
           if (activePlan && configurationReady && !activePlanExhausted && context.ready && persistent.ready && !persistent.busy) {
-            void beginRequest({ id: active.id, investigationId: activePlan.investigation_id, question: chat.draft, mode: 'plan' });
+            submitRequest({ id: active.id, investigationId: activePlan.investigation_id, question: chat.draft, mode: 'plan' });
           } else if (!activePlan) {
             followBottom.current = true;
             chat.createPlan(active.id, chat.draft, () => { context.refresh(); plans.refresh(); }, cause => setContextError(conversationError(cause)),
               (context.value?.selected ?? []).map(item => item.label));
           }
         } else if (canSend) {
-          void beginRequest({ id: active.id, question: chat.draft, mode });
+          submitRequest({ id: active.id, question: chat.draft, mode });
         }
       }}>
         {chat.replyError && <p className="inline-error" role="alert">{chat.replyError.message}</p>}
@@ -1144,7 +1215,10 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
                 void invoke('revoke_conversation_scope_v1', { projectId: active.project_id, id: active.id, grantId: scopeStatus.id })
                   .then(() => void refreshScope(), cause => setContextError(conversationError(cause))); }}/>
             {reply ? <InputGroupButton ref={stopButton} size="icon-sm" className="chat-composer-circle" variant="default" aria-label={reply.stopping ? 'Stopping…' : 'Stop reply'}
-              title="Stop reply" disabled={!reply.ready || reply.stopping} onClick={() => void chat.stopReply()}>
+              title="Stop reply" disabled={reply.stopping} onClick={() => void chat.stopReply()}>
+              <Square aria-hidden="true"/>
+            </InputGroupButton> : pendingSend ? <InputGroupButton size="icon-sm" className="chat-composer-circle" type="button" variant="default"
+              aria-label="Cancel preparation" title="Cancel preparation" onClick={() => { cancelPreparation(); composer.current?.focus(); }}>
               <Square aria-hidden="true"/>
             </InputGroupButton> : <InputGroupButton size="icon-sm" className="chat-composer-circle" type="submit" variant="default" aria-label={mode === 'investigate' ? activePlan ? 'Review plan disclosure' : 'Start investigation' : 'Send to Codex'}
               title={mode === 'investigate' ? activePlan ? 'Review plan disclosure' : 'Start local investigation' : 'Review and send to Codex'} disabled={mode === 'investigate' ? !canSave || !plans.ready || !!plans.error || plans.busy || activePlanExhausted || !!activePlan && (!configurationReady || !context.ready || !persistent.ready || persistent.busy) : !canSend}>

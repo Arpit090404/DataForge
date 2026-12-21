@@ -61,6 +61,87 @@ function authorizationFixture() {
   return methods;
 }
 
+function sendTimingFixture(projectPath, nativeInvoke, auth) {
+  const api = window.__TAURI_INTERNALS__;
+  const state = window.sendFixture = { mode: 'hold', starts: 0, prepares: 0, scopeChecks: 0 };
+  const response = (args) => ({
+    token: crypto.randomUUID(), model: args.model, effort: args.effort, text: args.text,
+    recipient: 'Local fixture', includes_history: false, evidence: [], expires_in_seconds: 300,
+  });
+  const methods = {
+    ...auth,
+    'plugin:dialog|open': () => projectPath,
+    get_conversation_scope_v1: () => {
+      state.scopeChecks++;
+      return state.mode === 'review' ? null : {
+        id: 'standing', status: 'active', remaining: 20, model: 'fixture-model', effort: 'low',
+        expires_at: new Date(Date.now() + 300000).toISOString(), request_limit: 20,
+        purposes: ['ask', 'analyze'], history_policy: 'bounded_conversation', resources: [],
+      };
+    },
+    prepare_scoped_conversation_turn_v1: (args) => {
+      state.prepares++;
+      state.prepareEntered = performance.now();
+      if (state.mode !== 'hold') {
+        state.question = args.text;
+        return response(args);
+      }
+      return new Promise((resolve, reject) => {
+        state.releasePrepare = () => {
+          state.releasePrepare = null;
+          reject({ code: 'fixture_prepare_failure', message: 'Fixture preparation failed' });
+        };
+      });
+    },
+    prepare_conversation_turn_v1: response,
+    start_conversation_turn_v1: async ({ projectId, id, token, events }) => {
+      state.starts++;
+      state.admissionEntered = performance.now();
+      const callback = typeof events === 'string' ? Number(events.split(':').at(-1)) : events.id;
+      let index = 0;
+      const emit = message => api.runCallback(callback, { index: index++, message });
+      emit({ kind: 'waiting' });
+      // Explicit fixture gates stand in for asynchronous host stages without inference.
+      await new Promise(resolve => { state.releaseAdmission = resolve; });
+      state.admissionReleased = performance.now();
+      emit({ kind: 'stage', stage: 'subscription_admitted' });
+      emit({ kind: 'stage', stage: 'provider_starting' });
+      await new Promise(resolve => { state.releaseProvider = resolve; });
+      state.providerEvent = performance.now();
+      emit({ kind: 'activity', activity: { kind: 'provider_started' } });
+      await new Promise(resolve => { state.releaseFinish = resolve; });
+      api.runCallback(callback, { index, end: true });
+      const detail = await nativeInvoke('open_conversation_v1', { projectId, id });
+      const at = new Date().toISOString();
+      return { ...detail,
+        turns: [{ id: token, conversation_id: id, sequence: 1, schema_version: 1, status: 'completed',
+          created_at: at, updated_at: at, request_origin: 'analyst', purpose: 'ask' }],
+        messages: [{ id: crypto.randomUUID(), turn_id: token, conversation_id: id, sequence: 1,
+          schema_version: 1, text: state.question, status: 'saved', role: 'user', created_at: at, citations: [] }],
+      };
+    },
+  };
+  const webview = window.chrome.webview;
+  const post = webview.postMessage.bind(webview);
+  webview.postMessage = message => {
+    const ipc = JSON.parse(message);
+    if (!Object.hasOwn(methods, ipc.cmd)) return post(message);
+    Promise.resolve().then(() => methods[ipc.cmd](ipc.payload)).then(
+      value => api.runCallback(ipc.callback, value), error => api.runCallback(ipc.error, error),
+    );
+  };
+  const fetchNative = window.fetch.bind(window);
+  const urls = new Map(Object.entries(methods).map(([command, mock]) => [api.convertFileSrc(command, 'ipc'), mock]));
+  window.fetch = async (url, options) => {
+    if (!urls.has(url)) return fetchNative(url, options);
+    let kind = 'ok';
+    let result;
+    try { result = await urls.get(url)(JSON.parse(options.body)); }
+    catch (error) { result = error; kind = 'error'; }
+    return new Response(JSON.stringify(result), { headers: { 'Tauri-Response': kind, 'Content-Type': 'application/json' } });
+  };
+}
+
 async function main() {
   const proposals = [];
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dataforge-files-ui-'));
@@ -155,6 +236,137 @@ async function main() {
       '$p=Get-Process -Id ' + app.pid,
       'if (![Native]::MoveWindow($p.MainWindowHandle, 12, 12, ' + width + ', ' + height + ', $true)) { exit 1 }',
     ].join('; ')], { windowsHide: true });
+
+    if (process.argv.includes('--send-diagnostics')) {
+      await waitFor(button('Open project'));
+      const samples = [];
+      for (let i = 0; i < 7; i++) {
+        const started = performance.now();
+        const diagnostic = await invoke('probe_audit_codex_v1', {});
+        assert.equal(diagnostic.installed, true);
+        samples.push(performance.now() - started);
+      }
+      const ordered = samples.slice().sort((a, b) => a - b);
+      console.log('Read-only native diagnostic durations (ms):', samples.map(value => value.toFixed(1)).join(', '),
+        'median', ordered[Math.floor(ordered.length / 2)].toFixed(1));
+      return;
+    }
+
+    if (process.argv.includes('--send-latency') || process.argv.includes('--send-baseline')) {
+      const baseline = process.argv.includes('--send-baseline');
+      await waitFor(button('Open project'));
+      const project = await invoke('create_project', { name: 'Chat Send', location: directory });
+      await evaluate(`(${sendTimingFixture.toString()})(${JSON.stringify(project.project.path)},
+        window.__TAURI_INTERNALS__.invoke.bind(window.__TAURI_INTERNALS__), (${authorizationFixture.toString()})())`);
+      await click(button('Open project'));
+      await waitFor(button('New conversation') + ':enabled');
+      await click(button('New conversation') + ':enabled');
+      await waitFor('textarea[aria-label="Message"]');
+      const chat = (await invoke('list_conversations_v1', { projectId: project.project.id }))[0];
+      const readConversation = () => invoke('open_conversation_v1', { projectId: project.project.id, id: chat.id });
+      const model = 'button[aria-label="Selected model: Fixture model"]';
+      const diagnostic = await invoke('probe_audit_codex_v1', {});
+      assert.equal(diagnostic.models[0]?.model, 'fixture-model', 'native fixture intercepts capability IPC');
+      await evaluate('window.dispatchEvent(new Event("focus"))');
+      if (!await evaluate('!!' + query(model))) {
+        const shield = 'button[aria-label^="Conversation authorization:"]';
+        await waitFor(shield + ':enabled');
+        await click(shield);
+        await waitFor('.chat-scope-popover');
+        await until(() => evaluate(`(() => {
+          if (${query(model)}) return true;
+          if (${query('button[aria-label="Choose Codex model"]')}) return true;
+          [...${query('.chat-scope-popover')}.querySelectorAll('button')]
+            .find(button => button.textContent.trim() === 'Check again')?.click();
+          window.dispatchEvent(new Event('focus'));
+          return false;
+        })()`), 'fixture capability refresh');
+        await key('Escape');
+        await until(() => evaluate('!' + query('.chat-scope-popover')), 'initial popover dismissal');
+        if (!await evaluate('!!' + query(model))) {
+          await click(button('Choose Codex model'));
+          await until(() => evaluate('!!' + menuItem('Fixture model').replaceAll('menuitem', 'menuitemradio')), 'fixture model option');
+          await evaluate(menuItem('Fixture model').replaceAll('menuitem', 'menuitemradio') + '.click()');
+        }
+        await waitFor(model);
+      }
+      const input = 'textarea[aria-label="Message"]';
+      const send = button('Send to Codex') + ':enabled';
+      const bubbles = '.chat-message[data-role="user"]';
+      const setPrompt = async text => {
+        await evaluate(query(input) + '.focus();' + query(input) + '.select()');
+        await cdp('Input.insertText', { text });
+        await waitFor(send);
+      };
+      const startTimed = () => evaluate(`(() => {
+        sendFixture.clicked = performance.now(); sendFixture.painted = null;
+        const observer = new MutationObserver(() => {
+          const bubble = document.querySelector(${JSON.stringify(bubbles)});
+          if (!bubble) return;
+          sendFixture.bubble = bubble;
+          sendFixture.rendered = performance.now();
+          requestAnimationFrame(() => requestAnimationFrame(() => { sendFixture.painted = performance.now(); }));
+          observer.disconnect();
+        });
+        observer.observe(document.body, {subtree:true, childList:true});
+        ${query(send)}.click();
+      })()`);
+      const assertDraft = text => until(() => evaluate(`${query(input)}?.value === ${JSON.stringify(text)}`), 'retained draft');
+      const assertNoSavedTurns = async () => assert.deepEqual((await readConversation()).turns, []);
+      if (!baseline) {
+        const draft = 'Hold evidence preparation.';
+        await setPrompt(draft);
+        await startTimed();
+        await until(() => evaluate('!!sendFixture.releasePrepare'), 'held preparation');
+        await waitFor(bubbles);
+        await waitForText('Preparing');
+        assert.equal(await evaluate('sendFixture.starts'), 0);
+        await assertNoSavedTurns();
+        await evaluate('sendFixture.releasePrepare()');
+        await waitForText('Fixture preparation failed');
+        await assertDraft(draft);
+        await until(() => evaluate('!' + query(bubbles)), 'failed pending bubble cleared');
+        await assertNoSavedTurns();
+        await evaluate('sendFixture.mode = "review"');
+        await setPrompt('Wait for authorization review.');
+        await startTimed();
+        await waitFor('.chat-scope-popover');
+        await waitFor(bubbles);
+        assert.equal(await evaluate('sendFixture.starts'), 0);
+        await key('Escape');
+        await assertDraft('Wait for authorization review.');
+        await until(() => evaluate('!' + query(bubbles)), 'cancelled pending bubble cleared');
+        await assertNoSavedTurns();
+      }
+
+      await evaluate('sendFixture.mode = "normal"');
+      await setPrompt('Time a disposable fixture turn.');
+      await startTimed();
+      await until(() => evaluate('!!sendFixture.releaseAdmission'), 'fixture subscription check');
+      await waitFor(bubbles);
+      if (!baseline) {
+        await waitForText('Preparing');
+        assert.equal(await evaluate('!!document.querySelector(\'[data-slot="chat-turn-trace"][data-state="working"]\')'), false);
+      }
+      await evaluate('sendFixture.releaseAdmission()');
+      await until(() => evaluate('!!sendFixture.releaseProvider'), 'fixture provider launch');
+      if (!baseline) assert.equal(await evaluate('!!document.querySelector(\'[data-slot="chat-turn-trace"][data-state="working"]\')'), false);
+      await evaluate('sendFixture.releaseProvider()');
+      await until(() => evaluate('!!sendFixture.releaseFinish'), 'fixture observed provider start');
+      if (!baseline) {
+        await waitFor('[data-slot="chat-turn-trace"][data-state="working"]');
+        assert.equal(await evaluate(`sendFixture.bubble === ${query(bubbles)}`), true, 'pending bubble kept its DOM identity');
+      }
+      await evaluate('sendFixture.releaseFinish()');
+      await until(() => evaluate(`!!${query(send.split(':enabled')[0])}`), 'fixture completion');
+      assert.equal(await evaluate(`document.querySelectorAll(${JSON.stringify(bubbles)}).length`), 1, 'exactly one user bubble');
+      assert.equal(await evaluate('sendFixture.starts'), 1);
+      const timings = await evaluate(`Object.fromEntries(Object.entries(sendFixture).filter(([key]) =>
+        ['clicked', 'rendered', 'painted', 'prepareEntered', 'admissionEntered', 'admissionReleased', 'providerEvent'].includes(key)))`);
+      console.log('Packaged WebView2 synthetic Send timing marks in ms', JSON.stringify(timings));
+      console.log('Packaged WebView2 Chat Send checks passed at', await evaluate('innerWidth'), 'CSS px.', await evaluate('navigator.userAgent'));
+      return;
+    }
 
     if (process.argv.includes('--approve-run')) {
       proposals.push(seedOrdinaryProposal());

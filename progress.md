@@ -1,5 +1,13 @@
 # DataForge progress
 
+## Chat Send responsiveness and preparation
+
+Send shows a local Preparing bubble immediately, keeps its rendering identity through claim and completion, and retains the draft if preparation fails or is cancelled before claim. Working starts on the validated Codex turn-start event. The host reads a bounded history suffix with byte-identical disclosure output, omits the redundant diagnostics at compatible scoped preparation, and runs independent read-only version and status checks in parallel. Fresh dispatch admission, exact claim and evidence checks, and fresh Codex exec still apply. [Architecture and measurements](spec/CHAT_ARCHITECTURE_PLAN.md)
+
+Across 12 Chromium fixture sends per build, median Send-to-DOM moved from 38.1 to 17.1 ms and the two-frame paint proxy from 61.3 to 61.9 ms. The 2,401-message Rust benchmark measured median preparation at 129.4 ms for the former full-detail query and 1.0 ms for the bounded suffix. Packaged WebView2 159 at 1,440 CSS px passed the before and after synthetic Send check. Its single Send-to-DOM sample moved from 22.2 to 4.3 ms. The native fixture covered authorization dismissal, preparation failure, a single reconciled bubble, and Working after the provider start event.
+
+`cargo test --locked --lib conversation:: -- --test-threads=1` passed 114 tests with six opt-in tests ignored. The new byte-parity history benchmark passed separately. The full `node tests/chat-components.cjs` suite, frontend checks, optimized Tauri build, and packaged Send fixture passed. `node tests/project-files-native.cjs --send-diagnostics` measured seven real read-only diagnostics on the rebuilt executable at 2.74 s median. This measures the production probe used by admission, including native IPC. No live inference was run. Live exec startup and first-event comparisons remain unmeasured.
+
 ## Approve & run for Chat proposals
 
 An ordinary pending read-only proposal now offers **Approve & run** and **Reject** beside the exact operation details. The host first records approval, then independently validates and claims a single execution. An approval that never reached claim remains available through **Run analysis**. Failed and interrupted claims retain their status and audit history. Reopening reconciles the saved result or interruption without replay. Plan-bound operations use their separate approval and run controls. [Architecture plan](spec/CHAT_ARCHITECTURE_PLAN.md) · [Authorization ADR](spec/DECISIONS/0015-chat-experience-polish-authorization.md)

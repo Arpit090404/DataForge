@@ -803,9 +803,15 @@ pub(super) fn probe() -> Result<Diagnostic> {
     };
     let scratch = ProbeDirectory::create()?;
     let command_here = || command(binary, &diagnostic.environment, &scratch.0);
-    diagnostic.version = cli_version(command_here());
+    // These read-only queries use independent processes. Neither result is
+    // admissible unless both succeeded under the restrictive launch profile.
+    let (version, status) = std::thread::scope(|scope| {
+        let status = scope.spawn(|| app_server_status(command_here()));
+        (cli_version(command_here()), status.join().ok().flatten())
+    });
+    diagnostic.version = version;
     if let Some(version) = diagnostic.version.as_deref() {
-        if let Some((account, config, requirements, usage, models)) = app_server_status(command_here()) {
+        if let Some((account, config, requirements, usage, models)) = status {
             let Some(requirements) = requirements.get("requirements") else {
                 diagnostic.blocking_reasons.push(BlockReason::ConfigurationUnsupported);
                 return Ok(diagnostic);

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { CircleCheck, ClipboardCheck, Database, FileText, MessageSquare } from 'lucide-react';
 import type { ConversationTurn, Conversations, TraceActivity } from './conversations';
+import { Spinner } from './components/ui/spinner';
 import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceDescription, TraceIcon, TraceLine, TraceTitle } from './components/ui/trace';
 
 export type SavedRationale = { label: 'Plan rationale' | 'Recommendation rationale'; text: string };
@@ -61,11 +62,11 @@ export function TurnActivityTrace({ turn, reply, rationales, verifiedCitations =
   const end = reply ? clock : Date.parse(turn?.updated_at ?? '');
   const elapsed = Number.isFinite(start) && Number.isFinite(end) ? `${Math.max(0, Math.floor((end - start) / 1000))}s` : '';
   const status = turn?.status;
-  const processing = reply?.stage === 'provider_starting';
-  const title = reply?.stopping ? 'Stopping' : active ? processing ? 'Processing' : 'Sending'
+  const working = !!reply?.trace.some(item => item.kind === 'provider_started');
+  const title = reply?.stopping ? 'Stopping' : active ? working ? 'Working' : 'Preparing'
     : status === 'completed' ? `Worked for ${elapsed}` : status === 'cancelled' ? `Stopped after ${elapsed}`
     : status === 'failed' ? `Failed after ${elapsed}` : status === 'outcome_unknown' ? `Outcome unknown after ${elapsed}`
-    : status === 'interrupted' ? `Interrupted after ${elapsed}` : 'Working';
+    : status === 'interrupted' ? `Interrupted after ${elapsed}` : 'Preparing';
   const failed = status === 'failed' || status === 'outcome_unknown' || status === 'interrupted';
   const origin = reply?.origin ?? turn?.request_origin;
   const purpose = reply?.purpose ?? turn?.purpose;
@@ -79,11 +80,12 @@ export function TurnActivityTrace({ turn, reply, rationales, verifiedCitations =
   const headline = action ? `${action} · ${title}` : title;
 
   return <Trace className="chat-turn-trace" data-slot="chat-turn-trace" data-origin={origin}
-    data-state={reply?.stopping ? 'cancelling' : active ? processing ? 'processing' : 'sending' : status}>
+    data-state={reply?.stopping ? 'cancelling' : active ? working ? 'working' : 'preparing' : status}>
     <TraceCollapsible key={active ? 'active' : status} defaultOpen={active}>
       <TraceCollapsibleTrigger aria-label={headline}>
         <TraceLine status={failed ? 'error' : active ? 'running' : undefined}>
           {published && <TraceIcon><CircleCheck/></TraceIcon>}
+          {active && <TraceIcon><Spinner aria-hidden="true" className="motion-reduce:animate-none"/></TraceIcon>}
           <TraceTitle>{headline}</TraceTitle>{active && <TraceDescription>{elapsed}</TraceDescription>}
         </TraceLine>
       </TraceCollapsibleTrigger>
@@ -92,7 +94,8 @@ export function TurnActivityTrace({ turn, reply, rationales, verifiedCitations =
           {activity.map((item, index) => item.kind !== 'reasoning_summary' &&
             <ActivityLine key={`${item.kind}-${index}`} item={item} processing={active}/>) }
           {active && !activity.some(item => item.kind === 'provider_started') &&
-            <TraceLine><TraceTitle>{processing ? 'Starting Codex…' : 'Preparing request…'}</TraceTitle></TraceLine>}
+            <TraceLine><TraceTitle>{reply?.stage === 'provider_starting' ? 'Starting Codex…'
+              : reply?.stage === 'subscription_check' ? 'Checking subscription…' : 'Preparing request…'}</TraceTitle></TraceLine>}
           {reply?.stopping && <TraceLine><TraceTitle>Stop requested</TraceTitle></TraceLine>}
           {published && verifiedCitations > 0 && <TraceLine data-trace-kind="evidence_links">
             <TraceIcon><ClipboardCheck/></TraceIcon><TraceTitle>{verifiedCitations} evidence {verifiedCitations === 1 ? 'link' : 'links'} matched the disclosure</TraceTitle>

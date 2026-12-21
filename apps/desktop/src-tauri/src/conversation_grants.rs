@@ -376,6 +376,16 @@ pub(super) fn validate(session: &ProjectSession, conversation_id: &str, id: &str
     Ok(grant)
 }
 
+// Preparation binds the already reviewed scope. Dispatch still proves current
+// account, binary, model and subscription before this grant can be claimed.
+pub(super) fn prepare_bound(session: &ProjectSession, conversation_id: &str, id: &str, model: &str, effort: &str) -> Result<Grant> {
+    let _live = session.guard()?;
+    let conn = super::connected(&session.path, &session.project_id)?;
+    let (grant, _) = load(&conn, session, conversation_id, id)?;
+    if grant.scope.provider.model != model || grant.scope.provider.effort != effort { return Err(denied()); }
+    Ok(grant)
+}
+
 pub(super) struct Claim<'a> {
     pub(super) request_id: &'a str,
     pub(super) purpose: &'a str,
