@@ -11,6 +11,9 @@ const MAX_GRANT_SECONDS: u64 = 8 * 60 * 60;
 pub struct Scope {
     pub grant: u64,
     pub history: bool,
+    /// Host-owned revision of the allowed retained transcript. An edit,
+    /// deletion, or narrowing of the retained window changes this revision.
+    pub history_revision: u64,
     pub expires_at: u64,
     pub evidence: BTreeMap<String, Evidence>,
 }
@@ -24,6 +27,7 @@ pub struct Evidence {
 impl Scope {
     pub(crate) fn validate(&self, now: u64) -> bool {
         self.grant != 0
+            && (!self.history || self.history_revision != 0)
             && self.expires_at > now
             && self.expires_at - now <= MAX_GRANT_SECONDS
             && self.evidence.len() <= MAX_EVIDENCE
@@ -49,6 +53,7 @@ impl Scope {
     pub(crate) fn permits_retained(&self, retained: &Self) -> bool {
         self.history
             && retained.history
+            && self.history_revision == retained.history_revision
             && self.grant == retained.grant
             && self.expires_at == retained.expires_at
             && retained
@@ -87,6 +92,7 @@ mod tests {
         Scope {
             grant: 1,
             history: true,
+            history_revision: 1,
             expires_at: 200,
             evidence: BTreeMap::from([("sales".into(), evidence(1, "columns: amount"))]),
         }
@@ -136,11 +142,14 @@ mod tests {
         renewed.grant += 1;
         let mut extended = retained.clone();
         extended.expires_at += 1;
+        let mut narrowed = retained.clone();
+        narrowed.history_revision += 1;
 
         assert!(!retained.permits_retained(&omitted));
         assert!(!omitted.permits_retained(&retained));
         assert!(!renewed.permits_retained(&retained));
         assert!(!extended.permits_retained(&retained));
+        assert!(!narrowed.permits_retained(&retained));
     }
 
     #[test]

@@ -18,12 +18,26 @@ const ALLOWED: Admission = Admission {
 };
 
 struct Fixture {
-    root: PathBuf,
     project: Project,
+    root: Scratch,
 }
+
+struct Scratch(PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(&self.0).unwrap();
+    }
+}
+
+const PROJECT: &str = "project-a";
 
 impl Fixture {
     fn new() -> Self {
+        Self::for_project(PROJECT)
+    }
+
+    fn for_project(id: &str) -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let root = std::env::temp_dir().join(format!(
             "dataforge-codex-pilot-{}-{}-{}",
@@ -34,15 +48,11 @@ impl Fixture {
                 .unwrap()
                 .as_nanos(),
         ));
-        let project = Project::create(Path::new(EXECUTABLE), &root).unwrap();
-        Self { root, project }
-    }
-}
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        self.project.restart();
-        std::fs::remove_dir_all(&self.root).unwrap();
+        let project = Project::create(Path::new(EXECUTABLE), &root, id).unwrap();
+        Self {
+            root: Scratch(root),
+            project,
+        }
     }
 }
 
@@ -50,6 +60,7 @@ fn scope(grant: u64) -> Scope {
     Scope {
         grant,
         history: true,
+        history_revision: 1,
         expires_at: NOW + 60,
         evidence: [(
             "source".into(),
@@ -83,7 +94,7 @@ fn finish(project: &mut Project) {
 fn warm_turns_share_a_project_child_without_sharing_threads_or_replaying_evidence() {
     let mut fixture = Fixture::new();
     let mut other = Fixture::new();
-    assert!(Project::create(Path::new(EXECUTABLE), &fixture.root).is_err());
+    assert!(Project::reopen(Path::new(EXECUTABLE), &fixture.root.0, PROJECT).is_err());
     let project = &mut fixture.project;
     let first = start(project, "alpha", scope(1), "same");
     assert_eq!(
@@ -105,7 +116,7 @@ fn warm_turns_share_a_project_child_without_sharing_threads_or_replaying_evidenc
     finish(&mut other.project);
     assert_eq!(isolated.turn_id, first.turn_id);
     assert_eq!(isolated.request_bytes, first.request_bytes);
-    project.restart();
+    project.restart().unwrap();
     let resumed = start(project, "alpha", scope(1), "same");
     finish(project);
     assert_eq!(resumed.thread_id, first.thread_id);
@@ -143,9 +154,14 @@ fn crash_after_ack_reconciles_by_exact_ids_without_replay_or_reuse() {
     assert_eq!(project.next_event(), Ok(Progress::Delta { bytes: 7 }));
     assert_eq!(project.next_event(), Ok(Progress::Delta { bytes: 6 }));
     assert_eq!(project.next_event(), Err(Error::OutcomeUnknown));
-    assert_eq!(project.reconcile("beta", &old), Ok(None));
     assert_eq!(
-        project.reconcile("alpha", &old),
+        project.reconcile("beta", &old.key(), || panic!(
+            "foreign conversation admission"
+        )),
+        Ok(None)
+    );
+    assert_eq!(
+        project.reconcile("alpha", &old.key(), || Ok(ALLOWED)),
         Ok(Some(Status::Completed))
     );
     assert_eq!(
@@ -203,7 +219,7 @@ fn fixture_recalls_only_the_explicit_thread_after_restart() {
     finish(&mut other.project);
     start(project, "alpha", scope(1), "recall");
     finish(project);
-    project.restart();
+    project.restart().unwrap();
     let resumed = start(project, "alpha", scope(1), "recall");
     finish(project);
     assert_eq!(remembered.thread_id, resumed.thread_id);
@@ -212,6 +228,156 @@ fn fixture_recalls_only_the_explicit_thread_after_restart() {
             .start("alpha", scope(1), NOW, "duplicate-turn", || Ok(ALLOWED))
             .unwrap_err(),
         Error::OutcomeUnknown
+    );
+}
+
+#[test]
+fn persisted_goals_tools_and_active_state_block_warm_and_restarted_reuse() {
+    for hazardous_state in ["persist-goal", "persist-tools", "persist-active"] {
+        for restart in [false, true] {
+            let mut fixture = Fixture::new();
+            let project = &mut fixture.project;
+            let old = start(project, "alpha", scope(1), hazardous_state);
+            finish(project);
+            if restart {
+                project.restart().unwrap();
+            }
+            let before = std::fs::read(fixture.root.0.join("bindings.json")).unwrap();
+            assert_eq!(
+                project
+                    .start("alpha", scope(1), NOW, "same", || Ok(ALLOWED))
+                    .unwrap_err(),
+                Error::ReviewRequired
+            );
+            assert_eq!(
+                std::fs::read(fixture.root.0.join("bindings.json")).unwrap(),
+                before
+            );
+            assert_eq!(project.next_event(), Err(Error::Denied));
+            let fresh = start(project, "alpha", scope(2), "assert-empty");
+            finish(project);
+            assert_ne!(fresh.thread_id, old.thread_id);
+        }
+    }
+}
+
+#[test]
+fn durable_reopen_does_not_reattach_and_requires_a_new_grant() {
+    let Fixture { mut project, root } = Fixture::new();
+    let old = start(&mut project, "alpha", scope(1), "lost-terminal");
+    assert_eq!(project.next_event(), Ok(Progress::Started));
+    assert_eq!(project.next_event(), Ok(Progress::Delta { bytes: 7 }));
+    assert_eq!(project.next_event(), Ok(Progress::Delta { bytes: 6 }));
+    assert_eq!(project.next_event(), Err(Error::OutcomeUnknown));
+    // Leave a separate uncompleted claim for app reopen to quarantine.
+    let unfinished = start(&mut project, "beta", scope(1), "hold");
+    assert_eq!(project.next_event(), Ok(Progress::Started));
+    drop(project);
+    assert!(matches!(
+        Project::reopen(Path::new(EXECUTABLE), &root.0, "foreign-project"),
+        Err(Error::Denied)
+    ));
+    let mut reopened = Project::reopen(Path::new(EXECUTABLE), &root.0, PROJECT).unwrap();
+    assert_eq!(reopened.next_event(), Err(Error::Denied));
+    assert_eq!(reopened.recovery_keys(), vec![old.key(), unfinished.key()]);
+    let changed = Admission {
+        account: 3,
+        ..ALLOWED
+    };
+    assert_eq!(
+        reopened.reconcile("alpha", &old.key(), || Ok(changed)),
+        Err(Error::Denied)
+    );
+    assert_eq!(
+        reopened.reconcile("alpha", &old.key(), || Ok(ALLOWED)),
+        Ok(Some(Status::Completed))
+    );
+    assert_eq!(
+        reopened.reconcile("beta", &unfinished.key(), || Ok(ALLOWED)),
+        Ok(None)
+    );
+    assert_eq!(
+        reopened
+            .start("alpha", scope(1), NOW, "same", || Ok(ALLOWED))
+            .unwrap_err(),
+        Error::ReviewRequired
+    );
+    assert_eq!(
+        reopened
+            .start("beta", scope(1), NOW, "same", || Ok(ALLOWED))
+            .unwrap_err(),
+        Error::ReviewRequired
+    );
+    let fresh = start(&mut reopened, "alpha", scope(2), "assert-empty");
+    finish(&mut reopened);
+    assert_ne!(fresh.thread_id, old.thread_id);
+    let journal = std::fs::read_to_string(root.0.join("bindings.json")).unwrap();
+    assert!(!journal.contains("assert-empty") && !journal.contains("synthetic-A"));
+}
+
+#[test]
+fn foreign_keys_and_malformed_durable_ownership_fail_closed() {
+    let Fixture { mut project, root } = Fixture::new();
+    let mut other = Fixture::for_project("project-b");
+    let owner = start(&mut project, "alpha", scope(1), "hold");
+    let foreign = start(&mut other.project, "alpha", scope(1), "hold");
+    project.revoke("alpha").unwrap();
+    other.project.restart().unwrap();
+    assert_eq!(owner.thread_id, foreign.thread_id);
+    assert_eq!(owner.turn_id, foreign.turn_id);
+    assert_eq!(
+        project.reconcile("alpha", &foreign.key(), || panic!("foreign key admission")),
+        Ok(None)
+    );
+    assert_eq!(
+        project
+            .start("alpha", scope(1), NOW, "same", || Ok(ALLOWED))
+            .unwrap_err(),
+        Error::ReviewRequired
+    );
+    drop(project);
+    let owner = root.0.join("provider/project.id");
+    std::fs::write(&owner, "project-b").unwrap();
+    assert!(matches!(
+        Project::reopen(Path::new(EXECUTABLE), &root.0, PROJECT),
+        Err(Error::Denied)
+    ));
+    std::fs::write(&owner, PROJECT).unwrap();
+    let journal_path = root.0.join("bindings.json");
+    let mut content: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&journal_path).unwrap()).unwrap();
+    let mut forged = content["claims"][0].clone();
+    forged["conversation"] = serde_json::json!("beta");
+    forged["turn"] = serde_json::json!("turn-other");
+    content["claims"].as_array_mut().unwrap().push(forged);
+    std::fs::write(journal_path, serde_json::to_vec(&content).unwrap()).unwrap();
+    assert!(matches!(
+        Project::reopen(Path::new(EXECUTABLE), &root.0, PROJECT),
+        Err(Error::Protocol)
+    ));
+}
+
+#[test]
+fn account_rotation_seen_during_reconciliation_retires_other_warm_bindings() {
+    let mut fixture = Fixture::new();
+    let project = &mut fixture.project;
+    start(project, "alpha", scope(1), "same");
+    finish(project);
+    let unknown = start(project, "beta", scope(1), "hold");
+    project.restart().unwrap();
+    let changed = Admission {
+        account: 3,
+        ..ALLOWED
+    };
+    assert_eq!(
+        project.reconcile("beta", &unknown.key(), || Ok(changed)),
+        Err(Error::Denied)
+    );
+    assert_eq!(
+        project
+            .start("alpha", scope(1), NOW, "same", || Ok(ALLOWED))
+            .unwrap_err(),
+        Error::ReviewRequired
     );
 }
 
@@ -246,7 +412,7 @@ fn admission_is_fresh_and_authority_changes_invalidate_retained_context() {
         .unwrap();
     finish(project);
     assert_ne!(second.thread_id, first.thread_id);
-    project.revoke("alpha");
+    project.revoke("alpha").unwrap();
     assert_eq!(
         project
             .start("alpha", scope(2), NOW, "same", || Ok(changed))
@@ -292,6 +458,26 @@ fn revisions_and_history_opt_out_require_a_reviewed_generation() {
     let fresh = start(project, "alpha", changed, "same");
     finish(project);
     assert_ne!(fresh.thread_id, second.thread_id);
+}
+
+#[test]
+fn retained_history_requires_the_reviewed_transcript_revision() {
+    let mut fixture = Fixture::new();
+    let project = &mut fixture.project;
+    let previous = start(project, "alpha", scope(1), "remember-marker");
+    finish(project);
+    let mut narrowed = scope(1);
+    narrowed.history_revision = 2;
+    assert_eq!(
+        project
+            .start("alpha", narrowed.clone(), NOW, "same", || Ok(ALLOWED))
+            .unwrap_err(),
+        Error::ReviewRequired
+    );
+    narrowed.grant = 2;
+    let fresh = start(project, "alpha", narrowed, "assert-empty");
+    finish(project);
+    assert_ne!(fresh.thread_id, previous.thread_id);
 }
 
 #[test]

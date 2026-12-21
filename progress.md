@@ -1,5 +1,13 @@
 # DataForge progress
 
+## Codex App Server security and admission extension
+
+The Windows pilot now preflights persisted goal, tool and active state before warm reuse or child resume. Its versioned fixture ledger binds project, conversation, reviewed grant, identity, thread and turn. Host reopen preserves uncertain attempts for exact-ID inspection and requires a new grant for any send. Fixtures exercise revocation, account and policy changes, transcript changes, history opt-out, source revision and projection changes, interruption, and recovery without replay. [Pilot report](experiments/codex-app-server-pilot/README.md)
+
+Two installed 0.177.3 starts reported goals and 17 other named features disabled despite conflicting synthetic user config. The test-only admission contract reused the exact guarded exec decision. Two independent installed production probes returned `audit_provider_purchased_credits_available`. The comparison protocol is documented and unrun. Installed per-thread enforcement, externally switched account identity, positive warm-child admission, and live performance and response quality remain open.
+
+The locked offline pilot suite passed 19 tests and its separate 21-sample benchmark passed. Warm validated turns with preflight and durable commits took 14.009 ms median, versus 169.204 ms for the fresh exec-shaped fixture. The Node syntax check, both read-only diagnostic modes, the guarded admission tests, the compiler check with warnings denied, and pilot formatting passed. Production Chat uses fresh exec. No inference ran.
+
 ## Isolated Codex App Server feasibility pilot
 
 Verified project-scoped Windows process ownership, separate conversation threads, synthetic context recall through child restart, streamed events, interruption, and exact-ID recovery without replay. Scope tests cover revocation, history opt-out, expiry, account change, and evidence revision or projection changes. Production Chat uses guarded fresh exec. [Pilot report](experiments/codex-app-server-pilot/README.md) · [Architecture plan](spec/CHAT_ARCHITECTURE_PLAN.md)

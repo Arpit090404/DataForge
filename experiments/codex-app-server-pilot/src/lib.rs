@@ -1,10 +1,12 @@
+mod journal;
 mod scope;
 mod wire;
 
 pub use scope::{Evidence, Scope};
 pub use wire::Status;
 
-use serde::Serialize;
+use journal::{Journal, Outcome};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -39,11 +41,18 @@ impl From<io::Error> for Error {
 }
 
 /// Synthetic analogue of the host's independently fetched admission result.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Admission {
     pub account: u64,
     pub policy: u64,
     pub native_subscription_allowed: bool,
+}
+
+impl Admission {
+    fn allowed(self) -> bool {
+        self.native_subscription_allowed && self.account != 0 && self.policy != 0
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -55,9 +64,30 @@ pub enum Progress {
 
 #[derive(Debug)]
 pub struct Dispatch {
+    project: String,
+    conversation: String,
     pub thread_id: String,
     pub turn_id: String,
     pub request_bytes: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BindingKey {
+    project: String,
+    conversation: String,
+    thread_id: String,
+    turn_id: String,
+}
+
+impl Dispatch {
+    pub fn key(&self) -> BindingKey {
+        BindingKey {
+            project: self.project.clone(),
+            conversation: self.conversation.clone(),
+            thread_id: self.thread_id.clone(),
+            turn_id: self.turn_id.clone(),
+        }
+    }
 }
 
 struct Binding {
@@ -65,7 +95,6 @@ struct Binding {
     retained: Scope,
     claims: u8,
     usable: bool,
-    seen_turns: BTreeSet<String>,
 }
 
 struct Active {
@@ -90,15 +119,36 @@ pub struct Project {
     threads: BTreeMap<String, Binding>,
     loaded: BTreeSet<String>,
     active: Option<Active>,
-    unknown: BTreeSet<(String, String, String)>,
+    journal: Journal,
 }
 
 impl Project {
-    pub fn create(fixture_executable: &Path, new_storage: &Path) -> Result<Self> {
-        let executable = fixture_executable.canonicalize()?;
-        // Exclusive directory creation makes even two owners of the same path fail closed.
+    pub fn create(fixture_executable: &Path, new_storage: &Path, project: &str) -> Result<Self> {
+        if !valid_id(project) {
+            return Err(Error::Denied);
+        }
         std::fs::create_dir(new_storage)?;
-        let storage = new_storage.canonicalize()?;
+        let provider = new_storage.join("provider");
+        std::fs::create_dir(&provider)?;
+        std::fs::write(provider.join("project.id"), project)?;
+        Self::open(fixture_executable, new_storage, project, true)
+    }
+
+    pub fn reopen(fixture_executable: &Path, storage: &Path, project: &str) -> Result<Self> {
+        Self::open(fixture_executable, storage, project, false)
+    }
+
+    fn open(
+        fixture_executable: &Path,
+        storage: &Path,
+        project: &str,
+        create: bool,
+    ) -> Result<Self> {
+        let executable = fixture_executable.canonicalize()?;
+        let root = storage.canonicalize()?;
+        let storage = root.join("provider");
+        verify_provider_storage(&storage, project)?;
+        let journal = Journal::open(&root, project, create)?;
         Ok(Self {
             executable,
             storage,
@@ -107,7 +157,7 @@ impl Project {
             threads: BTreeMap::new(),
             loaded: BTreeSet::new(),
             active: None,
-            unknown: BTreeSet::new(),
+            journal,
         })
     }
 
@@ -117,6 +167,7 @@ impl Project {
 
     fn connect(&mut self) -> Result<&mut Connection> {
         if self.connection.is_none() {
+            verify_provider_storage(&self.storage, self.journal.project())?;
             self.connection = Some(Connection::launch(
                 Command::new(&self.executable)
                     .arg("--fixture-server")
@@ -132,16 +183,12 @@ impl Project {
         self.loaded.clear();
     }
 
-    pub fn restart(&mut self) {
+    pub fn restart(&mut self) -> Result<()> {
         if let Some(active) = self.active.take() {
             self.invalidate(&active.conversation);
-            self.unknown.insert((
-                active.conversation,
-                active.ids.thread_id,
-                active.ids.turn_id,
-            ));
         }
         self.disconnect();
+        self.journal.abandon_pending()
     }
 
     fn invalidate(&mut self, conversation: &str) {
@@ -150,15 +197,33 @@ impl Project {
         }
     }
 
-    pub fn revoke(&mut self, conversation: &str) {
+    fn observe_admission(&mut self, admission: Admission) -> Result<()> {
+        if self.identity.is_some_and(|previous| {
+            previous.account != admission.account || previous.policy != admission.policy
+        }) {
+            self.threads
+                .values_mut()
+                .for_each(|binding| binding.usable = false);
+            self.disconnect();
+            self.identity = None;
+        }
+        if !admission.allowed() {
+            return Err(Error::Denied);
+        }
+        self.identity = Some(admission);
+        Ok(())
+    }
+
+    pub fn revoke(&mut self, conversation: &str) -> Result<()> {
         self.invalidate(conversation);
         if self
             .active
             .as_ref()
             .is_some_and(|active| active.conversation == conversation)
         {
-            self.restart();
+            self.restart()?;
         }
+        Ok(())
     }
 
     pub fn start(
@@ -180,21 +245,17 @@ impl Project {
             return Err(Error::Denied);
         }
         let admission = admit()?;
-        if self.identity.is_some_and(|previous| {
-            previous.account != admission.account || previous.policy != admission.policy
-        }) {
-            self.threads
-                .values_mut()
-                .for_each(|binding| binding.usable = false);
-            self.disconnect();
-        }
-        if !admission.native_subscription_allowed || admission.account == 0 || admission.policy == 0
-        {
-            return Err(Error::Denied);
-        }
-        self.identity = Some(admission);
+        self.observe_admission(admission)?;
 
         let existing = self.threads.get(conversation);
+        if existing.is_none()
+            && self
+                .journal
+                .latest_grant(conversation)
+                .is_some_and(|grant| scope.grant <= grant)
+        {
+            return Err(Error::ReviewRequired);
+        }
         let retained = match existing {
             Some(binding) if scope.grant < binding.retained.grant => {
                 return Err(Error::ReviewRequired);
@@ -235,9 +296,6 @@ impl Project {
         } else {
             1
         };
-        let seen_turns = existing
-            .filter(|_| reuse)
-            .map_or_else(BTreeSet::new, |binding| binding.seen_turns.clone());
         let result = self.attach(previous_id.as_deref().filter(|_| reuse));
         let thread_id = match result {
             Ok(id) => id,
@@ -247,6 +305,14 @@ impl Project {
                 return Err(error);
             }
         };
+        if let Err(error) = self
+            .journal
+            .claim(conversation, scope.grant, &thread_id, admission)
+        {
+            self.invalidate(conversation);
+            self.disconnect();
+            return Err(error);
+        }
         self.threads.insert(
             conversation.into(),
             Binding {
@@ -254,7 +320,6 @@ impl Project {
                 retained: scope,
                 claims,
                 usable: false,
-                seen_turns,
             },
         );
         let result = self.connect()?.measured_call::<TurnResult>(
@@ -267,30 +332,26 @@ impl Project {
         let (reply, early, request_bytes) = match result {
             Ok(reply) => reply,
             Err(_) => {
-                self.disconnect();
+                let _ = self.restart();
                 return Err(Error::OutcomeUnknown);
             }
         };
+        let ids = TurnIds {
+            thread_id: thread_id.clone(),
+            turn_id: reply.turn.id,
+        };
         if reply.turn.status != Status::InProgress
-            || !valid_id(&reply.turn.id)
+            || !valid_id(&ids.turn_id)
             || reply.turn.error.is_some()
-            || !self
-                .threads
-                .get_mut(conversation)
-                .ok_or(Error::Protocol)?
-                .seen_turns
-                .insert(reply.turn.id.clone())
+            || self.journal.acknowledge(&ids).is_err()
         {
-            self.disconnect();
+            let _ = self.restart();
             return Err(Error::OutcomeUnknown);
         }
-        let turn_id = reply.turn.id;
+        let turn_id = ids.turn_id.clone();
         self.active = Some(Active {
             conversation: conversation.into(),
-            ids: TurnIds {
-                thread_id: thread_id.clone(),
-                turn_id: turn_id.clone(),
-            },
+            ids,
             early: early.into(),
             deadline: Instant::now() + TIMEOUT,
             started: false,
@@ -300,6 +361,8 @@ impl Project {
             disclosed_input: text,
         });
         Ok(Dispatch {
+            project: self.journal.project().into(),
+            conversation: conversation.into(),
             thread_id,
             turn_id,
             request_bytes,
@@ -308,6 +371,16 @@ impl Project {
 
     fn attach(&mut self, previous_id: Option<&str>) -> Result<String> {
         if let Some(id) = previous_id {
+            let (read, notices): (ThreadResult, _) = self
+                .connect()?
+                .call("thread/read", json!({"threadId":id,"includeTurns":false}))?;
+            if read.thread.id != id
+                || !read.thread.turns.is_empty()
+                || !notices.is_empty()
+                || !read.fixture_resume.is_some_and(|state| state.safe())
+            {
+                return Err(Error::ReviewRequired);
+            }
             if self.loaded.contains(id) {
                 return Ok(id.into());
             }
@@ -322,7 +395,7 @@ impl Project {
             None => self.connect()?.call(
                 "thread/start",
                 json!({
-                    "ephemeral":false,"approvalPolicy":"never","sandbox":"read-only"
+                    "ephemeral":false,"approvalPolicy":"never","sandbox":"read-only","dynamicTools":[]
                 }),
             )?,
         };
@@ -330,8 +403,11 @@ impl Project {
         if !valid_id(&id)
             || !notices.is_empty()
             || !reply.thread.turns.is_empty()
+            || !reply
+                .fixture_policy
+                .is_some_and(|policy| policy.restricted())
             || previous_id.is_some_and(|expected| expected != id)
-            || (previous_id.is_none() && self.threads.values().any(|binding| binding.id == id))
+            || (previous_id.is_none() && self.journal.owns_thread(&id))
         {
             return Err(Error::Protocol);
         }
@@ -351,6 +427,11 @@ impl Project {
         };
         match notice.and_then(|notice| active.observe(notice)) {
             Ok(Progress::Finished(status)) if active.early.is_empty() => {
+                let outcome = Outcome::try_from(status)?;
+                if self.journal.finish(&active.ids, outcome).is_err() {
+                    let _ = self.restart();
+                    return Err(Error::OutcomeUnknown);
+                }
                 if status == Status::Completed && !active.stop_requested {
                     self.threads
                         .get_mut(&active.conversation)
@@ -363,7 +444,7 @@ impl Project {
             }
             Ok(Progress::Finished(_)) | Err(_) => {
                 self.active = Some(active);
-                self.restart();
+                let _ = self.restart();
                 Err(Error::OutcomeUnknown)
             }
             Ok(progress) => {
@@ -392,10 +473,14 @@ impl Project {
                 Ok(())
             }
             _ => {
-                self.restart();
+                let _ = self.restart();
                 Err(Error::OutcomeUnknown)
             }
         }
+    }
+
+    pub fn recovery_keys(&self) -> Vec<BindingKey> {
+        self.journal.recovery_keys()
     }
 
     /// Read only the known uncertain turn. Even a completed provider status does
@@ -403,20 +488,28 @@ impl Project {
     pub fn reconcile(
         &mut self,
         conversation: &str,
-        dispatched: &Dispatch,
+        binding: &BindingKey,
+        admit: impl FnOnce() -> Result<Admission>,
     ) -> Result<Option<Status>> {
         if self.active.is_some() {
             return Err(Error::Busy);
         }
-        let key = (
-            conversation.to_owned(),
-            dispatched.thread_id.clone(),
-            dispatched.turn_id.clone(),
-        );
-        if !self.unknown.contains(&key) {
+        if binding.project != self.journal.project() || binding.conversation != conversation {
             return Ok(None);
         }
-        let (_, thread_id, turn_id) = key;
+        let ids = TurnIds {
+            thread_id: binding.thread_id.clone(),
+            turn_id: binding.turn_id.clone(),
+        };
+        let Some(owner) = self.journal.uncertain_owner(conversation, &ids) else {
+            return Ok(None);
+        };
+        let admission = admit()?;
+        self.observe_admission(admission)?;
+        if admission != owner {
+            return Err(Error::Denied);
+        }
+        let TurnIds { thread_id, turn_id } = ids;
         let result = self.connect()?.call::<ThreadResult>(
             "thread/read",
             json!({
@@ -533,6 +626,21 @@ fn valid_id(value: &str) -> bool {
         && value
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+}
+
+fn verify_provider_storage(storage: &Path, project: &str) -> Result<()> {
+    use std::io::Read;
+    if !storage.is_dir() || storage.canonicalize()? != storage {
+        return Err(Error::Denied);
+    }
+    let mut owner = Vec::new();
+    std::fs::File::open(storage.join("project.id"))?
+        .take(129)
+        .read_to_end(&mut owner)?;
+    if owner != project.as_bytes() {
+        return Err(Error::Denied);
+    }
+    Ok(())
 }
 
 /// Launch the same deterministic binary in a one-shot, fresh-exec-shaped mode.
