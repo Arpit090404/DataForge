@@ -20,6 +20,10 @@ use super::process::Process;
 use crate::conversation_rpc::AppServer;
 use crate::{error, Result};
 
+#[cfg(test)]
+#[path = "audit_advisory_codex_admission_pilot.rs"]
+mod admission_pilot;
+
 const CHATGPT_BASE: &str = "https://chatgpt.com/backend-api/";
 const PROBE_TIMEOUT: Duration = Duration::from_secs(8);
 const MAX_RPC_BYTES: u64 = 512 * 1024;

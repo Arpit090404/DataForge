@@ -53,10 +53,45 @@ fn thread_file(id: &str) -> io::Result<PathBuf> {
     Ok(PathBuf::from(format!("thread-{number}.jsonl")))
 }
 
+fn fixture_policy() -> Value {
+    json!({
+        "goals": false,
+        "dynamicTools": false,
+        "builtInTools": false,
+        "approvalPolicy": "never",
+        "sandbox": "read-only"
+    })
+}
+
+fn restrictive(params: &Value) -> bool {
+    params["approvalPolicy"] == "never" && params["sandbox"] == "read-only"
+}
+
+fn read_turns(thread: &str) -> io::Result<Vec<Value>> {
+    BufReader::new(fs::File::open(thread_file(thread)?)?)
+        .lines()
+        .map(|line| Ok(serde_json::from_str::<Value>(&line?)?))
+        .collect()
+}
+
+fn fixture_resume(turns: &[Value], active: bool) -> Value {
+    let has = |marker| {
+        turns
+            .iter()
+            .any(|turn| turn["fixtureResumeHazard"] == marker)
+    };
+    json!({
+        "hasGoal": has("persist-goal"),
+        "hasTools": has("persist-tools"),
+        "idle": !active && !has("persist-active"),
+    })
+}
+
 fn server() -> io::Result<()> {
     let mut out = BufWriter::new(io::stdout().lock());
     let mut initialized = false;
     let mut loaded = BTreeSet::new();
+    let mut inspected = BTreeSet::<String>::new();
     let mut held: Option<(String, String)> = None;
     for line in io::stdin().lock().lines() {
         let frame: Value = serde_json::from_str(&line?)?;
@@ -68,31 +103,68 @@ fn server() -> io::Result<()> {
             return Err(io::Error::other("uninitialized fixture"));
         }
         match method {
-            "initialize" => reply(&mut out, id, json!({"userAgent":"dataforge-fixture/1"}))?,
+            "initialize" => reply(
+                &mut out,
+                id,
+                json!({"userAgent":"dataforge-fixture/1","fixturePolicy":fixture_policy()}),
+            )?,
             "initialized" => initialized = true,
-            "thread/start" if params["ephemeral"] == false => {
-                let number = fs::read_dir(".")?.count() + 1;
+            "thread/start"
+                if restrictive(params)
+                    && params["ephemeral"] == false
+                    && params["dynamicTools"] == json!([]) =>
+            {
+                let number = fs::read_dir(".")?
+                    .filter_map(|entry| entry.ok())
+                    .filter(|entry| {
+                        entry
+                            .path()
+                            .extension()
+                            .is_some_and(|extension| extension == "jsonl")
+                    })
+                    .count()
+                    + 1;
                 let thread = format!("thread-{number}");
                 OpenOptions::new()
                     .write(true)
                     .create_new(true)
                     .open(thread_file(&thread)?)?;
                 loaded.insert(thread.clone());
-                reply(&mut out, id, json!({"thread":{"id":thread}}))?;
+                reply(
+                    &mut out,
+                    id,
+                    json!({"thread":{"id":thread},"fixturePolicy":fixture_policy()}),
+                )?;
             }
-            "thread/resume" if params["excludeTurns"] == true => {
-                if !thread_file(thread)?.exists() {
-                    return Err(io::Error::other("missing stored fixture thread"));
+            "thread/resume" if restrictive(params) && params["excludeTurns"] == true => {
+                let state = fixture_resume(&read_turns(thread)?, held.is_some());
+                if !inspected.remove(thread)
+                    || state["hasGoal"] != false
+                    || state["hasTools"] != false
+                    || state["idle"] != true
+                {
+                    return Err(io::Error::other("unsafe fixture resume"));
                 }
                 loaded.insert(thread.into());
-                reply(&mut out, id, json!({"thread":{"id":thread}}))?;
+                reply(
+                    &mut out,
+                    id,
+                    json!({"thread":{"id":thread},"fixturePolicy":fixture_policy()}),
+                )?;
             }
             "thread/read" if params["includeTurns"] == true => {
-                let turns = BufReader::new(fs::File::open(thread_file(thread)?)?)
-                    .lines()
-                    .map(|line| Ok(serde_json::from_str::<Value>(&line?)?))
-                    .collect::<io::Result<Vec<_>>>()?;
+                let turns = read_turns(thread)?;
                 reply(&mut out, id, json!({"thread":{"id":thread,"turns":turns}}))?;
+            }
+            "thread/read" if params["includeTurns"] == false => {
+                let active = held.as_ref().is_some_and(|(owner, _)| owner == thread);
+                let state = fixture_resume(&read_turns(thread)?, active);
+                inspected.insert(thread.into());
+                reply(
+                    &mut out,
+                    id,
+                    json!({"thread":{"id":thread},"fixtureResume":state}),
+                )?;
             }
             "turn/start" if loaded.contains(thread) && held.is_none() => {
                 let submitted = params["input"][0]["text"].as_str().unwrap_or_default();
@@ -172,7 +244,7 @@ fn server() -> io::Result<()> {
                 } else {
                     submitted
                 };
-                let complete = turn(
+                let mut complete = turn(
                     &tid,
                     "completed",
                     json!([
@@ -180,6 +252,12 @@ fn server() -> io::Result<()> {
                         {"type":"agentMessage","id":"answer","text":text}
                     ]),
                 );
+                if matches!(
+                    question,
+                    "persist-goal" | "persist-tools" | "persist-active"
+                ) {
+                    complete["fixtureResumeHazard"] = json!(question);
+                }
                 save(thread, &complete)?;
                 if question == "lost-terminal" {
                     return Ok(());

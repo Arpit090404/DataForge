@@ -21,6 +21,17 @@ const metadata = [
     ['account/rateLimits/read', {}],
     ['model/list', { limit: 100, includeHidden: false }],
 ];
+const restrictionMethods = [
+    'config/read', 'configRequirements/read', 'experimentalFeature/list',
+];
+// These are configuration controls for the named features. Codex may still
+// expose built-in capabilities outside this list under its sandbox policy.
+const restrictedFeatures = [
+    'goals', 'shell_tool', 'unified_exec', 'shell_snapshot', 'code_mode',
+    'hooks', 'plugins', 'apps', 'browser_use', 'in_app_browser', 'multi_agent',
+    'multi_agent_v2', 'memories', 'image_generation', 'view_image',
+    'skill_mcp_dependency_install', 'skill_search', 'standalone_web_search',
+];
 
 function locate(binary) {
     if (binary) {
@@ -60,11 +71,12 @@ function childOptions(cwd) {
     return { cwd, env, windowsHide: true };
 }
 
-function appServer(binary, options) {
+function appServer(binary, options, args = [], methods = metadata.map(([name]) => name)) {
     const child = spawn(binary, ['app-server', '--stdio',
         '--config', 'check_for_update_on_startup=false',
         '--config', 'analytics.enabled=false',
         '--config', 'feedback.enabled=false',
+        ...args,
     ], {
         ...options,
         stdio: ['pipe', 'pipe', 'ignore'],
@@ -118,7 +130,7 @@ function appServer(binary, options) {
     const write = (message) => child.stdin.write(JSON.stringify(message) + '\n');
     return {
         request(method, params) {
-            assert.ok(method === 'initialize' || metadata.some(([name]) => name === method));
+            assert.ok(method === 'initialize' || methods.includes(method));
             assert.ok(!closed && !pending);
             return new Promise((resolve, reject) => {
                 pending = { id: ++id, resolve, reject, timer: setTimeout(fail, deadlineMs) };
@@ -163,9 +175,84 @@ function distribution(values) {
     };
 }
 
+async function restrictionProbe(binary, options) {
+    // This home is disposable and contains no Codex auth, rollout, or MCP
+    // configuration. File auth prevents use of an existing credential store.
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dataforge-codex-restrictions-'));
+    const args = [
+        '--config', 'cli_auth_credentials_store="file"',
+        '--config', 'approval_policy="never"',
+        '--config', 'sandbox_mode="read-only"',
+        '--config', 'allow_login_shell=false',
+        '--config', 'shell_environment_policy.inherit="none"',
+        '--config', 'project_doc_max_bytes=0',
+        '--config', 'web_search="disabled"',
+        '--config', 'mcp_servers={}',
+        '--config', 'otel.exporter="none"',
+        '--config', 'otel.trace_exporter="none"',
+        '--config', 'otel.metrics_exporter="none"',
+        '--enable', 'skip_host_skill_discovery',
+        ...restrictedFeatures.flatMap((feature) => ['--disable', feature]),
+    ];
+    try {
+        fs.writeFileSync(path.join(home, 'config.toml'), '[features]\ngoals = true\nshell_tool = true\nunified_exec = true\n', { flag: 'wx' });
+        const reports = [];
+        // Relaunch against the same synthetic home so a user layer cannot
+        // silently re-enable the named controls after process replacement.
+        for (let generation = 0; generation < 2; generation++) {
+            const server = appServer(binary, {
+                ...options,
+                env: { ...options.env, CODEX_HOME: home },
+            }, args, restrictionMethods);
+            try {
+                assert.ok(await server.request('initialize', {
+                    clientInfo: { name: 'dataforge-codex-pilot', version: '0.1.0' },
+                }));
+                server.initialized();
+                const status = await server.request('config/read', { includeLayers: true });
+                const requirements = await server.request('configRequirements/read', {});
+                const features = await server.request('experimentalFeature/list', { limit: 1000 });
+                const config = status?.config;
+                const userLayer = status?.layers?.find((layer) => layer.name?.type === 'user');
+                const controls = {
+                    syntheticUserLayerFound: ['goals', 'shell_tool', 'unified_exec'].every(
+                        (name) => userLayer?.config?.features?.[name] === true,
+                    ),
+                    goalsDisabled: config?.features?.goals === false &&
+                        features?.data?.some((row) => row.name === 'goals' && row.enabled === false) === true,
+                    listedFeaturesDisabled: restrictedFeatures.every((name) =>
+                        config?.features?.[name] === false &&
+                        requirements?.requirements?.featureRequirements?.[name] !== true),
+                    featureCatalogComplete: Array.isArray(features?.data) && features.nextCursor == null,
+                    requirementsReported: Boolean(requirements && Object.hasOwn(requirements, 'requirements')),
+                    noConfiguredMcp: config?.mcp_servers == null ||
+                        Object.keys(config.mcp_servers).length === 0,
+                    restrictedRuntimeConfig: config?.approval_policy === 'never' &&
+                        config?.sandbox_mode === 'read-only' && config?.web_search === 'disabled' &&
+                        config?.allow_login_shell === false && config?.project_doc_max_bytes === 0 &&
+                        config?.features?.skip_host_skill_discovery === true,
+                };
+                reports.push(controls);
+            } finally {
+                await server.close();
+            }
+        }
+        console.log(JSON.stringify({ version, mode: 'effective restriction metadata', starts: reports }, null, 2));
+        if (reports.some((checks) => Object.values(checks).some((passed) => !passed))) {
+            throw new Error('Missing restriction evidence');
+        }
+    } finally {
+        fs.rmSync(home, { recursive: true, force: true });
+    }
+}
+
 async function main() {
     assert.equal(process.platform, 'win32');
-    const binary = locate(process.argv[2]);
+    const args = process.argv.slice(2);
+    const restrictions = args[0] === '--restrictions';
+    if (restrictions) args.shift();
+    assert.ok(args.length <= 1);
+    const binary = locate(args[0]);
     const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'dataforge-codex-diagnostics-'));
     try {
         const options = childOptions(cwd);
@@ -181,6 +268,7 @@ async function main() {
             return result.stdout;
         }
         assert.equal(run(['--version']).trim(), `codex-cli ${version}`);
+        if (restrictions) return await restrictionProbe(binary, options);
         const initMs = [], execMs = [], freshPassMs = [], warmPassMs = [];
         const warmMethodMs = Object.fromEntries(metadata.map(([method]) => [method, []]));
         const statuses = [];

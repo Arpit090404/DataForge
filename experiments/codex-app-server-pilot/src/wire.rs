@@ -62,8 +62,70 @@ pub(crate) enum Input {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct ThreadResult {
     pub thread: Thread,
+    pub fixture_policy: Option<FixturePolicy>,
+    pub fixture_resume: Option<FixtureResume>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct FixturePolicy {
+    goals: bool,
+    dynamic_tools: bool,
+    built_in_tools: bool,
+    approval_policy: String,
+    sandbox: String,
+}
+
+impl FixturePolicy {
+    pub(crate) fn restricted(&self) -> bool {
+        !self.goals
+            && !self.dynamic_tools
+            && !self.built_in_tools
+            && self.approval_policy == "never"
+            && self.sandbox == "read-only"
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct FixtureResume {
+    has_goal: bool,
+    has_tools: bool,
+    idle: bool,
+}
+
+impl FixtureResume {
+    pub(crate) fn safe(&self) -> bool {
+        !self.has_goal && !self.has_tools && self.idle
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn scope_attestations_require_explicit_restricted_values() {
+    let policy = serde_json::json!({
+        "goals":false,"dynamicTools":false,"builtInTools":false,
+        "approvalPolicy":"never","sandbox":"read-only"
+    });
+    assert!(decode::<FixturePolicy>(policy.clone())
+        .unwrap()
+        .restricted());
+    for (key, value) in [
+        ("goals", true.into()),
+        ("dynamicTools", true.into()),
+        ("builtInTools", true.into()),
+        ("approvalPolicy", "on-request".into()),
+        ("sandbox", "workspace-write".into()),
+    ] {
+        let mut changed = policy.clone();
+        changed[key] = value;
+        assert!(!decode::<FixturePolicy>(changed).unwrap().restricted());
+    }
+    assert!(decode::<FixturePolicy>(serde_json::json!({"goals":false})).is_err());
+    assert!(decode::<FixtureResume>(serde_json::json!({"hasGoal":false,"idle":true})).is_err());
 }
 
 #[derive(Deserialize)]
@@ -189,7 +251,10 @@ impl Connection {
                 "clientInfo": {"name":"dataforge_fixture","version":"1"}
             }),
         )?;
-        if response["userAgent"].as_str() != Some("dataforge-fixture/1") || !early.is_empty() {
+        if response["userAgent"].as_str() != Some("dataforge-fixture/1")
+            || !decode::<FixturePolicy>(response["fixturePolicy"].clone())?.restricted()
+            || !early.is_empty()
+        {
             return Err(Error::Protocol);
         }
         connection.write(&serde_json::json!({"method":"initialized"}))?;
