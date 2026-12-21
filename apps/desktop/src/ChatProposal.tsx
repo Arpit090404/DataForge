@@ -5,6 +5,7 @@ import { cn } from 'cn';
 import { Button } from './components/ui/button';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from './components/ui/collapsible';
 import { Item, ItemActions, ItemContent, ItemDescription, ItemMedia, ItemTitle } from './components/ui/item';
+import { Spinner } from './components/ui/spinner';
 import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceIcon, TraceLine, TraceTitle } from './components/ui/trace';
 import { conversationError } from './conversations';
 import { ChatResultDelivery, type ResultPreview } from './ChatResultDelivery';
@@ -47,13 +48,14 @@ function detail(label: string, value: string, muted = false) {
   </div>;
 }
 
-export function ChatProposal({ proposal, projectId, datasetName, planStepTitle, recommendationStatus, busy, starting, cancelling, arrival, resultArrival, onDecide, onRun, onCancel,
+export function ChatProposal({ proposal, projectId, datasetName, planStepTitle, recommendationStatus, busy, starting, cancelling, arrival, resultArrival, onDecide, onApproveAndRun, onRun, onCancel,
   onDiscuss, onPublished, onNotebook, onOpenSessionResult, onPreviewLoaded, readOnly = false }: {
   proposal: AnalyticalProposal; projectId: string; datasetName: string; planStepTitle?: string;
   recommendationStatus?: 'pending' | 'accepted' | 'rejected' | 'invalidated'; busy: boolean; starting: boolean; cancelling: boolean;
   arrival?: boolean; resultArrival?: boolean;
   readOnly?: boolean;
   onDecide: (proposal: AnalyticalProposal, approve: boolean) => void;
+  onApproveAndRun: (proposal: AnalyticalProposal) => void;
   onRun: (proposal: AnalyticalProposal) => void; onCancel: (proposal: AnalyticalProposal) => void;
   onDiscuss: (proposal: AnalyticalProposal) => void; onPublished: (id: string) => void;
   onNotebook: (notebookId: string, blockId: string) => void; onOpenSessionResult: (id: string) => void;
@@ -61,10 +63,13 @@ export function ChatProposal({ proposal, projectId, datasetName, planStepTitle, 
 }) {
   const request = proposal.request;
   const label = request.kind === 'rows' ? 'View rows' : 'Summarize groups';
+  const planned = !!(proposal.planned_step_id || proposal.plan_revision_id || proposal.plan_revision_digest);
+  const runStatus = proposal.run_status ? {
+    claimed: 'Preparing', running: 'Running', cancel_requested: 'Stopping', succeeded: 'Completed',
+    failed: 'Failed', cancelled: 'Cancelled', interrupted: 'Interrupted',
+  }[proposal.run_status] : starting ? 'Preparing' : 'Approved to run';
   const status = {
-    pending: 'Awaiting decision', approved: proposal.run_status === 'succeeded' ? 'Completed'
-      : proposal.run_status === 'failed' ? 'Failed' : proposal.run_status === 'cancelled' ? 'Cancelled'
-      : proposal.run_status ? 'Running' : 'Approved to run',
+    pending: starting ? 'Submitting approval' : 'Awaiting decision', approved: runStatus,
     rejected: 'Rejected', invalidated: 'Invalidated — source or proposal changed',
   }[proposal.status];
   const completed = proposal.run_status === 'succeeded';
@@ -72,7 +77,7 @@ export function ChatProposal({ proposal, projectId, datasetName, planStepTitle, 
     <ItemMedia variant="icon"><ClipboardCheck aria-hidden="true"/></ItemMedia>
     <ItemContent className="min-w-0 basis-64">
       <ItemTitle className="flex-wrap">{label} <span className="chat-proposal-status" role="status" aria-live="polite">{readOnly && !proposal.run_status ? `Historical · ${status}` : status}</span></ItemTitle>
-      {!completed && <ItemDescription className="line-clamp-none">{planStepTitle ? `Plan step: ${planStepTitle}. ` : ''}{recommendationStatus === 'pending' ? 'Review the progress recommendation first. ' : ''}Analytical proposal · analysis runs only when you select Run.</ItemDescription>}
+      {!completed && <ItemDescription className="line-clamp-none">{planStepTitle ? `Plan step: ${planStepTitle}. ` : ''}{recommendationStatus === 'pending' ? 'Review the progress recommendation first. ' : ''}Read-only analysis on the selected dataset.</ItemDescription>}
       <Collapsible key={completed ? 'completed' : 'open'} defaultOpen={!completed} className="chat-operation-details">
         {completed && <CollapsibleTrigger render={<Button variant="ghost" size="xs" className="chat-operation-trigger" />}>
           Operation details <ChevronDown aria-hidden="true"/>
@@ -81,10 +86,15 @@ export function ChatProposal({ proposal, projectId, datasetName, planStepTitle, 
       </Collapsible>
       {proposal.status === 'pending' && !readOnly && <ItemActions className="mt-3 flex-wrap">
         <Button size="small" variant="secondary" disabled={busy} onClick={() => onDecide(proposal, false)}>Reject</Button>
-        <Button size="small" variant="primary" disabled={busy || (recommendationStatus !== undefined && recommendationStatus !== 'accepted')} onClick={() => onDecide(proposal, true)}>Approve</Button>
+        {planned ? <Button size="small" variant="primary" disabled={busy || (recommendationStatus !== undefined && recommendationStatus !== 'accepted')} onClick={() => onDecide(proposal, true)}>Approve</Button>
+          : <Button size="small" variant="primary" disabled={busy} loading={starting} onClick={() => onApproveAndRun(proposal)}>
+            {starting && <Spinner aria-hidden="true" className="motion-reduce:animate-none"/>}Approve &amp; run
+          </Button>}
       </ItemActions>}
       {proposal.status === 'approved' && !proposal.run_status && !readOnly && <ItemActions className="mt-3 flex-wrap">
-        <Button size="small" variant="primary" disabled={busy || starting} onClick={() => onRun(proposal)}>Run analysis</Button>
+        <Button size="small" variant="primary" disabled={busy} loading={starting} onClick={() => onRun(proposal)}>
+          {starting && <Spinner aria-hidden="true" className="motion-reduce:animate-none"/>}Run analysis
+        </Button>
       </ItemActions>}
       {(proposal.run_status || starting) && <Trace className="mt-3" aria-live="polite" data-slot="chat-proposal-tool">
         <ProposalTool proposal={proposal} starting={starting}/>
@@ -133,7 +143,10 @@ function ProposalTool({ proposal, starting }: { proposal: AnalyticalProposal; st
     </TraceCollapsibleTrigger><TraceCollapsibleContent>
       {status === 'succeeded' ? <dl className="flex flex-col gap-1 text-sm">
         {detail('Rows', String(proposal.result_row_count ?? 0))}
-      </dl> : <p>{proposal.run_error ?? 'No result was published.'}</p>}
+      </dl> : <div className="flex flex-col gap-1">
+        <p>{proposal.run_error ?? 'No result was published.'}</p>
+        {!proposal.plan_revision_id && status !== 'cancelled' && <p>Request a new proposal to try again.</p>}
+      </div>}
     </TraceCollapsibleContent></TraceCollapsible>;
   }
   return <TraceLine status="running">{icon}<TraceTitle>{title}</TraceTitle></TraceLine>;
@@ -151,6 +164,7 @@ export function useChatProposals(projectId: string | undefined, conversationId: 
   const currentRevision = useRef(revision);
   currentRevision.current = revision;
   const reads = useRef(0);
+  const launch = useRef<{ key: string } | null>(null);
   const key = `${projectId}/${conversationId}`;
   if (currentKey.current !== key) {
     currentKey.current = key;
@@ -189,8 +203,7 @@ export function useChatProposals(projectId: string | undefined, conversationId: 
   }, [projectId, conversationId, activeRun]);
 
   async function decide(proposal: AnalyticalProposal, approve: boolean) {
-    if (!projectId || !conversationId || busy || proposal.conversation_id !== conversationId) return;
-    const key = `${projectId}/${conversationId}`;
+    if (!projectId || !conversationId || busy || launch.current?.key === key || proposal.conversation_id !== conversationId) return;
     setBusy(true);
     setError('');
     try {
@@ -211,17 +224,18 @@ export function useChatProposals(projectId: string | undefined, conversationId: 
       } catch { /* Keep the error from the decision. */ }
     } finally { if (currentKey.current === key) setBusy(false); }
   }
-  async function run(proposal: AnalyticalProposal) {
-    if (!projectId || !conversationId || runningId || proposal.conversation_id !== conversationId ||
-      proposal.status !== 'approved' || proposal.run_status) return;
-    const key = `${projectId}/${conversationId}`;
+  async function run(proposal: AnalyticalProposal, approve = false) {
+    if (!projectId || !conversationId || launch.current?.key === key || busy || proposal.conversation_id !== conversationId ||
+      proposal.status !== (approve ? 'pending' : 'approved') || proposal.run_status) return;
+    const attempt = { key };
+    launch.current = attempt;
     setRunningId(proposal.id);
     setError('');
     try {
-      const finished = await invoke<AnalyticalProposal>('run_conversation_proposal_v1', {
+      const finished = await invoke<AnalyticalProposal>(approve ? 'approve_and_run_conversation_proposal_v1' : 'run_conversation_proposal_v1', {
         projectId, id: conversationId, turnId: proposal.turn_id, proposalId: proposal.id, binding: proposal.binding,
       });
-      if (currentKey.current === key) {
+      if (currentKey.current === key && launch.current === attempt) {
         reads.current += 1;
         setItems(previous => previous.map(item => item.id === finished.id ? finished : item));
         if (loaded?.revision !== currentRevision.current) refresh();
@@ -230,13 +244,19 @@ export function useChatProposals(projectId: string | undefined, conversationId: 
       let message = conversationError(cause);
       try {
         const refreshed = await invoke<AnalyticalProposal[]>('list_conversation_proposals_v1', { projectId, id: conversationId });
-        if (currentKey.current === key) {
+        if (currentKey.current === key && launch.current === attempt) {
+          reads.current += 1;
           setItems(refreshed);
           if (refreshed.some(item => item.id === proposal.id && ['failed', 'cancelled', 'interrupted'].includes(item.run_status ?? ''))) message = '';
         }
       } catch { /* Show the command error when saved state is unavailable. */ }
-      if (currentKey.current === key) setError(message);
-    } finally { if (currentKey.current === key) setRunningId(null); }
+      if (currentKey.current === key && launch.current === attempt) setError(message);
+    } finally {
+      if (launch.current === attempt) {
+        launch.current = null;
+        if (currentKey.current === key) setRunningId(null);
+      }
+    }
   }
   async function cancel(proposal: AnalyticalProposal) {
     if (!projectId || !conversationId || cancellingId || proposal.conversation_id !== conversationId) return;
@@ -270,5 +290,6 @@ export function useChatProposals(projectId: string | undefined, conversationId: 
   }
   const visible = !!projectId && !!conversationId && loaded?.key === key;
   const ready = visible && loaded.revision === revision;
-  return { items: visible ? items : [], ready, error, busy, runningId, cancellingId, decide, run, cancel, refresh };
+  return { items: visible ? items : [], ready, error, busy, runningId, cancellingId, decide, run,
+    approveAndRun: (proposal: AnalyticalProposal) => run(proposal, true), cancel, refresh };
 }

@@ -120,7 +120,7 @@ if (fixtureMode.has('citations')) {
       { evidence_id: unsupportedId, verified: false, selection: null, label: null, status: null },
     ] }];
 }
-const proposalMode = toolMode || ['proposals', 'proposal-run', 'proposal-cancel', 'proposal-fail', 'proposal-reopen', 'result-delivery', 'result-historical', 'result-partial', 'chart-result', 'chart-time', 'message-actions', 'plan', 'plan-step', 'plan-progress', 'plan-history', 'plan-timeline', 'plan-disclosure'].some(mode => fixtureMode.has(mode));
+const proposalMode = toolMode || ['proposals', 'proposal-run', 'proposal-cancel', 'proposal-fail', 'proposal-reopen', 'proposal-recover-approval', 'proposal-stale', 'result-delivery', 'result-historical', 'result-partial', 'chart-result', 'chart-time', 'message-actions', 'plan', 'plan-step', 'plan-progress', 'plan-history', 'plan-timeline', 'plan-disclosure'].some(mode => fixtureMode.has(mode));
 if (proposalMode) {
   turns = [{ id: 'proposal-turn', conversation_id: id, status: 'completed', sequence: 1, schema_version: 1, created_at: now, updated_at: now }];
   messages = [{ id: 'proposal-answer', conversation_id: id, turn_id: 'proposal-turn', role: 'assistant', status: 'saved', sequence: 1,
@@ -153,6 +153,8 @@ const proposals: AnalyticalProposal[] = proposalMode ? [{
   planned_step_id: null, plan_revision_id: null, plan_revision_digest: null,
   run_error: null, result_row_count: null,
 }] : [];
+let combinedProposalCalls = 0;
+let ordinaryClaims = 0;
 const resultPreview = { schema_version: 1 as const,
   columns: fixtureMode.has('chart-time') ? [{ name: 'Sale_Date', data_type: 'DATE' }, { name: 'Revenue', data_type: 'DOUBLE' }]
     : bigmartMode ? [{ name: 'Item_Type', data_type: 'text' }, { name: 'total_revenue', data_type: 'decimal' }]
@@ -434,12 +436,16 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
           return proposals[index];
         }
         if (args?.id !== id || args?.turnId !== proposals[0]?.turn_id || args?.proposalId !== proposals[0]?.id || args?.binding !== proposals[0]?.binding) throw Error('Wrong proposal binding');
+        if (args?.approve && !proposals[0].planned_step_id) throw Error('Ordinary proposal used a separate approval command');
         if (proposals[0].status !== 'pending') throw Error('Already decided');
         proposals[0] = { ...proposals[0], status: args?.approve ? 'approved' : 'rejected', decided_at: now };
         return proposals[0];
       }
+      case 'approve_and_run_conversation_proposal_v1':
       case 'run_conversation_proposal_v1': {
+        const combined = command === 'approve_and_run_conversation_proposal_v1';
         if (planStepMode && (args?.proposalId === 'proposal-2' || args?.proposalId === 'proposal-3')) {
+          if (combined) throw Error('Planned proposal used the combined command');
           const index = proposals.findIndex(item => item.id === args?.proposalId);
           if (index < 0 || args?.turnId !== proposals[index].turn_id || args?.binding !== proposals[index].binding || proposals[index].status !== 'approved' || proposals[index].run_status) throw Error('Wrong planned Run');
           const number = args.proposalId === 'proposal-2' ? 2 : 3;
@@ -461,7 +467,20 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
           return proposals[index];
         }
         if (args?.id !== id || args?.turnId !== proposals[0]?.turn_id || args?.proposalId !== proposals[0]?.id || args?.binding !== proposals[0]?.binding) throw Error('Wrong execution binding');
+        if (combined) {
+          combinedProposalCalls++;
+          if (args?.projectId !== projectId || proposals[0].planned_step_id || proposals[0].status !== 'pending' || proposals[0].run_status) throw Error('Invalid combined approval');
+          if (fixtureMode.has('proposal-stale')) {
+            proposals[0] = { ...proposals[0], status: 'invalidated' };
+            throw Error('The source changed before approval.');
+          }
+          proposals[0] = { ...proposals[0], status: 'approved', decided_at: now };
+          if (fixtureMode.has('proposal-recover-approval')) throw Error('Claim could not start.');
+        } else if (!proposals[0].planned_step_id && !fixtureMode.has('proposal-recover-approval')) {
+          throw Error('Ordinary proposal attempted the standalone Run command');
+        }
         if (proposals[0].status !== 'approved' || proposals[0].run_status) throw Error('Already run');
+        ordinaryClaims++;
         proposals[0] = { ...proposals[0], run_status: 'running', step_id: 'step-1', execution_id: 'execution-1' };
         await new Promise(resolve => setTimeout(resolve, 900));
         proposals[0] = proposals[0].run_status === 'cancel_requested'
@@ -2211,11 +2230,12 @@ if (fixtureMode.has('verify')) {
       return;
     }
     if (['proposal-run', 'proposal-cancel', 'proposal-fail'].some(mode => fixtureMode.has(mode))) {
-      await waitFor('proposal approval', () => button('Approve'));
-      button('Approve')?.click();
-      await waitFor('run action', () => button('Run analysis'));
-      button('Run analysis')?.click();
+      const approve = await waitFor('combined approval', () => button('Approve & run'));
+      check(!button('Approve') && !button('Run analysis'), 'Ordinary proposal exposed standalone approval or execution');
+      approve.click();
+      approve.click();
       await waitFor('running tool', () => document.querySelector('[data-slot="chat-proposal-tool"] [data-status="running"]'));
+      check(combinedProposalCalls === 1 && ordinaryClaims === 1, 'Repeated activation did not produce exactly one combined claim');
       if (fixtureMode.has('proposal-cancel')) {
         (await waitFor('stop action', () => button('Stop analysis'))).click();
         await waitFor('cancelled tool', () => document.body.textContent?.includes('Analytical operation stopped'));
@@ -2236,9 +2256,24 @@ if (fixtureMode.has('verify')) {
       }
       return;
     }
+    if (fixtureMode.has('proposal-recover-approval')) {
+      (await waitFor('combined approval', () => button('Approve & run'))).click();
+      const retry = await waitFor('explicit Run after committed approval', () => button('Run analysis'));
+      check(combinedProposalCalls === 1 && ordinaryClaims === 0 && !button('Approve & run'), 'Committed approval was lost or automatically claimed');
+      retry.click();
+      await waitFor('recovered execution result', () => button('Result details'));
+      check(combinedProposalCalls === 1 && Number(ordinaryClaims) === 1, 'Recovery did not claim the existing approval exactly once');
+      return;
+    }
+    if (fixtureMode.has('proposal-stale')) {
+      (await waitFor('combined approval', () => button('Approve & run'))).click();
+      await waitFor('source invalidation', () => document.body.textContent?.includes('Invalidated'));
+      check(combinedProposalCalls === 1 && ordinaryClaims === 0 && !button('Approve & run') && !button('Run analysis'), 'Stale proposal remained runnable');
+      return;
+    }
     if (fixtureMode.has('proposal-reopen')) {
       await waitFor('recovered interruption', () => document.body.textContent?.includes('Analytical operation interrupted'));
-      check(!button('Run analysis') && !button('Stop analysis'), 'Recovered proposal exposed an execution action');
+      check(!button('Approve & run') && !button('Run analysis') && !button('Stop analysis'), 'Recovered proposal exposed an execution action');
       (await waitFor('recovery details', () => button('Analytical operation interrupted'))).click();
       await waitFor('interruption reason', () => document.body.textContent?.includes('Execution was interrupted before completion.'));
       return;
@@ -2249,9 +2284,10 @@ if (fixtureMode.has('verify')) {
         check(card.textContent?.includes(expected), `Missing proposal detail: ${expected}`);
       }
       check(card.querySelector('[data-slot="item"]') === null && card.getAttribute('data-variant') === 'outline', 'Confirmation is not the outlined Item');
-      button('Approve')?.click();
-      await waitFor('persisted approval label', () => card.textContent?.includes('Approved to run'));
-      check(!button('Approve') && !button('Reject'), 'Decided proposal still has actions');
+      check(button('Approve & run') && !button('Approve') && !button('Run analysis'), 'Proposal confirmation must have one primary action');
+      (await waitFor('reject action', () => button('Reject'))).click();
+      await waitFor('persisted rejection', () => card.textContent?.includes('Rejected'));
+      check(!button('Approve & run') && !button('Reject') && ordinaryClaims === 0, 'Rejected proposal still has actions');
       return;
     }
     if (fixtureMode.has('citations')) {
@@ -2448,7 +2484,7 @@ if (fixtureMode.has('verify')) {
       await waitFor('visible proposal validation failure', () => document.querySelector<HTMLElement>('.chat-composer [role="alert"]')?.textContent?.includes('selected column is not in this dataset'));
       check(!button('Remove BigMart_Sales.csv') && !!document.querySelector('.chat-message[data-role="user"] [data-slot="attachment"]'),
         'Failed post-claim analysis lost its sent snapshot or retained draft context');
-      check(!button('Approve'), 'Invalid proposal became approvable');
+      check(!button('Approve') && !button('Approve & run'), 'Invalid proposal became approvable');
       return;
     }
     if (fixtureMode.has('bigmart')) {
@@ -2457,12 +2493,11 @@ if (fixtureMode.has('verify')) {
       await waitFor('cleared draft context', () => !button('Remove BigMart_Sales.csv'));
       check(composer.value === '', 'Accepted Analyze submission did not clear the draft');
       finish?.();
-      await waitFor('generated BigMart proposal', () => button('Approve'));
+      const approve = await waitFor('generated BigMart proposal', () => button('Approve & run'));
       check(!!document.querySelector('[data-slot="chat-analytical-proposal"][data-arrival="proposal"]'), 'New proposal did not enter');
       check(document.body.textContent?.includes('Item_Type') && document.body.textContent?.includes('Item_Outlet_Sales'),
         'The typed proposal does not show BigMart grouping and revenue fields');
-      button('Approve')?.click();
-      (await waitFor('approved BigMart run', () => button('Run analysis'))).click();
+      approve.click();
       const table = await waitFor('inline BigMart DuckDB result', () => document.querySelector<HTMLElement>('.chat-result-delivery [data-slot="table"]'));
       check(!!document.querySelector('.chat-result-delivery[data-arrival="result"]'), 'New analytical result did not enter');
       check(table.textContent?.includes('Dairy') && table.textContent?.includes('30.0') &&

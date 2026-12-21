@@ -1008,8 +1008,9 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
                           readOnly={!!item.plan_revision_id && (!ownerPlan || !ownerPlan.header.active ||
                             ownerPlan.state.investigation_status === 'archived' || ownerPlan.state.investigation_status === 'completed')}
                           arrival={arriving.current.proposals.has(item.id)} resultArrival={arriving.current.results.has(item.id)}
-                          busy={proposals.busy} starting={proposals.runningId === item.id} cancelling={proposals.cancellingId === item.id}
+                          busy={proposals.busy || !!proposals.runningId} starting={proposals.runningId === item.id} cancelling={proposals.cancellingId === item.id}
                           onDecide={(proposal, approve) => void proposals.decide(proposal, approve)}
+                          onApproveAndRun={proposal => void proposals.approveAndRun(proposal)}
                           onRun={proposal => void proposals.run(proposal)} onCancel={proposal => void proposals.cancel(proposal)}
                           onDiscuss={discussResult} onPublished={id => { proposals.refresh(); onSessionResultPublished(id); }}
                           onNotebook={onNotebookResult} onOpenSessionResult={onOpenSessionResult} onPreviewLoaded={proposals.refresh}/>;

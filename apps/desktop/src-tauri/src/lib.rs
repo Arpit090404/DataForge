@@ -885,6 +885,16 @@ async fn decide_conversation_proposal_v1(project_id: String, id: String, turn_id
         &id, &turn_id, &proposal_id, &binding, approve)).await.map_err(|_| storage_error())?
 }
 #[tauri::command]
+async fn approve_and_run_conversation_proposal_v1(project_id: String, id: String, turn_id: String,
+    proposal_id: String, binding: String, state: State<'_, ActiveProject>,
+    control: State<'_, analytics::AnalyticsControl>) -> Result<conversation::proposal::Proposal> {
+    let session = active_session(&state)?;
+    if session.project_id() != project_id { return Err(error("project_changed", "Open the selected project again.")); }
+    let control = control.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || conversation::proposal::approve_and_run(&session,
+        &id, &turn_id, &proposal_id, &binding, &control)).await.map_err(|_| storage_error())?
+}
+#[tauri::command]
 async fn run_conversation_proposal_v1(project_id: String, id: String, turn_id: String,
     proposal_id: String, binding: String, state: State<'_, ActiveProject>,
     control: State<'_, analytics::AnalyticsControl>) -> Result<conversation::proposal::Proposal> {
@@ -1431,7 +1441,7 @@ pub fn run() {
             list_conversations_v1, create_conversation_v1, open_conversation_v1,
             list_conversation_proposals_v1, get_analytical_chart_v1, save_analytical_chart_v1,
             decide_conversation_proposal_v1,
-            run_conversation_proposal_v1, cancel_conversation_proposal_v1,
+            approve_and_run_conversation_proposal_v1, run_conversation_proposal_v1, cancel_conversation_proposal_v1,
             rename_conversation_v1, delete_conversation_v1, save_conversation_message_v1,
             prepare_conversation_turn_v1, prepare_conversation_turn_v2,
             prepare_conversation_scope_v1, authorize_conversation_scope_v1, get_conversation_scope_v1,

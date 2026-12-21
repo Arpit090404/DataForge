@@ -7,6 +7,14 @@ const os = require('node:os');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 
+function seedOrdinaryProposal() {
+  const output = execFileSync('cargo.exe', ['test', '--locked', '--lib', 'native_ordinary_approve_and_run_fixture',
+    '--', '--ignored', '--nocapture'], { cwd: path.resolve(__dirname, '../src-tauri'), encoding: 'utf8', windowsHide: true });
+  const record = output.match(/^APPROVE_RUN_FIXTURE (\{.+\})\r?$/m)?.[1];
+  assert.ok(record, 'Rust did not emit the native proposal fixture');
+  return JSON.parse(record);
+}
+
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function until(read, label) {
   for (let attempt = 0; attempt < 300; attempt++) {
@@ -54,6 +62,7 @@ function authorizationFixture() {
 }
 
 async function main() {
+  const proposals = [];
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dataforge-files-ui-'));
   const server = net.createServer();
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -146,6 +155,87 @@ async function main() {
       '$p=Get-Process -Id ' + app.pid,
       'if (![Native]::MoveWindow($p.MainWindowHandle, 12, 12, ' + width + ', ' + height + ', $true)) { exit 1 }',
     ].join('; ')], { windowsHide: true });
+
+    if (process.argv.includes('--approve-run')) {
+      proposals.push(seedOrdinaryProposal());
+      proposals.push(seedOrdinaryProposal());
+      const [ready, stale] = proposals;
+      await waitFor(button('Open project'));
+      // Supply only the disposable project path in lieu of the system folder picker.
+      // Proposal listing, approval, claiming and DuckDB all use the real host.
+      await evaluate(`(() => {
+        const api = window.__TAURI_INTERNALS__;
+        const webview = window.chrome.webview;
+        const post = webview.postMessage.bind(webview);
+        webview.postMessage = message => {
+          const ipc = JSON.parse(message);
+          if (ipc.cmd === 'plugin:dialog|open') api.runCallback(ipc.callback, window.fixtureProjectPath);
+          else post(message);
+        };
+        const fetchNative = window.fetch.bind(window);
+        const dialogUrl = api.convertFileSrc('plugin:dialog|open', 'ipc');
+        window.fetch = (url, options) => url === dialogUrl ? Promise.resolve(new Response(JSON.stringify(window.fixtureProjectPath), {
+          headers: { 'Tauri-Response': 'ok', 'Content-Type': 'application/json' },
+        })) : fetchNative(url, options);
+      })()`);
+      const card = item => `[data-slot="chat-analytical-proposal"][data-proposal-id="${item.proposalId}"]`;
+      const submit = item => `[...${query(card(item))}.querySelectorAll('button')].find(button => button.textContent.trim() === 'Approve & run')`;
+      const openProject = async item => {
+        await evaluate('window.fixtureProjectPath = ' + JSON.stringify(item.path));
+        await click(button('Open project'));
+        await waitFor(card(item));
+      };
+      const list = item => invoke('list_conversation_proposals_v1', { projectId: item.projectId, id: item.conversationId });
+      const runArgs = item => ({ projectId: item.projectId, id: item.conversationId,
+        turnId: item.turnId, proposalId: item.proposalId, binding: item.binding });
+
+      resize(1440, 850);
+      const normalWidth = await until(async () => {
+        const width = await evaluate('innerWidth');
+        return width > 1100 && width;
+      }, 'normal WebView');
+      await openProject(ready);
+      await until(() => evaluate(`!!${submit(ready)} && !${submit(ready)}.disabled`), 'enabled combined action');
+      assert.equal(await evaluate(`[...${query(card(ready))}.querySelectorAll('button')].some(button => ['Approve', 'Run analysis'].includes(button.textContent.trim()))`), false);
+      await evaluate(`(() => { const approve = ${submit(ready)}; approve.click(); approve.click(); })()`);
+      await waitFor(card(ready) + ' [aria-label="Analytical result"]');
+      await until(() => evaluate(`(() => {
+        const cells = [...${query(card(ready))}.querySelectorAll('td')].map(cell => cell.textContent.trim());
+        const values = cells.map(Number);
+        return cells.includes('A') && cells.includes('B') && values.includes(18) && values.includes(2);
+      })()`), 'DuckDB group sums in the result table');
+      const completed = (await list(ready)).find(item => item.id === ready.proposalId);
+      assert.equal(completed.status, 'approved');
+      assert.equal(completed.run_status, 'succeeded');
+      assert.ok(completed.execution_id && completed.evidence_id && completed.decided_at);
+      await rejected('approve_and_run_conversation_proposal_v1', runArgs(ready));
+      const readCount = item => {
+        const db = new DatabaseSync(path.join(item.path, 'project.sqlite'), { readOnly: true });
+        try { return db.prepare('SELECT COUNT(*) AS n FROM executions').get().n; }
+        finally { db.close(); }
+      };
+      assert.equal(readCount(ready), 1, 'repeated requests must not add an execution');
+
+      resize(970, 680);
+      const narrowWidth = await until(async () => {
+        const width = await evaluate('innerWidth');
+        return width < 1101 && width;
+      }, 'narrow WebView');
+      await openProject(stale);
+      await until(() => evaluate(`!!${submit(stale)} && !${submit(stale)}.disabled`), 'pending proposal before source change');
+      fs.appendFileSync(stale.sourcePath, '\n');
+      await evaluate(`${submit(stale)}.click()`);
+      await until(() => evaluate(`${query(card(stale))}.innerText.includes('Invalidated')`), 'stale proposal rejected in Chat');
+      assert.equal((await list(stale)).find(item => item.id === stale.proposalId).run_status, null);
+      assert.equal(readCount(stale), 0, 'a stale source cannot produce an execution');
+
+      await openProject(ready);
+      await waitFor(card(ready) + ' [aria-label="Analytical result"]');
+      assert.equal((await list(ready)).find(item => item.id === ready.proposalId).execution_id, completed.execution_id);
+      assert.equal(readCount(ready), 1, 'reopening the project does not replay execution');
+      console.log('Packaged WebView2 Approve & run checks passed at CSS widths', normalWidth, 'and', narrowWidth, await evaluate('navigator.userAgent'));
+      return;
+    }
 
     await waitFor(button('Open project'));
     const setup = await evaluate('(async () => {' +
@@ -649,6 +739,12 @@ async function main() {
     app.kill();
     await sleep(300);
     try { fs.rmSync(directory, { recursive: true, force: true, maxRetries: 4, retryDelay: 200 }); } catch { /* WebView2 may still be leaving its isolated profile. */ }
+    for (const fixture of proposals) {
+      const root = path.resolve(fixture.root);
+      if (!/^dataforge-proposal-[\da-f-]{36}$/i.test(path.basename(root)) || path.dirname(root) !== path.resolve(os.tmpdir()) ||
+          path.dirname(path.resolve(fixture.path)) !== root) continue;
+      try { fs.rmSync(root, { recursive: true, force: true, maxRetries: 4, retryDelay: 200 }); } catch { /* Disposable fixture. */ }
+    }
   }
 }
 

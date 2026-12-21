@@ -123,7 +123,7 @@ The [Chat architecture audit](../spec/CHAT_ARCHITECTURE_PLAN.md) records the Win
 
 1. **C1 — timing and pending message:** Record redacted stage timings and render the user message immediately with accurate preparation, authorization and dispatch states. Accept in packaged WebView2.
 2. **C2 — Ask to Analyze (implemented):** The typed Ask outcome offers a same-question handoff with original bounded conversation history, verified current sources, and the existing authorization path. Host and renderer regression coverage uses provider fixtures.
-3. **C3 — Approve & run:** Accept a single action for ordinary read-only typed proposals, preserving the reviewed binding, durable approval and claim, and separate investigation approvals.
+3. **C3 — Approve & run (implemented):** One host action handles ordinary read-only typed proposals with separate durable approval and claim records. Planned approvals and explicit recovery for approved-but-unclaimed proposals use their existing controls.
 4. **C4 — preparation cost:** Benchmark the bounded history query and reduction of redundant evidence and diagnostic work. Keep live admission and exact claim and prelaunch checks.
 5. **C5 — provider feasibility:** Evaluate a pinned, project-scoped App Server against fresh exec. Use exec resume only as a comparison if needed. Keep production on fresh exec until a separate migration decision and Windows proof. This task may continue alongside Dashboard.
 
