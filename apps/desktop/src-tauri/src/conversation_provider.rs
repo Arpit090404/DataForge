@@ -19,6 +19,11 @@ use crate::{
 const GRANT_TTL: Duration = Duration::from_secs(300);
 #[path = "conversation_synthesis.rs"]
 mod synthesis;
+#[path = "conversation_native.rs"]
+mod native;
+pub(crate) use native::create_native_tables;
+pub(crate) fn native_transport_selected() -> bool { native::selected() }
+pub(crate) fn retire_native(project: &Path, conversation: &str) -> Result<()> { native::retire(project, conversation) }
 const RECIPIENT: &str = "OpenAI ChatGPT through the installed Codex CLI";
 const CONTEXT_BYTES: usize = 48 * 1024;
 const MAX_ANSWER_BYTES: usize = 64 * 1024;
@@ -427,23 +432,34 @@ fn conversation_markdown_mode_for_origin(project: Option<&Path>, conn: &Connecti
     question: &str, omit_history: bool, mode: ReplyMode, target_step_id: Option<&str>,
     investigation_id: Option<&str>, request_origin: RequestOrigin, handoff_turn_id: Option<&str>) -> Result<(String, bool, context::EvidenceContext)>
 {
+    let (markdown, history, evidence, _) = compose_disclosure(project, conn, project_id, id,
+        question, omit_history, mode, target_step_id, investigation_id, request_origin, handoff_turn_id)?;
+    Ok((markdown, history, evidence))
+}
+
+fn quoted_section(role: &str, text: &str) -> String {
+    let mut block = format!("## {role}\n\n");
+    for line in text.split('\n') {
+        block.push_str("    ");
+        block.push_str(line);
+        block.push('\n');
+    }
+    block.push('\n');
+    block
+}
+
+fn compose_disclosure(project: Option<&Path>, conn: &Connection, project_id: &str, id: &str,
+    question: &str, omit_history: bool, mode: ReplyMode, target_step_id: Option<&str>,
+    investigation_id: Option<&str>, request_origin: RequestOrigin, handoff_turn_id: Option<&str>)
+    -> Result<(String, bool, context::EvidenceContext, native::Disclosure)>
+{
     let intro = if request_origin == RequestOrigin::PlanTool { ACTION_INTRO } else { INTRO };
     let handoff_instructions = handoff_turn_id.map(|_| "## Analyze an earlier Ask question\n\nInterpret the original analyst question using any earlier messages below and the current disclosed evidence.\n\n").unwrap_or("");
     const HISTORY_LIMITATION: &str = "Older conversation messages were omitted to fit the context limit.\n\n";
-    fn section(role: &str, text: &str) -> String {
-        let mut block = format!("## {role}\n\n");
-        for line in text.split('\n') {
-            block.push_str("    ");
-            block.push_str(line);
-            block.push('\n');
-        }
-        block.push('\n');
-        block
-    }
 
     let omit_history = omit_history || matches!(mode, ReplyMode::Plan | ReplyMode::Progress | ReplyMode::Synthesis);
     let (display_question, mut mentioned) = super::mentions::resolve(conn, project_id, question)?;
-    let latest = section(if request_origin == RequestOrigin::PlanTool { "Requested investigation action" }
+    let latest = quoted_section(if request_origin == RequestOrigin::PlanTool { "Requested investigation action" }
         else { "Latest user message" }, &display_question);
     let mut synthesis_binding = None;
     let plan_context = if mode == ReplyMode::Plan {
@@ -520,7 +536,7 @@ fn conversation_markdown_mode_for_origin(project: Option<&Path>, conn: &Connecti
         ).optional().map_err(|_| storage_error())?.ok_or_else(consent_required)).transpose()?;
         // The shortest possible history block is an empty User section. Include one
         // extra row to distinguish omitted history from an exact fit.
-        let row_limit = (CONTEXT_BYTES.saturating_sub(size + history_notice_bytes) / section("User", "").len() + 1) as i64;
+        let row_limit = (CONTEXT_BYTES.saturating_sub(size + history_notice_bytes) / quoted_section("User", "").len() + 1) as i64;
         let mut statement = conn.prepare(if handoff_cutoff.is_some() {
             "SELECT role,body FROM conversation_messages WHERE conversation_id=?1 AND sequence<?2
              ORDER BY sequence DESC LIMIT ?3"
@@ -534,7 +550,7 @@ fn conversation_markdown_mode_for_origin(project: Option<&Path>, conn: &Connecti
                 "user" => "User", "assistant" => "Assistant", _ => return Err(storage_error()),
             };
             let text = row.get_ref(1).map_err(|_| storage_error())?.as_str().map_err(|_| storage_error())?;
-            let block = section(role, &super::mentions::display_history(text));
+            let block = quoted_section(role, &super::mentions::display_history(text));
             if size + block.len() + history_notice_bytes > CONTEXT_BYTES {
                 truncated = true;
                 break;
@@ -555,14 +571,21 @@ fn conversation_markdown_mode_for_origin(project: Option<&Path>, conn: &Connecti
         }
         markdown.push_str(HISTORY_LIMITATION);
     }
+    let history_start = markdown.len();
     for block in retained.iter().rev() { markdown.push_str(block); }
+    let history_end = markdown.len();
     markdown.push_str(&evidence.markdown);
     markdown.push_str(&latest);
-    Ok((markdown, !retained.is_empty(), evidence))
+    let disclosure = native::Disclosure {
+        history: history_start..history_end, latest,
+        complete_history: !omit_history && !truncated && handoff_turn_id.is_none(),
+    };
+    Ok((markdown, !retained.is_empty(), evidence, disclosure))
 }
 
 pub(crate) fn clear_grant() -> Result<()> {
     CONTROL.lock().map_err(|_| storage_error())?.grant = None;
+    native::retire_all()?;
     Ok(())
 }
 
@@ -729,7 +752,7 @@ fn check_handoff(conn: &Connection, project_id: &str, id: &str, origin: Option<&
     Ok(())
 }
 
-fn claim(grant: &Grant) -> Result<()> {
+fn claim(grant: &Grant) -> Result<native::Disclosure> {
     let _session_guard = grant.scoped.as_ref().map(|scoped| scoped.session.guard()).transpose()?;
     let mut conn = connected(&grant.project, &grant.project_id)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|_| storage_error())?;
@@ -740,7 +763,7 @@ fn claim(grant: &Grant) -> Result<()> {
     if grant.request_origin == RequestOrigin::PlanTool && planned.is_none() {
         return Err(error("plan_binding_invalid","Plan activity requires an explicit planned investigation request."));
     }
-    let (markdown, _, evidence) = conversation_markdown_mode_for_origin(Some(&grant.project), &tx, &grant.project_id, id,
+    let (markdown, _, evidence, disclosure) = compose_disclosure(Some(&grant.project), &tx, &grant.project_id, id,
         &grant.text, grant.replace, grant.mode, grant.step_binding.as_ref().map(|step| step.step_id.as_str()),
         planned.as_ref().map(|(investigation,_,_)| investigation.as_str()),grant.request_origin,grant.handoff_turn_id.as_deref())?;
     if markdown != grant.markdown || evidence != grant.evidence {
@@ -799,7 +822,8 @@ fn claim(grant: &Grant) -> Result<()> {
     }
     tx.execute("UPDATE conversations SET updated_at=?1 WHERE id=?2", params![now(),id])
         .map_err(|_| storage_error())?;
-    tx.commit().map_err(|_| storage_error())
+    tx.commit().map_err(|_| storage_error())?;
+    Ok(disclosure)
 }
 
 #[cfg(test)]
@@ -1007,7 +1031,18 @@ fn start_guarded(
     let diagnostic = advisory::probe();
     emit(Progress::Timing { phase: "admission", elapsed_ms: elapsed_ms(admission_started) });
     if cancelled() { return open(&project, project_id, id); }
-    let diagnostic = diagnostic?;
+    let diagnostic = diagnostic.map_err(|cause| {
+        if native::selected() { let _ = native::retire_all(); }
+        cause
+    })?;
+    if native::selected() {
+        let identity = codex::chat_admission(&diagnostic, &grant.model, &grant.effort).map_err(|cause| {
+            let _ = native::retire_all();
+            cause
+        })?;
+        native::retain_identity(&identity)?;
+        native::home(&project)?;
+    }
     if let Some(scoped) = &grant.scoped {
         let current = super::grants::ProviderBinding::verified(&diagnostic,&grant.model,&grant.effort,"auto")?;
         let standing = super::grants::validate(&scoped.session,id,&scoped.grant_id,&current)?;
@@ -1025,6 +1060,20 @@ fn start_guarded(
         println!("pre-turn allowance: {}", serde_json::to_value(&diagnostic).unwrap()["usage_windows"]);
     }
     let scratch = Scratch::new(&project)?;
+    if native::selected() {
+        let mut keep = None;
+        let outcome = dispatch_turn(&grant, cancelled, &mut emit, |disclosure, progress| {
+            let (answer, binding) = native::run(&grant, &diagnostic, scratch, disclosure, &cancel, progress)?;
+            keep = binding;
+            Ok((answer, None))
+        });
+        let token = grant.token.to_string();
+        if outcome.as_ref().is_ok_and(|detail| detail.turns.iter().any(|turn|
+            turn.id == token && matches!(turn.status, TurnStatus::Completed))) {
+            native::remember(keep)?;
+        }
+        return outcome;
+    }
     let mut command = codex::chat_command(&diagnostic, &grant.model, &grant.effort, &scratch.0)?;
     dispatch(&grant, &mut command, cancelled, &mut emit, codex::supports_chat_reasoning_summary(&diagnostic),
         #[cfg(test)] live_diagnostics)
@@ -1033,14 +1082,32 @@ fn start_guarded(
 fn dispatch(grant: &Grant, command: &mut std::process::Command, cancelled: impl Fn() -> bool,
     emit: &mut impl FnMut(Progress), verified_summary_stream: bool, #[cfg(test)] live_diagnostics: bool,
 ) -> Result<ConversationDetail> {
+    dispatch_turn(grant, &cancelled, emit, |_, progress| {
+        let mut diagnostics = stream::Diagnostics::default();
+        let completed = stream::chat_text(command, grant.markdown.clone(), &mut || Ok(cancelled()),
+            &mut |event| progress(event), &mut diagnostics, verified_summary_stream);
+        #[cfg(test)]
+        if live_diagnostics {
+            match &completed {
+                Ok((_, usage, _)) => println!("exec token usage: {}", serde_json::to_value(usage).unwrap()),
+                Err(cause) => println!("{}; diagnostics: {}", cause.code, serde_json::to_value(&diagnostics).unwrap()),
+            }
+        }
+        completed.map(|(text, _, summary)| (text, summary))
+    })
+}
+
+fn dispatch_turn(grant: &Grant, cancelled: impl Fn() -> bool, emit: &mut impl FnMut(Progress),
+    send: impl FnOnce(native::Disclosure, &mut dyn FnMut(stream::Progress)) -> Result<(String, Option<String>)>,
+) -> Result<ConversationDetail> {
     let claim_started = Instant::now();
-    {
+    let disclosure = {
         let state = CONTROL.lock().map_err(|_| storage_error())?;
         if state.closing || cancelled() {
             return open(&grant.project, &grant.project_id, &grant.conversation_id);
         }
-        claim(grant)?;
-    }
+        claim(grant)?
+    };
     emit(Progress::Timing { phase: "claim", elapsed_ms: elapsed_ms(claim_started) });
     let mut activity = vec![TraceActivity::ContextPinned { records: grant.evidence.pins.len() }];
     emit(Progress::Stage { stage: "context_saved" });
@@ -1058,9 +1125,8 @@ fn dispatch(grant: &Grant, command: &mut std::process::Command, cancelled: impl 
         }
     }
     emit(Progress::Stage { stage: "provider_starting" });
-    let mut diagnostics = stream::Diagnostics::default();
     let started = Instant::now();
-    let completed = stream::chat_text(command, grant.markdown.clone(), &mut || Ok(cancelled()), &mut |event| {
+    let completed = send(disclosure, &mut |event| {
         let milestone = match event {
             stream::Progress::Connected => {
                 emit(Progress::Timing { phase: "first_provider_event", elapsed_ms: elapsed_ms(started) });
@@ -1081,18 +1147,9 @@ fn dispatch(grant: &Grant, command: &mut std::process::Command, cancelled: impl 
             let _ = trace::save_active(&conn, &grant.conversation_id, &token, &activity);
         }
         emit(Progress::Activity { activity: milestone });
-    }, &mut diagnostics, verified_summary_stream);
-    #[cfg(test)]
-    if live_diagnostics {
-        match &completed {
-            Ok((_, usage, _)) => println!("exec elapsed: {} ms; token usage: {}", started.elapsed().as_millis(),
-                serde_json::to_value(usage).unwrap()),
-            Err(cause) => println!("exec elapsed: {} ms; {}; diagnostics: {}", started.elapsed().as_millis(),
-                cause.code, serde_json::to_value(&diagnostics).unwrap()),
-        }
-    }
+    });
     let (outcome, summary_text) = match completed {
-        Ok((text, _, summary)) => (Ok(text), summary),
+        Ok((text, summary)) => (Ok(text), summary),
         Err(cause) => (Err(cause), None),
     };
     let state = CONTROL.lock().map_err(|_| storage_error())?;
@@ -1138,6 +1195,7 @@ pub(crate) fn request_shutdown() -> bool {
     let Ok(mut state) = CONTROL.lock() else { return false };
     state.grant = None;
     state.closing = true;
+    let _ = native::retire_all();
     if let Some(run) = &state.running {
         run.cancel.store(true, Ordering::Release);
         true
