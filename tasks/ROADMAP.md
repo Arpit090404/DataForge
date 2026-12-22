@@ -1,18 +1,18 @@
 # DataForge roadmap
 
-**Status.** The [AI-native migration](#ai-native-migration) is the active Chat direction. Windows ships guarded exec by default and an explicit, restricted Codex App Server route. The milestones below it record the existing workspace and earlier acceptance work. See [progress.md](../progress.md) for what has run.
+**Status.** The [AI-native migration](#ai-native-migration) is the active Chat direction. Windows uses guarded exec by default and offers an opt-in Codex App Server workspace route. The milestones below it record the existing workspace and earlier acceptance work. See [progress.md](../progress.md) for what has run.
 
 ## AI-native migration
 
 [ADR 0018](../spec/DECISIONS/0018-ai-native-analytics-workspace.md) defines the target ownership and the scope of earlier decisions it replaces.
 
-1. **Make existing Chat use native threads.** Extend the current Rust adapter and packaged UI for durable native binding, explicit resume, streaming text and plans, compaction, permission prompts, and Stop. Add project-level cloud disclosure and provider billing and usage feedback. Exercise isolated Windows startup, account and project changes, reconnect, permission denial, and interrupt races in integrated fixtures and packaged WebView2. Verify the native lifecycle with authorized synthetic data before cutover. Switch the new route to provider context and billing together with the matching disclosures. Preserve existing conversation history and never replay an uncertain send.
+1. **Make existing Chat use native threads and workspace tools.** Reuse the installed Codex sign-in, durable native binding, resume, streaming, planning, permission prompts, and Stop. Accept the actual native workspace scope with cloud disclosure, broader local reads, project workspace writes, existing Windows limitations, and no automatic escalation. Verify logical project and account changes, reconnect, permission decisions, and interruption in focused tests. Complete analyst-run live acceptance in the app before changing the default. Preserve saved conversations and never replay an uncertain send.
 2. **Deliver a complete agent analysis.** Wire bounded Files reads, registered schemas, and read-only DuckDB operations into the native turn. A packaged test must take a question through an actual local query and show the saved result with its source revision and execution provenance. Cover denied and foreign requests, protected paths, changed sources, cancellation, duplicate tool calls, and reopening. Once this workflow passes, remove mandatory proposal/approve/run and custom investigation orchestration from new agent turns. Keep saved plans, proposals, results, and manual workflows usable.
 3. **Add agent-authored artifacts.** After read-only analysis is accepted, expose revision-checked Notebook creation and edits. Extend the same pattern to Dashboard as its host models and commands become available. Test permission denial, stale revisions, conflict handling, cancellation, persistence, and links to the originating results. Check destructive changes and out-of-scope access with explicit approvals.
 
-Use the shipped App Server path, integrated fixtures, and release verification for each slice. Make native agent Chat the default after steps 1 and 2 pass. Remove redundant Chat launch and grant paths with that cutover. Guarded Audit and historical record access remain supported.
+Use the shipped App Server path, integrated fixtures, and release verification for each slice. Keep App Server opt-in pending analyst acceptance. Guarded Chat remains available for rollback. Guarded Audit and historical record access remain supported.
 
-The opt-in Windows route implements Step 1 thread resume, Ask and Plan streaming, Stop, cloud review, and provider billing. Its initial permission profile can surface and deny a scoped request. Project file and command access remain disabled. Live acceptance requires a separately authorized run with an authenticated disposable project. [Step 1 verification](../progress.md#ai-native-chat-step-1)
+The opt-in Windows route implements native file and command tools, one-time permission decisions, thread resume, Ask and Plan streaming, Stop, cloud review, and provider billing. The analyst uses a disposable project and the existing Codex sign-in for [manual acceptance](../progress.md#manual-native-chat-acceptance).
 
 ## Earlier verification
 

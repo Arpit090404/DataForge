@@ -77,7 +77,7 @@ type NativeTurnInput = { model: string; effort: string; planMode: boolean; discl
 type TurnEvent = { kind: 'progress'; text: string } | { kind: 'waiting' } | { kind: 'stage'; stage: Exclude<TurnStage, 'subscription_check'> }
   | { kind: 'activity'; activity: TraceCheckpoint }
   | { kind: 'timing'; phase: 'admission' | 'claim' | 'first_provider_event' | 'provider_startup'; elapsed_ms: number }
-  | { kind: 'native_delta'; item_id: string; text: string } | NativePlan | NativePermission
+  | { kind: 'native_delta' | 'native_text_snapshot'; item_id: string; text: string } | NativePlan | NativePermission
   | { kind: 'native_permission_resolved'; approval_id: string };
 type ReplyRequest = { token: string; id: string; projectId: string; ready: boolean; stopping: boolean; terminal?: boolean;
   approval?: NativePermission; decidingApproval?: string };
@@ -119,7 +119,7 @@ export function useConversations(projectId: string | undefined, projectSession: 
   const [reload, setReload] = useState(0);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [reply, setReply] = useState<ActiveReply | null>(null);
-  const [replyError, setReplyError] = useState<{ id: string; message: string; code?: string } | null>(null);
+  const [replyError, setReplyError] = useState<{ id: string; message: string; code?: string; nativeTurnId?: string } | null>(null);
   const [localSubmission, setLocalSubmission] = useState<LocalSubmission | null>(null);
   const replyRequest = useRef<ReplyRequest | null>(null);
   const generation = useRef(0);
@@ -266,11 +266,11 @@ export function useConversations(projectId: string | undefined, projectSession: 
       }
       setReply(previous => {
         if (previous?.token !== request.token) return previous;
-        if (previous.native && event.kind === 'native_delta') {
+        if (previous.native && (event.kind === 'native_delta' || event.kind === 'native_text_snapshot')) {
           const parts = previous.native.parts;
           const part = parts.find(item => item.id === event.item_id);
           if (part) return { ...previous, ready: true, native: { ...previous.native, parts: parts.map(item =>
-            item === part ? { ...item, text: item.text + event.text } : item) } };
+            item === part ? { ...item, text: event.kind === 'native_delta' ? item.text + event.text : event.text } : item) } };
           return { ...previous, ready: true, native: { ...previous.native, parts: [...parts, { id: event.item_id, text: event.text }] } };
         }
         if (previous.native && event.kind === 'native_plan') return { ...previous, ready: true, native: { ...previous.native, plan: event } };
@@ -314,7 +314,8 @@ export function useConversations(projectId: string | undefined, projectSession: 
       } catch (failure) {
         request.terminal = true;
         if (current !== generation.current) return;
-        setReplyError({ id, message: conversationError(failure), code: conversationErrorCode(failure) });
+        setReplyError({ id, message: conversationError(failure), code: conversationErrorCode(failure),
+          nativeTurnId: native ? request.token : undefined });
         try {
           const detail = await invoke<Conversation>('open_conversation_v1', { projectId, id });
           if (current !== generation.current) return;

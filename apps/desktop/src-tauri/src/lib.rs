@@ -21,6 +21,7 @@ mod investigation;
 mod evidence;
 mod audit;
 mod conversation;
+#[path = "conversation_app_server.rs"]
 mod conversation_rpc;
 
 const SCHEMA_VERSION: i64 = 42;

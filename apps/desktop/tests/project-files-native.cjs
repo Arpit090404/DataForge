@@ -151,9 +151,14 @@ async function main() {
   await new Promise(resolve => server.close(resolve));
   const exe = path.resolve(__dirname, '../src-tauri/target/release/dataforge.exe');
   const nativeAgentStatus = process.argv.includes('--native-agent-status');
+  const nativeCodexHome = path.join(directory, 'installed-codex-home');
+  if (nativeAgentStatus) {
+    fs.mkdirSync(nativeCodexHome);
+    fs.writeFileSync(path.join(nativeCodexHome, 'config.toml'), 'cli_auth_credentials_store = "file"\n');
+  }
   const app = spawn(exe, [], { windowsHide: true, env: {
     ...process.env,
-    ...(nativeAgentStatus ? { DATAFORGE_CODEX_CHAT_TRANSPORT: 'app-server' } : {}),
+    ...(nativeAgentStatus ? { DATAFORGE_CODEX_CHAT_TRANSPORT: 'app-server', CODEX_HOME: nativeCodexHome } : {}),
     WEBVIEW2_USER_DATA_FOLDER: path.join(directory, 'webview'),
     WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '--remote-debugging-port=' + port,
   } });
@@ -246,11 +251,12 @@ async function main() {
       const status = await invoke('native_agent_chat_status_v1', { projectId });
       assert.equal(status.enabled, true);
       assert.equal(status.disclosure_key, null);
-      assert.match(status.blocker, /authenticated Codex home/);
+      assert.match(status.permission_scope, /Workspace writes, broader local reads/);
+      assert.match(status.blocker, /Sign in with ChatGPT using the installed Codex CLI/);
       assert.equal(fs.existsSync(path.join(result.project.path, '.dataforge-codex')), false);
       const foreign = await rejected('native_agent_chat_status_v1', { projectId: 'foreign' });
       assert.equal(foreign.code, 'project_changed');
-      console.log('Packaged native Chat status verified project ownership and required authenticated home.');
+      console.log('Packaged native Chat status verified project ownership, workspace scope, and managed CLI sign-in.');
       return;
     }
 

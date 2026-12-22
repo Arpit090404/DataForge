@@ -315,6 +315,7 @@ pub(crate) enum Progress {
     Timing { phase: &'static str, elapsed_ms: u64 },
     Progress { text: String },
     NativeDelta { item_id: String, text: String },
+    NativeTextSnapshot { item_id: String, text: String },
     NativePlan { explanation: Option<String>, steps: Vec<crate::conversation_rpc::PlanStep> },
     NativePermission { approval_id: String, summary: String, allow_once: bool },
     NativePermissionResolved { approval_id: String },
