@@ -17,6 +17,8 @@ const modelSelectionMode = fixtureMode.has('model-selection');
 const namingMode = fixtureMode.has('chat-naming');
 const handoffMode = fixtureMode.has('analysis-handoff');
 const handoffScoped = handoffMode && fixtureMode.has('scope-chat');
+let nativeDenied = false;
+let nativeToken: string | undefined;
 if (modelSelectionMode) localStorage.removeItem('dataforge:chat-codex-configuration');
 let capabilityCatalog: 'all' | 'removed' | 'unavailable' = 'all';
 const syntheticCodex = { model: 'synthetic-model', display_name: 'Synthetic model', is_default: true,
@@ -294,6 +296,12 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
   },
   unregisterCallback: (handle: number) => callbacks.delete(handle),
   invoke: async (command: string, args?: Record<string, unknown>) => {
+    if (command === 'native_agent_chat_status_v1') {
+      const enabled = fixtureMode.has('native-agent');
+      return { enabled, provider: 'OpenAI Codex', account: enabled ? 'Signed in with ChatGPT' : null,
+        permission_scope: 'Private fixture session', disclosure_key: enabled ? 'fixture-cloud-key' : null,
+        models: enabled ? [syntheticCodex] : [] };
+    }
     if (toolMode) {
       if (command === 'plugin:dialog|open') return 'fixture';
       if (command === 'open_project') return { project: { id: projectId, name: 'Retail study', path: 'fixture' }, datasets: [] };
@@ -660,6 +668,41 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
           requestOrigin: args?.requestOrigin as 'analyst' | 'plan_tool' | undefined };
         return { ...grant, evidence, model: args?.model, recipient: 'Synthetic recipient', includes_history: !args?.replaceThread };
       }
+      case 'start_native_conversation_turn_v1': {
+        if (!fixtureMode.has('native-agent') || args?.disclosureKey !== 'fixture-cloud-key'
+          || args.effort !== 'low' || args.planMode !== true || args.automaticReloadDisabled !== undefined) {
+          throw Error('Invalid native fixture dispatch');
+        }
+        nativeToken = String(args.token);
+        persistUser(String(args.text), 'running', nativeToken);
+        const callback = callbacks.get((args.events as { id: number }).id);
+        let index = 0;
+        const emit = (message: Record<string, unknown>) => callback?.({ index: index++, message });
+        emit({ kind: 'waiting' });
+        emit({ kind: 'stage', stage: 'context_saved' });
+        emit({ kind: 'activity', activity: { kind: 'provider_started' } });
+        emit({ kind: 'native_plan', steps: [{ step: 'Read the synthetic request', status: 'inProgress' }] });
+        emit({ kind: 'native_delta', item_id: 'native-answer', text: 'Streaming fixture answer' });
+        emit({ kind: 'native_permission', approval_id: 'fixture-approval', summary: 'This action is unavailable.', allow_once: false });
+        for (let wait = 0; !stopped && wait < 250; wait++) {
+          await new Promise(resolve => setTimeout(resolve, 20));
+          if (nativeDenied) {
+            nativeDenied = false;
+            emit({ kind: 'native_permission_resolved', approval_id: 'fixture-approval' });
+          }
+        }
+        if (!stopped) throw Error('Native fixture did not receive Stop');
+        turns = turns.map(turn => turn.id === nativeToken ? { ...turn, status:'cancelled' } : turn);
+        callback?.({ index, end:true });
+        return detail();
+      }
+      case 'resolve_native_conversation_permission_v1': {
+        if (args?.token !== nativeToken || args?.approvalId !== 'fixture-approval' || args?.decision !== 'deny') {
+          throw Error('Native fixture accepted the wrong approval');
+        }
+        nativeDenied = true;
+        return;
+      }
       case 'start_conversation_turn_v1': {
         if (!grant || args?.token !== grant.token || (grant.scoped
           ? args?.acknowledgedDisclosure !== false || args?.automaticReloadDisabled !== false
@@ -1005,6 +1048,27 @@ if (fixtureMode.has('verify')) {
   }
 
   void (async () => {
+    if (fixtureMode.has('native-agent')) {
+      const composer = await waitFor('native composer', () => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]'));
+      await waitFor('cloud disclosure control', () => button('Cloud disclosure'));
+      check(!document.querySelector('[aria-label^="Conversation authorization"]'), 'Native Chat has the guarded consent controls');
+      await chooseMode('Plan');
+      type(composer, 'Synthetic planning question');
+      await waitFor('native Send', () => button('Send to Codex')?.disabled === false && button('Send to Codex'));
+      button('Send to Codex')?.click();
+      await waitFor('first cloud review', () => button('Agree and send'));
+      check(!nativeToken, 'A request was sent before acknowledging cloud inference');
+      button('Agree and send')?.click();
+      await waitFor('streamed native plan and answer', () =>
+        document.body.textContent?.includes('Read the synthetic request') && document.body.textContent?.includes('Streaming fixture answer'));
+      await waitFor('native permission request', () => button('Deny'));
+      check(!button('Allow once'), 'A denied permission profile offered elevation');
+      button('Deny')?.click();
+      await waitFor('cleared permission', () => !button('Deny'));
+      button('Stop reply')?.click();
+      await waitFor('durable cancelled turn', () => turns.some(turn => turn.id === nativeToken && turn.status === 'cancelled'));
+      return;
+    }
     if (handoffMode) {
       const initial = await waitFor('saved handoff action', () => {
         const action = button('Analyze this question');

@@ -1,6 +1,18 @@
 # DataForge progress
 
-## Persistent Codex App Server transport
+## AI-native Chat Step 1
+
+The explicit Windows App Server route now submits new messages directly through the existing RPC adapter. Schema 42 binds a resumable native thread to its project conversation, private home, managed account, and permission profile. Only a verified completed turn advances the resume checkpoint. Restart checks the stored thread and history before issuing an explicit native resume. Uncertain sends never replay automatically. The desktop keeps guarded exec as the default pending rollout.
+
+The native composer shows cloud inference, provider account, and the effective permission scope. It offers Ask and native Plan mode, streams text and plan snapshots, and uses the existing Stop button. The permission bridge correlates the native request with the active turn and denies escalation in the initial read-only profile. Project Files and commands stay unavailable until an effective Windows boundary is verified. Native Chat uses Codex-managed usage and billing. Guarded Chat and Audit retain their existing controls. Manual analytical workflows and historical records are preserved. No Step 2 tools were added. [ADR 0018](spec/DECISIONS/0018-ai-native-analytics-workspace.md)
+
+`cargo test --offline --locked --manifest-path apps/desktop/src-tauri/Cargo.toml --lib conversation -- --test-threads=1` passed 136 tests with six opt-in fixtures skipped. The native protocol fixture covered successive turns, a child restart, validated resume, permission denial, and interruption through the provider terminal event. In `apps/desktop`, `npx --no-install tsc --noEmit` passed. `CHAT_FIXTURE_MODE=native-agent,native-agent&narrow,lifecycle,send-responsive` with `node tests/chat-components.cjs` passed the rendered Chat checks at desktop and narrow widths.
+
+From `apps/desktop`, `npm run tauri:build -- --no-bundle` rebuilt [`dataforge.exe`](apps/desktop/src-tauri/target/release/dataforge.exe). `node tests/project-files-native.cjs --native-agent-status` verified the packaged command rejects foreign project ownership and requires an authenticated private Codex home. `node tests/project-files-native.cjs --send-latency` passed the existing synthetic guarded Send regression in packaged WebView2 159 at 1,440 CSS px.
+
+Live multi-turn continuity, restart and resume, permission prompts, and interruption remain unverified. No billable inference ran. Live acceptance requires explicit approval and an authenticated project-owned Codex home with the pinned Windows CLI. The deny-only profile may produce no real permission requests while command and file tools are disabled.
+
+## Earlier persistent Codex App Server transport
 
 Chat now has an explicit App Server route through the same Rust admission, claim, cancellation, and terminal publication path used by guarded exec. The route reuses the existing JSON-RPC adapter and pins the guarded launch to Codex CLI 0.177.3 and Low effort. A live child and thread can serve consecutive scoped Ask turns when the reviewed history, evidence projections, and authenticated identity still cover the context the provider retained. Other requests start a fresh native thread with their reviewed payload. SQLite schema 41 records the provider thread identity and wire digest before dispatch and records the native turn ID and history digest on validated completion.
 

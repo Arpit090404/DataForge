@@ -1,6 +1,6 @@
 # Chat architecture before Dashboard
 
-**Status:** Workflow changes and an isolated Windows App Server feasibility pilot are implemented. Production Chat uses guarded, fresh Codex exec under ADRs 0003, 0013, 0014, and 0015. A transport rollout needs a separate decision and acceptance.
+**Status.** This document records the guarded baseline, the shipped explicit App Server route, and earlier verification. [ADR 0018](DECISIONS/0018-ai-native-analytics-workspace.md) defines the target native agent architecture. [The roadmap](../tasks/ROADMAP.md#ai-native-migration) owns active sequencing. The workflow and release gates below describe the existing guarded routes.
 
 ## Analysis workflow
 
@@ -51,6 +51,10 @@ The security extension rejects a fixture thread with any persisted goal, tool, o
 The existing guarded exec admission decision is the test contract for both paths, with a fresh independent diagnostic at every send. Two installed probes returned `audit_provider_purchased_credits_available` through that decision. A warm child still needs an independently verified account and effective profile binding. The comparison protocol measures fresh admission, cold and warm latency, context continuity, evidence reuse, and typed analytical quality over six separately authorized synthetic sends. The current verdict blocks that trial. [Minimal live protocol](../experiments/codex-app-server-pilot/README.md#minimal-live-comparison-protocol)
 
 ### Explicit App Server transport
+
+The Step 1 route described in [ADR 0018](DECISIONS/0018-ai-native-analytics-workspace.md) uses the same startup selection. SQLite schema 42 binds resumable native threads to a conversation, account, harness and permission profile. The client submits the latest message, displays native plan snapshots and text, and targets the active turn for Stop. It revalidates the official managed account and isolated profile, while quota and charges stay with the provider. The initial profile denies escalation and blocks project file and command tools. Pending requests that can't be scoped are rejected. See [progress](../progress.md#ai-native-chat-step-1) for verification.
+
+The following paragraphs record the earlier restricted App Server transport.
 
 The Rust Chat dispatcher now offers an explicit App Server route with `DATAFORGE_CODEX_CHAT_TRANSPORT=app-server`. Guarded exec remains the default under ADR 0013. The selection is fixed for the application process, and a failed native send cannot switch transports. Both routes enter the same admitted claim, cancellation, evidence validation, and publication path. The native route requires the pinned Windows Codex 0.177.3 profile, Low effort, freshly admitted account and billing state, and verified matching managed identity in the project's private `.dataforge-codex` home.
 

@@ -66,13 +66,24 @@ export type TurnDisclosure = {
 };
 
 type TurnStage = 'subscription_check' | 'subscription_admitted' | 'context_saved' | 'provider_starting';
+export type NativeAgentStatus = {
+  enabled: boolean; provider: string; account: string | null; permission_scope: string;
+  disclosure_key: string | null; blocker?: string | null;
+  models: import('./aiProvidersStatus').CodexModel[];
+};
+type NativePermission = { kind: 'native_permission'; approval_id: string; summary: string; allow_once: boolean };
+type NativePlan = { kind: 'native_plan'; explanation: string | null; steps: { step: string; status: string }[] };
+type NativeTurnInput = { model: string; effort: string; planMode: boolean; disclosureKey: string };
 type TurnEvent = { kind: 'progress'; text: string } | { kind: 'waiting' } | { kind: 'stage'; stage: Exclude<TurnStage, 'subscription_check'> }
   | { kind: 'activity'; activity: TraceCheckpoint }
-  | { kind: 'timing'; phase: 'admission' | 'claim' | 'first_provider_event' | 'provider_startup'; elapsed_ms: number };
-type ReplyRequest = { token: string; id: string; projectId: string; ready: boolean; stopping: boolean; terminal?: boolean };
+  | { kind: 'timing'; phase: 'admission' | 'claim' | 'first_provider_event' | 'provider_startup'; elapsed_ms: number }
+  | { kind: 'native_delta'; item_id: string; text: string } | NativePlan | NativePermission
+  | { kind: 'native_permission_resolved'; approval_id: string };
+type ReplyRequest = { token: string; id: string; projectId: string; ready: boolean; stopping: boolean; terminal?: boolean;
+  approval?: NativePermission; decidingApproval?: string };
 type ActiveReply = ReplyRequest & { question: string; attachments: string[]; stage: TurnStage; startedAt: number;
   origin: 'analyst' | 'plan_tool'; purpose: 'ask' | 'analyze' | 'plan' | 'step_proposal' | 'progress' | 'synthesis';
-  trace: TraceCheckpoint[] };
+  trace: TraceCheckpoint[]; native?: { parts: { id: string; text: string }[]; plan?: NativePlan } };
 type LocalSubmission = { id: string; token: string; question: string; attachments: string[]; startedAt: number };
 
 export function recordChatTiming(phase: string, elapsed?: number) {
@@ -212,17 +223,32 @@ export function useConversations(projectId: string | undefined, projectSession: 
   function startReply(id: string, question: string, disclosure: TurnDisclosure, automaticReloadDisabled: boolean,
     attachments: string[] = [], originalDraft = question, onContextPinned?: () => void, scoped = false,
     origin: ActiveReply['origin'] = 'analyst', purpose: ActiveReply['purpose'] = 'ask', preserveDraft = false) {
+    return runReply(id, question, disclosure.token, { acknowledgedDisclosure: !scoped,
+      automaticReloadDisabled: scoped ? false : automaticReloadDisabled }, attachments, originalDraft, onContextPinned,
+      origin, purpose, preserveDraft, scoped || automaticReloadDisabled);
+  }
+
+  function startNativeReply(id: string, question: string, native: NativeTurnInput) {
+    return runReply(id, question, crypto.randomUUID(), { ...native, text: question }, [], question,
+      undefined, 'analyst', 'ask', false, true, true);
+  }
+
+  function runReply(id: string, question: string, token: string, outbound: Record<string, unknown>,
+    attachments: string[], originalDraft: string, onContextPinned: (() => void) | undefined,
+    origin: ActiveReply['origin'], purpose: ActiveReply['purpose'], preserveDraft: boolean,
+    canDispatch: boolean, native = false) {
     const consumesDraft = origin === 'analyst' && !preserveDraft;
     if (!projectId || liveDraft.current.projectId !== projectId || liveDraft.current.id !== id || locked.current ||
-      (consumesDraft && liveDraft.current.draft !== originalDraft) || (!scoped && !automaticReloadDisabled)) return false;
+      (consumesDraft && liveDraft.current.draft !== originalDraft) || !canDispatch) return false;
     const current = generation.current;
-    const request: ReplyRequest = { token: disclosure.token, id, projectId, ready: false, stopping: false };
+    const request: ReplyRequest = { token, id, projectId, ready: false, stopping: false };
     let contextPinned = false;
     const reconcileContext = () => {
       if (!contextPinned) { contextPinned = true; onContextPinned?.(); }
     };
     replyRequest.current = request;
-    setReply({ ...request, question, attachments, stage: 'subscription_check', startedAt: Date.now(), origin, purpose, trace: [] });
+    setReply({ ...request, question, attachments, stage: native ? 'provider_starting' : 'subscription_check',
+      startedAt: Date.now(), origin, purpose, trace: [], native: native ? { parts: [] } : undefined });
     setReplyError(null);
     if (consumesDraft) setDrafts(previous => ({ ...previous, [id]: '' }));
     const events = new Channel<TurnEvent>(event => {
@@ -233,15 +259,30 @@ export function useConversations(projectId: string | undefined, projectSession: 
       }
       const becameReady = !request.ready;
       request.ready = true;
+      if (native && event.kind === 'native_permission') request.approval = event;
+      if (event.kind === 'native_permission_resolved' && request.approval?.approval_id === event.approval_id) {
+        request.approval = undefined;
+        request.decidingApproval = undefined;
+      }
       setReply(previous => {
         if (previous?.token !== request.token) return previous;
+        if (previous.native && event.kind === 'native_delta') {
+          const parts = previous.native.parts;
+          const part = parts.find(item => item.id === event.item_id);
+          if (part) return { ...previous, ready: true, native: { ...previous.native, parts: parts.map(item =>
+            item === part ? { ...item, text: item.text + event.text } : item) } };
+          return { ...previous, ready: true, native: { ...previous.native, parts: [...parts, { id: event.item_id, text: event.text }] } };
+        }
+        if (previous.native && event.kind === 'native_plan') return { ...previous, ready: true, native: { ...previous.native, plan: event } };
+        if (previous.native && (event.kind === 'native_permission' || event.kind === 'native_permission_resolved'))
+          return { ...previous, ready: true, approval: request.approval, decidingApproval: request.decidingApproval };
         if (event.kind === 'activity') {
           const activity = event.activity;
           if (!['context_pinned', 'provider_started', 'response_received'].includes(activity.kind) ||
             previous.trace.some(item => item.kind === activity.kind)) return previous;
           return { ...previous, ready: true, trace: [...previous.trace, activity] };
         }
-        const stage = event.kind === 'waiting' ? 'subscription_check' : event.kind === 'stage' ? event.stage : previous.stage;
+        const stage = event.kind === 'waiting' ? (native ? 'provider_starting' : 'subscription_check') : event.kind === 'stage' ? event.stage : previous.stage;
         return previous.ready && previous.stage === stage ? previous : { ...previous, ready: true, stage };
       });
       if (becameReady && request.stopping) void sendStop(request, current);
@@ -259,8 +300,8 @@ export function useConversations(projectId: string | undefined, projectSession: 
     setPending(true);
     void (async () => {
       try {
-        const detail = await invoke<Conversation>('start_conversation_turn_v1', {
-          projectId, id, token: request.token, acknowledgedDisclosure: !scoped, automaticReloadDisabled: scoped ? false : automaticReloadDisabled, events,
+        const detail = await invoke<Conversation>(native ? 'start_native_conversation_turn_v1' : 'start_conversation_turn_v1', {
+          projectId, id, token: request.token, ...outbound, events,
         });
         request.terminal = true;
         if (current !== generation.current) return;
@@ -306,6 +347,25 @@ export function useConversations(projectId: string | undefined, projectSession: 
     if (request.ready) await sendStop(request, current);
   }
 
+  async function resolveNativePermission(approvalId: string, decision: 'allow_once' | 'deny') {
+    const request = replyRequest.current;
+    if (!request || request.id !== active?.id || request.projectId !== projectId || request.stopping || request.decidingApproval ||
+      request.approval?.approval_id !== approvalId || decision === 'allow_once' && !request.approval.allow_once) return;
+    const current = generation.current;
+    request.decidingApproval = approvalId;
+    setReply(previous => previous?.token === request.token ? { ...previous, decidingApproval: approvalId } : previous);
+    try {
+      await invoke('resolve_native_conversation_permission_v1', {
+        projectId: request.projectId, id: request.id, token: request.token, approvalId, decision,
+      });
+    } catch (failure) {
+      if (generation.current !== current || replyRequest.current !== request || request.approval?.approval_id !== approvalId) return;
+      request.decidingApproval = undefined;
+      setReply(previous => previous?.token === request.token ? { ...previous, decidingApproval: undefined } : previous);
+      setReplyError({ id: request.id, message: conversationError(failure) });
+    }
+  }
+
   async function sendStop(request: ReplyRequest, current: number) {
     try {
       await invoke('stop_conversation_turn_v1', { projectId: request.projectId, id: request.id, token: request.token });
@@ -322,7 +382,7 @@ export function useConversations(projectId: string | undefined, projectSession: 
     localSubmission: localSubmission?.id === active?.id ? localSubmission : null,
     reply: reply?.id === active?.id && reply?.projectId === projectId ? reply : null,
     replyError: replyError?.id === active?.id ? replyError : null,
-    startReply, stopReply,
+    startReply, startNativeReply, resolveNativePermission, stopReply,
     setContext: (id: string, selections: ContextSelection[], after: () => void, onError: (error: unknown) => void) => {
       if (active?.id === id) return run<void>('set_conversation_context_v1', { id, selections }, after, onError);
     },

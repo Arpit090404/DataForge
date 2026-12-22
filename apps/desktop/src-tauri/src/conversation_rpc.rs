@@ -13,6 +13,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use serde::Serialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
@@ -42,6 +43,7 @@ pub(crate) enum RpcError {
     Protocol,
     Unavailable,
     OutcomeUnknown,
+    ProviderAllowance,
 }
 
 type Result<T> = std::result::Result<T, RpcError>;
@@ -56,6 +58,46 @@ pub(crate) enum TurnOutcome {
 pub(crate) struct Thread {
     pub(crate) id: String,
     pub(crate) history_digest: [u8; 32],
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct NativePermission {
+    pub(crate) request_id: Value,
+    pub(crate) thread_id: String,
+    pub(crate) turn_id: String,
+    pub(crate) item_id: String,
+    pub(crate) reason: Option<String>,
+    pub(crate) command: String,
+    pub(crate) can_allow_once: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PermissionDecision { AllowOnce, Deny }
+
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum PlanStatus { Pending, InProgress, Completed }
+
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct PlanStep {
+    pub(crate) step: String,
+    pub(crate) status: PlanStatus,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum RenderEvent {
+    Started { turn_id: String },
+    TextDelta { item_id: String, text: String },
+    PlanSnapshot { explanation: Option<String>, steps: Vec<PlanStep> },
+}
+
+type ApprovalResponder<'a> = dyn FnMut(&NativePermission, Instant, &AtomicBool) -> PermissionDecision + 'a;
+
+struct AgentEvents<'a> {
+    plan_mode: bool,
+    emit: &'a mut dyn FnMut(RenderEvent),
+    respond: &'a mut ApprovalResponder<'a>,
 }
 
 struct WriteFrame {
@@ -75,6 +117,7 @@ pub(crate) struct AppServer {
     thread_id: Option<String>,
     last_turn_id: Option<String>,
     model: Option<String>,
+    effort: String,
     history_digest: [u8; 32],
     completed_turn_ids: Vec<String>,
     retained_answer_only: bool,
@@ -223,16 +266,29 @@ fn history(turns: &Value) -> Result<[u8; 32]> {
     Ok(digest)
 }
 
+fn history_ids(turns: &Value) -> Result<Vec<String>> {
+    let turns = turns.as_array().filter(|turns| turns.len() <= MAX_HISTORY_TURNS)
+        .ok_or(RpcError::Protocol)?;
+    turns.iter().map(|turn| valid_id(&turn["id"]).map(str::to_owned)).collect()
+}
+
 fn turn_text(turn: &Value) -> Result<(&str, Vec<String>, &Value)> {
     let items = turn["items"].as_array().ok_or(RpcError::Protocol)?;
     let mut input = None;
     let mut commentary = Vec::new();
     let mut answer = None;
+    let mut plan = None;
     for item in items {
         match item["type"].as_str() {
             Some("userMessage") if input.is_none() && answer.is_none() =>
                 input = Some(user_text(item)?),
             Some("reasoning") => (),
+            Some("contextCompaction") => (),
+            Some("plan") if input.is_some() && plan.is_none() => {
+                let text = text_value(&item["text"], MAX_ANSWER_BYTES)?;
+                if text.trim().is_empty() { return Err(RpcError::Protocol); }
+                plan = Some(item);
+            }
             Some("agentMessage") if input.is_some() && answer.is_none() => {
                 let text = text_value(&item["text"], MAX_ANSWER_BYTES)?;
                 match phase(item)? {
@@ -245,7 +301,10 @@ fn turn_text(turn: &Value) -> Result<(&str, Vec<String>, &Value)> {
         }
     }
 
-    Ok((input.ok_or(RpcError::Protocol)?, commentary, answer.ok_or(RpcError::Protocol)?))
+    if let (Some(plan), Some(_)) = (plan, answer) {
+        commentary.push(text_value(&plan["text"], MAX_ANSWER_BYTES)?.to_owned());
+    }
+    Ok((input.ok_or(RpcError::Protocol)?, commentary, answer.or(plan).ok_or(RpcError::Protocol)?))
 }
 
 impl AppServer {
@@ -270,7 +329,7 @@ impl AppServer {
         let mut session = Self {
             process, input: Some(input), output: Some(output), reader: Some(reader),
             writer: Some(writer), cwd, request_id: 0, announced_thread: None,
-            thread_id: None, last_turn_id: None, model: None,
+            thread_id: None, last_turn_id: None, model: None, effort: "low".into(),
             history_digest: base_history_digest(), completed_turn_ids: Vec::new(),
             retained_answer_only: false,
         };
@@ -384,6 +443,13 @@ impl AppServer {
     }
 
     pub(crate) fn thread(&mut self, resume: Option<&str>, model: &str) -> Result<Thread> {
+        self.attach_thread(resume, model, "low", None)
+    }
+
+    fn attach_thread(
+        &mut self, resume: Option<&str>, model: &str, effort: &str,
+        observed: Option<([u8; 32], Vec<String>)>,
+    ) -> Result<Thread> {
         if self.thread_id.is_some() || self.input.is_none() { return Err(RpcError::Protocol); }
         let cwd = crate::shown(&self.cwd);
         let mut params = json!({
@@ -392,6 +458,7 @@ impl AppServer {
         });
         let method = if let Some(id) = resume {
             params["threadId"] = json!(id);
+            if observed.is_some() { params["excludeTurns"] = json!(true); }
             "thread/resume"
         } else {
             params["ephemeral"] = json!(false);
@@ -400,6 +467,7 @@ impl AppServer {
             params["allowProviderModelFallback"] = json!(false);
             "thread/start"
         };
+        if effort != "low" { params["config"] = json!({"model_reasoning_effort":effort}); }
         let result = self.request(method, params)?;
         let thread = &result["thread"];
         let id = valid_id(&thread["id"])?;
@@ -409,7 +477,7 @@ impl AppServer {
             || thread["modelProvider"] != "openai" || thread["ephemeral"] != false
             || thread["status"]["type"] != "idle" || result["approvalPolicy"] != "never"
             || result["sandbox"]["type"] != "readOnly" || result["sandbox"]["networkAccess"] != false
-            || result["serviceTier"] != "default" || result["reasoningEffort"] != "low"
+            || result["serviceTier"] != "default" || result["reasoningEffort"] != effort
             || !result["instructionSources"].as_array().is_some_and(Vec::is_empty)
             || !self.same_cwd(&result["cwd"]) || !self.same_cwd(&thread["cwd"])
             || !result["runtimeWorkspaceRoots"].as_array().is_some_and(|roots|
@@ -420,15 +488,14 @@ impl AppServer {
         if resume.is_none() && !thread["turns"].as_array().is_some_and(Vec::is_empty) {
             return Err(RpcError::Protocol);
         }
-        let digest = history(&thread["turns"])?;
-        let mut completed_turn_ids = Vec::new();
-        for turn in thread["turns"].as_array().ok_or(RpcError::Protocol)? {
-            let turn_id = valid_id(&turn["id"])?;
-            if completed_turn_ids.iter().any(|previous| previous == turn_id) {
-                return Err(RpcError::Protocol);
+        let (digest, completed_turn_ids) = match observed {
+            Some(value) if thread["turns"].as_array().is_some_and(Vec::is_empty) => value,
+            Some(_) => return Err(RpcError::Protocol),
+            None => {
+                let digest = history(&thread["turns"])?;
+                (digest, history_ids(&thread["turns"])?)
             }
-            completed_turn_ids.push(turn_id.to_owned());
-        }
+        };
         self.thread_id = Some(id.to_owned());
         self.last_turn_id = completed_turn_ids.last().cloned();
         let queued = self.request("thread/queue/list", json!({"threadId":id,"limit":1}))?;
@@ -438,7 +505,50 @@ impl AppServer {
         self.history_digest = digest;
         self.completed_turn_ids = completed_turn_ids;
         self.model = Some(model.to_owned());
+        self.effort = effort.to_owned();
         Ok(Thread { id: id.to_owned(), history_digest: digest })
+    }
+
+    pub(crate) fn agent_thread(
+        &mut self, model: &str, effort: &str, resume: Option<(&str, &str, [u8; 32])>,
+    ) -> Result<Thread> {
+        if self.thread_id.is_some() { return Err(RpcError::Protocol); }
+        let config = self.request("config/read", json!({"includeLayers":false}))?;
+        if config["config"]["features"]["goals"] != false {
+            return Err(RpcError::Protocol);
+        }
+        let Some((id, last_turn, expected_history)) = resume else {
+            return self.attach_thread(None, model, effort, None);
+        };
+        valid_id(&json!(id))?;
+        valid_id(&json!(last_turn))?;
+        let stored = self.request("thread/read", json!({"threadId":id,"includeTurns":true}))?;
+        let stored = &stored["thread"];
+        if stored["id"] != id || stored["ephemeral"] != false || stored["modelProvider"] != "openai"
+            || !matches!(stored["status"]["type"].as_str(), Some("notLoaded" | "idle"))
+            || !self.same_cwd(&stored["cwd"])
+        {
+            return Err(RpcError::Protocol);
+        }
+        let readback;
+        let turns = if stored["turns"].as_array().is_some_and(|items| !items.is_empty()) {
+            &stored["turns"]
+        } else {
+            readback = self.request("thread/turns/list", json!({
+                "threadId":id,"limit":MAX_HISTORY_TURNS,"sortDirection":"asc","itemsView":"full"
+            }))?;
+            if !readback["nextCursor"].is_null() { return Err(RpcError::Protocol); }
+            &readback["data"]
+        };
+        let stored_history = history(turns)?;
+        let ids = history_ids(turns)?;
+        if stored_history != expected_history || ids.last().map(String::as_str) != Some(last_turn) {
+            return Err(RpcError::Protocol);
+        }
+        match self.attach_thread(Some(id), model, effort, Some((stored_history, ids))) {
+            Ok(thread) => Ok(thread),
+            Err(error) => { self.close(); Err(error) }
+        }
     }
 
     fn same_cwd(&self, value: &Value) -> bool {
@@ -519,7 +629,15 @@ mod tests {
         let restoring = false;
         let receivedTurns = 0;
         readline.createInterface({input:process.stdin}).on('line', line => {
-            const {id, method, params} = JSON.parse(line);
+            const {id, method, params, result} = JSON.parse(line);
+            if (id === 'native-approval' && method === undefined) {
+                assert.deepEqual(result, {decision:'decline'});
+                notify('serverRequest/resolved', {threadId,requestId:id});
+                item('completed', answer);
+                notify('turn/completed', {threadId,turn:turn('completed',[user,answer],current)});
+                phase = 'ready';
+                return;
+            }
             const respond = result => send({id, result});
             switch (method) {
             case 'initialize':
@@ -546,6 +664,14 @@ mod tests {
                     notify('account/updated', {authMode:'apikey', reason:'workspaceRoutingReady'});
                 respond({account:{type:'chatgpt'}});
                 break;
+            case 'config/read':
+                respond({config:{features:{goals:mode === 'native-goals'}}});
+                break;
+            case 'thread/read':
+                assert.equal(params.threadId, threadId);
+                respond({thread:{id:threadId,modelProvider:'openai',ephemeral:false,cwd:process.cwd(),
+                    status:{type:'notLoaded'},turns:[turn('completed',[user,answer])]}});
+                break;
             case 'thread/start':
             case 'thread/resume': {
                 assert.equal(phase, 'thread');
@@ -569,7 +695,7 @@ mod tests {
                 if (mode === 'changed-history') oldTurns[0].items[2] = {...answer, text:'Changed answer'};
                 if (mode === 'unfinished-history') oldTurns[0] = turn('inProgress');
                 const thread = {id:threadId, modelProvider:'openai', ephemeral:false, cwd:params.cwd,
-                    status:{type:'idle'}, turns:oldTurns};
+                    status:{type:'idle'}, turns:params.excludeTurns ? [] : oldTurns};
                 if (resumed) {
                     skillWarning(mode === 'resume-foreign-warning' ? 'foreign-thread' : threadId);
                     notify('thread/status/changed', {threadId,status:{type:'idle'}});
@@ -626,6 +752,14 @@ mod tests {
                 if (mode === 'disconnect') { process.stdout.write('{"method":', () => process.exit(0)); break; }
                 if (mode === 'approval') {
                     send({id:'server-approval',method:'item/commandExecution/requestApproval',params:scoped});
+                    break;
+                }
+                if (mode === 'native-events') {
+                    assert.ok(['default','plan'].includes(params.collaborationMode.mode));
+                    notify('turn/plan/updated',{...scoped,explanation:'Check inputs',plan:[{step:'Inspect',status:'inProgress'}]});
+                    notify('item/agentMessage/delta',{...scoped,itemId:answer.id,delta:answer.text});
+                    send({id:'native-approval',method:'item/commandExecution/requestApproval',
+                        params:{...scoped,itemId:'command'}});
                     break;
                 }
                 if (mode === 'unknown-notification') {
@@ -810,6 +944,48 @@ mod tests {
         let mut command = Command::new("node.exe");
         command.args(["-e", FIXTURE, mode]).current_dir(std::env::temp_dir());
         AppServer::launch(command).unwrap()
+    }
+
+    #[test]
+    fn agent_native_events_and_restart_keep_owned_history() {
+        use std::cell::Cell;
+        let mut server = fixture("native-events");
+        let first = server.agent_thread(MODEL, "low", None).unwrap();
+        let stopped = AtomicBool::new(false);
+        let saw_permission = Cell::new(false);
+        let mut events = Vec::new();
+        let outcome = server.agent_turn(&first.id, INPUT, &stopped, true, |event| events.push(event), |request,_,_| {
+            assert!(!request.can_allow_once);
+            saw_permission.set(true);
+            // The restrictive profile must decline even if the client asks for more.
+            PermissionDecision::AllowOnce
+        }).unwrap();
+        assert!(saw_permission.get());
+        assert!(events.iter().any(|event| matches!(event, RenderEvent::Started { .. })));
+        assert!(events.iter().any(|event| matches!(event, RenderEvent::TextDelta { .. })));
+        assert!(events.iter().any(|event| matches!(event, RenderEvent::PlanSnapshot { .. })));
+        let TurnOutcome::Completed { turn_id, history_digest, .. } = outcome else { panic!("{outcome:?}") };
+        server.shutdown();
+        assert!(fixture("native-goals").agent_thread(MODEL,"low",Some((&first.id,&turn_id,history_digest))).is_err());
+        assert!(fixture("native-events").agent_thread(MODEL,"low",Some((&first.id,&turn_id,[0;32]))).is_err());
+        let mut resumed = fixture("native-events");
+        let thread = resumed.agent_thread(MODEL,"low",Some((&first.id,&turn_id,history_digest))).unwrap();
+        assert_eq!(thread.id, first.id);
+        let outcome = resumed.agent_turn(&thread.id,INPUT,&stopped,false, |_| {},
+            |_,_,_| PermissionDecision::Deny).unwrap();
+        assert!(matches!(outcome, TurnOutcome::Completed { turn_id, .. } if turn_id == "fixture-next-turn"));
+    }
+
+    #[test]
+    fn agent_stop_waits_for_the_native_terminal() {
+        let mut server = fixture("cancel");
+        let thread = server.agent_thread(MODEL,"low",None).unwrap();
+        let cancel = AtomicBool::new(false);
+        let result = server.agent_turn(&thread.id,INPUT,&cancel,false, |event| {
+            if matches!(event, RenderEvent::TextDelta { .. }) { cancel.store(true,Ordering::Release); }
+        }, |_,_,_| PermissionDecision::Deny);
+        assert_eq!(result,Ok(TurnOutcome::Cancelled));
+        assert!(server.input.is_none());
     }
 
     #[test]
@@ -1028,6 +1204,8 @@ impl AppServer {
     fn complete_turn(&mut self, thread_id: &str, turn_id: &str, input: &str,
         terminal: &Value, stream: &Stream) -> Result<TurnOutcome> {
         match terminal["status"].as_str() {
+            Some("failed") if provider_allowance(&terminal["error"]["codexErrorInfo"]) =>
+                return Err(RpcError::ProviderAllowance),
             Some("failed") => return Ok(TurnOutcome::Failed),
             Some("interrupted") if terminal["error"].is_null() => return Ok(TurnOutcome::Cancelled),
             Some("completed") if terminal["error"].is_null() && !stream.saw_error => (),
@@ -1061,7 +1239,7 @@ impl AppServer {
         };
         let id = valid_id(&item["id"])?;
         let text = text_value(&item["text"], MAX_ANSWER_BYTES)?;
-        if item["type"] != "agentMessage" || phase(item)? != Phase::Answer || text.trim().is_empty()
+        if !(item["type"] == "plan" || item["type"] == "agentMessage" && phase(item)? == Phase::Answer) || text.trim().is_empty()
             || [stream.final_item_id.as_deref(), stream.moderation_target.as_deref()]
                 .into_iter().flatten().any(|expected| expected != id)
         {
@@ -1082,23 +1260,33 @@ impl AppServer {
         &mut self, thread_id: &str, text: &str, cancel: &AtomicBool,
         on_answer_delta: impl FnMut(),
     ) -> Result<TurnOutcome> {
-        self.run_turn(thread_id, text, cancel, || (), on_answer_delta)
+        self.run_turn(thread_id, text, cancel, || (), on_answer_delta, None)
     }
 
+    #[cfg(test)]
     pub(crate) fn turn_with_progress(
         &mut self, thread_id: &str, text: &str, cancel: &AtomicBool,
         on_started: impl FnMut(),
     ) -> Result<TurnOutcome> {
-        self.run_turn(thread_id, text, cancel, on_started, || ())
+        self.run_turn(thread_id, text, cancel, on_started, || (), None)
     }
 
+    pub(crate) fn agent_turn(
+        &mut self, thread_id: &str, text: &str, cancel: &AtomicBool, plan_mode: bool,
+        mut emit: impl FnMut(RenderEvent), mut respond: impl FnMut(&NativePermission, Instant, &AtomicBool) -> PermissionDecision,
+    ) -> Result<TurnOutcome> {
+        let agent = AgentEvents { plan_mode, emit: &mut emit, respond: &mut respond };
+        self.run_turn(thread_id, text, cancel, || (), || (), Some(agent))
+    }
+
+    #[cfg(test)]
     pub(crate) fn can_retain_answer_only(&self) -> bool {
         self.input.is_some() && self.retained_answer_only
     }
 
     fn run_turn(
         &mut self, thread_id: &str, text: &str, cancel: &AtomicBool,
-        on_started: impl FnMut(), on_answer_delta: impl FnMut(),
+        on_started: impl FnMut(), on_answer_delta: impl FnMut(), agent: Option<AgentEvents<'_>>,
     ) -> Result<TurnOutcome> {
         if self.thread_id.as_deref() != Some(thread_id) || self.input.is_none()
             || self.completed_turn_ids.len() >= MAX_HISTORY_TURNS
@@ -1108,7 +1296,7 @@ impl AppServer {
         }
         if cancel.load(Ordering::Acquire) { return Ok(TurnOutcome::Cancelled); }
         self.retained_answer_only = false;
-        let result = self.read_turn(thread_id, text, cancel, on_started, on_answer_delta);
+        let result = self.read_turn(thread_id, text, cancel, on_started, on_answer_delta, agent);
         match &result {
             Ok(TurnOutcome::Completed { turn_id, history_digest, .. }) if !cancel.load(Ordering::Acquire) => {
                 self.history_digest = *history_digest;
@@ -1126,16 +1314,22 @@ impl AppServer {
 
     fn read_turn(
         &mut self, thread_id: &str, text: &str, cancel: &AtomicBool,
-        mut on_started: impl FnMut(), mut on_answer_delta: impl FnMut(),
+        mut on_started: impl FnMut(), mut on_answer_delta: impl FnMut(), mut agent: Option<AgentEvents<'_>>,
     ) -> Result<TurnOutcome> {
         let model = self.model.as_deref().ok_or(RpcError::Protocol)?;
         let mut deadline = Instant::now() + REQUEST_TIMEOUT;
-        let params = json!({
+        let mut params = json!({
             "threadId":thread_id,"input":[{"type":"text","text":text}],
-            "environments":[],"cwd":crate::shown(&self.cwd),"model":model,"effort":"low",
+            "environments":[],"cwd":crate::shown(&self.cwd),"model":model,"effort":self.effort,
             "serviceTierForTurn":"default","approvalPolicy":"never",
             "sandboxPolicy":{"type":"readOnly","networkAccess":false},
         });
+        if let Some(agent) = agent.as_ref() {
+            params["collaborationMode"] = json!({
+                "mode":if agent.plan_mode {"plan"} else {"default"},
+                "settings":{"model":model,"reasoning_effort":self.effort,"developer_instructions":null}
+            });
+        }
         // A lost write acknowledgement does not prove that turn/start never reached Codex.
         let start_id = self.begin("turn/start", params, deadline).map_err(|_| RpcError::OutcomeUnknown)?;
         let post_wire = |_| RpcError::OutcomeUnknown;
@@ -1171,6 +1365,7 @@ impl AppServer {
                     break turn_id.to_owned();
                 }
                 Inbound::Notification(_) => (),
+                Inbound::ServerRequest if agent.is_some() => (),
                 Inbound::ServerRequest | Inbound::Invalid => {
                     report_rejected_frame("turn/start", &frame);
                     return Err(RpcError::OutcomeUnknown);
@@ -1186,6 +1381,8 @@ impl AppServer {
         let mut interrupt = None;
         let mut stream = Stream::default();
         let mut announced = false;
+        let mut permission_ids = Vec::new();
+        let mut streamed = 0usize;
         let mut events = 0;
         while Instant::now() < deadline && events < MAX_TURN_EVENTS {
             if cancel.load(Ordering::Acquire) && interrupt.is_none() {
@@ -1205,6 +1402,19 @@ impl AppServer {
             events += 1;
             let method = match inbound(&frame) {
                 Inbound::Notification(method) => method,
+                Inbound::ServerRequest if agent.is_some() => {
+                    let native = agent.as_mut().ok_or(RpcError::OutcomeUnknown)?;
+                    let (request, denied) = denied_permission(&frame, thread_id, &turn_id).map_err(post_wire)?;
+                    if permission_ids.len() >= 16 || permission_ids.contains(&request.request_id) {
+                        return Err(RpcError::OutcomeUnknown);
+                    }
+                    permission_ids.push(request.request_id.clone());
+                    if !cancel.load(Ordering::Acquire) {
+                        let _ = (native.respond)(&request, deadline.min(Instant::now() + Duration::from_secs(30)), cancel);
+                    }
+                    self.send(json!({"id":request.request_id,"result":denied}), deadline).map_err(post_wire)?;
+                    continue;
+                }
                 Inbound::ServerRequest | Inbound::Invalid => {
                     report_rejected_frame("turn", &frame);
                     return Err(RpcError::OutcomeUnknown);
@@ -1229,6 +1439,42 @@ impl AppServer {
                 }
             };
             if self.historical_usage(method, &frame["params"]) { continue; }
+            if let Some(native) = agent.as_mut() {
+                let params = &frame["params"];
+                let active = params["threadId"] == thread_id && params["turnId"] == turn_id;
+                match method {
+                    "serverRequest/resolved" if params["threadId"] == thread_id
+                        && permission_ids.contains(&params["requestId"]) => continue,
+                    "turn/plan/updated" if active => {
+                        let event = plan_snapshot(params).map_err(post_wire)?;
+                        if !cancel.load(Ordering::Acquire) { (native.emit)(event); }
+                        continue;
+                    }
+                    "item/plan/delta" if active => {
+                        valid_id(&params["itemId"]).map_err(post_wire)?;
+                        continue;
+                    }
+                    "item/started" | "item/completed" if active && matches!(
+                        params["item"]["type"].as_str(), Some("plan" | "contextCompaction")
+                    ) => {
+                        valid_id(&params["item"]["id"]).map_err(post_wire)?;
+                        continue;
+                    }
+                    "thread/compacted" if params["threadId"] == thread_id && params["turnId"] == turn_id => continue,
+                    "error" if active && params["willRetry"] == false
+                        && provider_allowance(&params["error"]["codexErrorInfo"]) => return Err(RpcError::ProviderAllowance),
+                    "item/agentMessage/delta" if active => {
+                        let text = text_value(&params["delta"], MAX_ANSWER_BYTES).map_err(post_wire)?;
+                        let item_id = valid_id(&params["itemId"]).map_err(post_wire)?;
+                        streamed = streamed.saturating_add(text.len());
+                        if streamed > MAX_ANSWER_BYTES { return Err(RpcError::OutcomeUnknown); }
+                        if !cancel.load(Ordering::Acquire) { (native.emit)(RenderEvent::TextDelta {
+                            item_id:item_id.to_owned(),text:text.to_owned(),
+                        }); }
+                    }
+                    _ => {}
+                }
+            }
             if method == "turn/completed" {
                 let params = &frame["params"];
                 let terminal = &params["turn"];
@@ -1236,7 +1482,7 @@ impl AppServer {
                     self.complete_turn(thread_id, &turn_id, text, terminal, &stream)
                 } else { Err(RpcError::Protocol) };
                 if outcome.is_err() { report_rejected_frame("turn", &frame); }
-                return outcome.map_err(post_wire);
+                return outcome.map_err(|cause| if cause == RpcError::ProviderAllowance { cause } else { RpcError::OutcomeUnknown });
             }
             let outcome = stream.event(method, &frame["params"], thread_id, &turn_id, text,
                 &mut || if !cancel.load(Ordering::Acquire) { on_answer_delta(); });
@@ -1256,9 +1502,52 @@ impl AppServer {
             if method == "turn/started" {
                 if announced { return Err(RpcError::OutcomeUnknown); }
                 announced = true;
-                if !cancel.load(Ordering::Acquire) { on_started(); }
+                if !cancel.load(Ordering::Acquire) {
+                    on_started();
+                    if let Some(native) = agent.as_mut() {
+                        (native.emit)(RenderEvent::Started { turn_id:turn_id.clone() });
+                    }
+                }
             }
         }
         Err(RpcError::OutcomeUnknown)
     }
+}
+
+fn provider_allowance(info: &Value) -> bool {
+    ["usageLimitExceeded", "quotaExceeded", "insufficientQuota"].iter().any(|key|
+        info.as_str() == Some(*key) || info.get(*key).is_some())
+}
+
+fn plan_snapshot(params: &Value) -> Result<RenderEvent> {
+    let rows = params["plan"].as_array().filter(|rows| rows.len() <= 32).ok_or(RpcError::Protocol)?;
+    let steps = rows.iter().map(|row| {
+        let status = match row["status"].as_str() {
+            Some("pending") => PlanStatus::Pending,
+            Some("inProgress") => PlanStatus::InProgress,
+            Some("completed") => PlanStatus::Completed,
+            _ => return Err(RpcError::Protocol),
+        };
+        Ok(PlanStep { step:text_value(&row["step"], 1024)?.to_owned(), status })
+    }).collect::<Result<Vec<_>>>()?;
+    let explanation = if params["explanation"].is_null() { None }
+        else { Some(text_value(&params["explanation"], 2048)?.to_owned()) };
+    Ok(RenderEvent::PlanSnapshot { explanation, steps })
+}
+
+fn denied_permission(frame: &Value, thread: &str, turn: &str) -> Result<(NativePermission, Value)> {
+    let params = &frame["params"];
+    let id = &frame["id"];
+    if params["threadId"] != thread || params["turnId"] != turn
+        || (id.as_u64().is_none() && valid_id(id).is_err()) {
+        return Err(RpcError::Protocol);
+    }
+    let item_id = valid_id(&params["itemId"])?;
+    let result = match frame["method"].as_str() {
+        Some("item/commandExecution/requestApproval" | "item/fileChange/requestApproval") => json!({"decision":"decline"}),
+        Some("item/permissions/requestApproval") => json!({"permissions":{},"scope":"turn"}),
+        _ => return Err(RpcError::Protocol),
+    };
+    Ok((NativePermission { request_id:id.clone(),thread_id:thread.into(),turn_id:turn.into(),
+        item_id:item_id.into(),reason:None,command:String::new(),can_allow_once:false }, result))
 }

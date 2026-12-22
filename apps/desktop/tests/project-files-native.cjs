@@ -150,8 +150,10 @@ async function main() {
   const port = server.address().port;
   await new Promise(resolve => server.close(resolve));
   const exe = path.resolve(__dirname, '../src-tauri/target/release/dataforge.exe');
+  const nativeAgentStatus = process.argv.includes('--native-agent-status');
   const app = spawn(exe, [], { windowsHide: true, env: {
     ...process.env,
+    ...(nativeAgentStatus ? { DATAFORGE_CODEX_CHAT_TRANSPORT: 'app-server' } : {}),
     WEBVIEW2_USER_DATA_FOLDER: path.join(directory, 'webview'),
     WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '--remote-debugging-port=' + port,
   } });
@@ -236,6 +238,21 @@ async function main() {
       '$p=Get-Process -Id ' + app.pid,
       'if (![Native]::MoveWindow($p.MainWindowHandle, 12, 12, ' + width + ', ' + height + ', $true)) { exit 1 }',
     ].join('; ')], { windowsHide: true });
+
+    if (nativeAgentStatus) {
+      await waitFor(button('Open project'));
+      const result = await invoke('create_project', { name: 'Native Chat Fixture', location: directory });
+      const projectId = result.project.id;
+      const status = await invoke('native_agent_chat_status_v1', { projectId });
+      assert.equal(status.enabled, true);
+      assert.equal(status.disclosure_key, null);
+      assert.match(status.blocker, /authenticated Codex home/);
+      assert.equal(fs.existsSync(path.join(result.project.path, '.dataforge-codex')), false);
+      const foreign = await rejected('native_agent_chat_status_v1', { projectId: 'foreign' });
+      assert.equal(foreign.code, 'project_changed');
+      console.log('Packaged native Chat status verified project ownership and required authenticated home.');
+      return;
+    }
 
     if (process.argv.includes('--send-diagnostics')) {
       await waitFor(button('Open project'));
