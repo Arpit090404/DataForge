@@ -118,14 +118,9 @@ impl ProviderBinding {
         model: &str, effort: &str, service_tier: &str) -> Result<Self> {
         let identity = crate::audit::advisory::codex::chat_admission(diagnostic, model, effort)?;
         if !crate::audit::advisory::codex::valid_chat_effort(effort) || service_tier != "auto" { return Err(denied()); }
-        let profile: &[u8] = if super::provider::native_transport_selected() {
-            b"codex-app-server/0.177.3/read-only/no-tools/project-home/native-chatgpt/v1"
-        } else {
-            b"codex-exec/strict/read-only/no-mcp/no-global-instructions/native-chatgpt/v1"
-        };
         Ok(Self { harness: identity.harness, account_digest: digest(&identity.account),
             route: "native_chatgpt".into(),
-            configuration_digest: digest(profile),
+            configuration_digest: digest(b"codex-exec/strict/read-only/no-mcp/no-global-instructions/native-chatgpt/v1"),
             model: model.into(), effort: effort.into(), service_tier: service_tier.into() })
     }
 }

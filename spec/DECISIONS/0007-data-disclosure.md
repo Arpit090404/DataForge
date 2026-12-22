@@ -1,5 +1,7 @@
 # ADR 0007: AI data disclosure
 
+This remains the disclosure policy for the shipped guarded routes. [ADR 0018](0018-ai-native-analytics-workspace.md) defines workspace-level cloud disclosure and permission scope for future agent Chat.
+
 Accepted-for-design [ADR 0015](0015-chat-experience-polish-authorization.md) defines scoped, revocable future conversation authorization. Its standing-grant path is **not active**; the exact single-use conversation disclosure below continues to apply until the new path is implemented and verified. Audit disclosure is unaffected.
 
 - Status: Guarded audit disclosure is implemented under ADR 0012; the analyst reports manual acceptance. Conversation disclosure is proposed under ADR 0013. Earlier agent defaults below are historical and grant neither workflow access.

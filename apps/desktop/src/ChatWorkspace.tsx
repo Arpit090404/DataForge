@@ -12,7 +12,7 @@ import { CompleteInvestigation, InvestigationPlan, InvestigationRecommendation, 
 import { planRequestLabel, type PlanRequestState, type PlanToolAction } from './PlanTool';
 import { ChatTurnContext } from './ChatTurnContext';
 import { contextKey, useChatContext, usePersistentChatContext, type ContextOption } from './chatContext';
-import { conversationError, conversationErrorCode, recordChatTiming, type TurnDisclosure } from './conversations';
+import { conversationError, conversationErrorCode, recordChatTiming, type NativeAgentStatus, type TurnDisclosure } from './conversations';
 import type { Conversations, ConversationMessage, ConversationSummary, ConversationTurn } from './conversations';
 import { ConversationDisclosureDialog, type DisclosureMode } from './ConversationDisclosureDialog';
 import { ConversationScopeDialog, ConversationScopeIndicator, type ScopeStatus } from './ConversationScope';
@@ -293,6 +293,30 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
   onOpenSessionResult: (id: string) => void; onSessionResultPublished: (id: string) => void;
 }) {
   const active = chat.active;
+  const projectId = active?.project_id;
+  const [nativeStatus, setNativeStatus] = useState<{ projectId: string; value: NativeAgentStatus }>();
+  const [nativeStatusError, setNativeStatusError] = useState<string>();
+  const [nativeRefresh, setNativeRefresh] = useState(0);
+  const [cloudReview, setCloudReview] = useState(false);
+  const [acknowledgedScope, setAcknowledgedScope] = useState<string>();
+  const [nativeMode, setNativeMode] = useState<'ask' | 'plan'>('ask');
+  const [nativeModelChoice, setNativeModelChoice] = useState<string>();
+  const native = nativeStatus?.projectId === projectId ? nativeStatus?.value : undefined;
+  const nativeEnabled = native?.enabled === true;
+  const nativeModel = native?.models?.find(item => item.model === nativeModelChoice)
+    ?? native?.models?.find(item => item.is_default) ?? native?.models?.[0];
+  useEffect(() => {
+    if (!projectId) return;
+    let current = true;
+    setNativeStatusError(undefined);
+    void invoke<NativeAgentStatus>('native_agent_chat_status_v1', { projectId }).then(value => {
+      if (current) setNativeStatus({ projectId, value });
+    }, cause => {
+      if (current) setNativeStatusError(conversationError(cause));
+    });
+    return () => { current = false; };
+  }, [projectId, nativeRefresh]);
+  useEffect(() => { setCloudReview(false); setAcknowledgedScope(undefined); setNativeModelChoice(undefined); }, [projectId]);
   const { proposals, plans, context, persistent } = investigation;
   const persistentItems: ContextOption[] = persistent.value?.selected.map(item => ({ selection: item.selection,
     status: item.current_status, label: item.label, detail: item.detail })) ?? [];
@@ -432,6 +456,7 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
   }
 
   function submitRequest(draft: OutboundDraft) {
+    if (nativeEnabled) return;
     if (pendingSendRef.current || requestPreparation.current || scopeBusy.current || disclosure || consentRequest) return;
     const request = captureRequest(draft);
     if (!request) return;
@@ -854,8 +879,15 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
 
   const canSave = !chat.pending && !reply && !preparing && !pendingSend && !!chat.draft.trim();
   const hasDatasetContext = allContextItems.some(item => item.selection.kind === 'dataset') || datasetMentions(chat.draft).length > 0;
-  const canSend = canSave && configurationReady && context.ready && persistent.ready && !persistent.busy &&
-    (mode === 'ask' || mode === 'analyze' && hasDatasetContext);
+  const canSendNative = canSave && !!native?.disclosure_key && !!nativeModel;
+  const canSend = nativeEnabled ? canSendNative : canSave && native?.enabled === false && configurationReady
+    && context.ready && persistent.ready && !persistent.busy && (mode === 'ask' || mode === 'analyze' && hasDatasetContext);
+  const sendNative = (key: string) => {
+    if (!active || !nativeModel || !canSendNative || native?.disclosure_key !== key) return;
+    followBottom.current = true;
+    chat.startNativeReply(active.id, chat.draft, { model: nativeModel.model, effort: 'low',
+      planMode: nativeMode === 'plan', disclosureKey: key });
+  };
   const planByInvestigation = new Map(plans.entries.map(entry => [entry.state.investigation_id, entry]));
   const synthesisByTurn = new Map(plans.entries.flatMap(entry =>
     (entry.state.syntheses ?? []).map(item => [item.turn_id, { entry, item }] as const)));
@@ -1039,11 +1071,11 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
                       <MessageActions text={user ? visibleMentionText(message.text) : message.text} createdAt={message.created_at} user={user}
                         pendingLabel={preparingBubble ? hasAuthorizationReview ? 'Awaiting authorization' : 'Preparing'
                           : unsaved && chat.localSubmission?.token === message.turn_id ? 'Saving' : undefined}
-                        canEdit={!chat.pending && !reply && !chat.draft} canRegenerate={synthesis || !active.messages.some(item => item.role === 'user' && item.turn_id === message.turn_id)
+                        canEdit={!chat.pending && !reply && !chat.draft} canRegenerate={nativeEnabled || synthesis || !active.messages.some(item => item.role === 'user' && item.turn_id === message.turn_id)
                           ? undefined : !chat.pending && !reply && !chat.draft && context.ready}
                         onEdit={() => { chat.setDraft(message.text); composer.current?.focus(); }}
                         onRegenerate={() => regenerate(message.id, message.turn_id)}/>
-                      {!user && turn?.analysis_handoff?.schema_version === 1 && turn.analysis_handoff.kind === 'analysis_needed' &&
+                      {!nativeEnabled && !user && turn?.analysis_handoff?.schema_version === 1 && turn.analysis_handoff.kind === 'analysis_needed' &&
                         <Item variant="outline" size="xs" data-chat-analysis-handoff>
                           {turn.analysis_handoff.reason && <ItemContent><ItemDescription>{turn.analysis_handoff.reason}</ItemDescription></ItemContent>}
                           <ItemActions><Button type="button" variant="secondary" size="small"
@@ -1090,6 +1122,22 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
                   </Message>
                 </MessageScrollerItem>;
               })}
+              {reply?.native && <MessageScrollerItem messageId={`native-${reply.token}`}>
+                <Message align="start" className="chat-message" data-role="assistant">
+                  <MessageContent>
+                    {reply.native.plan && <Item variant="outline" size="xs">
+                      <ItemContent>
+                        <strong>Codex plan</strong>
+                        {reply.native.plan.explanation && <ItemDescription>{reply.native.plan.explanation}</ItemDescription>}
+                        <ol>{reply.native.plan.steps.map((step, index) => <li key={index}>
+                          {step.step} <span className="chat-mode-hint">· {step.status === 'inProgress' ? 'In progress' : step.status === 'completed' ? 'Completed' : 'Pending'}</span>
+                        </li>)}</ol>
+                      </ItemContent>
+                    </Item>}
+                    {reply.native.parts.map(part => <div key={part.id} className="chat-response whitespace-pre-wrap" aria-label="Streaming Codex reply">{part.text}</div>)}
+                  </MessageContent>
+                </Message>
+              </MessageScrollerItem>}
               {planLoadError && <p className="inline-error" role="alert">{planLoadError}</p>}
               {proposals.error && <p className="inline-error" role="alert">{proposals.error}</p>}
             </MessageScrollerContent>
@@ -1109,7 +1157,13 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
       </Empty>}
       <form className="chat-composer" onSubmit={event => {
         event.preventDefault();
-        if (mode === 'investigate' && canSave && plans.ready && !plans.error) {
+        if (nativeEnabled) {
+          const key = native?.disclosure_key;
+          if (canSendNative && key) {
+            if (acknowledgedScope === key) sendNative(key);
+            else setCloudReview(true);
+          }
+        } else if (native?.enabled === false && mode === 'investigate' && canSave && plans.ready && !plans.error) {
           if (activePlan && configurationReady && !activePlanExhausted && context.ready && persistent.ready && !persistent.busy) {
             submitRequest({ id: active.id, investigationId: activePlan.investigation_id, question: chat.draft, mode: 'plan' });
           } else if (!activePlan) {
@@ -1117,7 +1171,7 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
             chat.createPlan(active.id, chat.draft, () => { context.refresh(); plans.refresh(); }, cause => setContextError(conversationError(cause)),
               (context.value?.selected ?? []).map(item => item.label));
           }
-        } else if (canSend) {
+        } else if (canSend && mode !== 'investigate') {
           submitRequest({ id: active.id, question: chat.draft, mode });
         }
       }}>
@@ -1126,11 +1180,33 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
           {context.error && <Button type="button" variant="ghost" size="small" onClick={context.refresh}>Reload context</Button>}
           {empty && planLoadError && <Button type="button" variant="ghost" size="small" onClick={plans.refresh}>Reload investigations</Button>}
         </p>}
-        {mode === 'analyze' && !hasDatasetContext && <p className="chat-mode-hint">Attach or mention a dataset to request analysis.</p>}
-        {mode === 'investigate' && activePlanExhausted && <p className="chat-mode-hint">Investigation limit reached. You can still edit the plan.</p>}
-        {!loading && issue && <p className="chat-mode-hint">{issue}</p>}
+        {!nativeEnabled && mode === 'analyze' && !hasDatasetContext && <p className="chat-mode-hint">Attach or mention a dataset to request analysis.</p>}
+        {!nativeEnabled && mode === 'investigate' && activePlanExhausted && <p className="chat-mode-hint">Investigation limit reached. You can still edit the plan.</p>}
+        {!nativeEnabled && !loading && issue && <p className="chat-mode-hint">{issue}</p>}
+        {(nativeEnabled || nativeStatusError) && <Item size="xs">
+          <ItemContent>
+            <ItemDescription>{nativeEnabled ? [native?.provider, native?.account, 'Cloud inference', native?.permission_scope]
+              .filter(Boolean).join(' · ') : 'Could not check the Chat transport.'}</ItemDescription>
+            {(native?.blocker || nativeStatusError) && <p className="inline-error" role="alert">{native?.blocker || nativeStatusError}</p>}
+          </ItemContent>
+          <ItemActions>
+            {native?.disclosure_key && <Button type="button" size="xs" variant="ghost" onClick={() => setCloudReview(true)}>Cloud disclosure</Button>}
+            <Button type="button" size="xs" variant="ghost" disabled={!!reply}
+              onClick={() => setNativeRefresh(value => value + 1)}>Check provider</Button>
+          </ItemActions>
+        </Item>}
+        {reply?.approval && <Item variant="outline" size="xs" role="group" aria-label="Codex permission request">
+          <ItemContent><strong>Permission request</strong><ItemDescription>{reply.approval.summary}</ItemDescription></ItemContent>
+          <ItemActions>
+            {reply.approval.allow_once && <Button type="button" size="small" variant="primary"
+              disabled={!!reply.decidingApproval || reply.stopping}
+              onClick={() => void chat.resolveNativePermission(reply.approval!.approval_id, 'allow_once')}>Allow once</Button>}
+            <Button type="button" size="small" variant="secondary" disabled={!!reply.decidingApproval || reply.stopping}
+              onClick={() => void chat.resolveNativePermission(reply.approval!.approval_id, 'deny')}>Deny</Button>
+          </ItemActions>
+        </Item>}
         <InputGroup ref={prompt} className="chat-prompt">
-          {!!draftAttachments.length && <InputGroupAddon align="block-start" className="chat-persistent-context">
+          {!nativeEnabled && !!draftAttachments.length && <InputGroupAddon align="block-start" className="chat-persistent-context">
             <ChatContextAttachments items={draftAttachments} disabled={!context.ready || chat.pending || !!reply} onRemove={item => {
               promptActions.current?.focus();
               toggleContext(item);
@@ -1140,10 +1216,10 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
             value={chat.draft} onChange={chat.setDraft} disabled={chat.pending} inputRef={composer}
             missingIds={datasetMentions(chat.draft).filter(item => !datasets.some(source => source.id === item.id)).map(item => item.id)}
             maxLength={mode === 'investigate' && !activePlan ? 4000 : 16384}
-            placeholder="Ask about your data… @ to mention sources"
+            placeholder={nativeEnabled ? 'Ask Codex…' : 'Ask about your data… @ to mention sources'}
             onSubmit={() => composer.current?.form?.requestSubmit()} onSave={() => { if (canSave) save(); }}/>
           <InputGroupAddon align="block-end" className="chat-composer-controls">
-            <Combobox items={['Attach context', 'Save locally']} value={null} onValueChange={action => {
+            <Combobox items={nativeEnabled ? ['Save locally'] : ['Attach context', 'Save locally']} value={null} onValueChange={action => {
               if (action === 'Attach context' && !reply) {
                 setContextError(undefined);
                 context.refresh();
@@ -1158,35 +1234,40 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
                 <ComboboxList>{(action: string) => <ComboboxItem key={action} value={action} disabled={(action === 'Attach context' && !!reply) || (action === 'Save locally' && !canSave)}>{action}</ComboboxItem>}</ComboboxList>
               </ComboboxContent>
             </Combobox>
-            <ChatPersistentSources projectId={active.project_id} id={active.id} context={persistent.value} anchor={prompt}
+            {!nativeEnabled && <ChatPersistentSources projectId={active.project_id} id={active.id} context={persistent.value} anchor={prompt}
               ready={persistent.ready} busy={persistent.busy} disabled={chat.pending || !!reply} error={persistent.error}
               onRetry={persistent.refresh} onChange={(selection, remove) => {
                 setDisclosure(null);
                 void persistent.change(selection, remove);
-              }}/>
-            <ChoiceSelect items={[...chatModes]} value={mode} aria-label="Message mode" size="small" className="chat-mode-select"
+              }}/>}
+            {nativeEnabled ? <ChoiceSelect items={[{ value:'ask', label:'Ask' }, { value:'plan', label:'Plan' }]}
+              value={nativeMode} aria-label="Message mode" size="small" className="chat-mode-select"
+              disabled={chat.pending || !!reply} onValueChange={value => setNativeMode(value === 'plan' ? 'plan' : 'ask')}/>
+              : <ChoiceSelect items={[...chatModes]} value={mode} aria-label="Message mode" size="small" className="chat-mode-select"
               disabled={chat.pending || !!reply} onValueChange={value => {
                 const choice = chatModes.find(item => item.value === value);
                 if (choice) setMode(choice.value);
-              }}/>
+              }}/>}
             <div className="chat-composer-actions-right">
             <div className="chat-model-effort-group" role="group" aria-label="Codex configuration">
               <DropdownMenu>
-                <DropdownMenuTrigger disabled={loading || !models.length} render={<Button type="button" variant="ghost" size="small"
+                <DropdownMenuTrigger disabled={nativeEnabled ? !native?.models?.length : loading || !models.length} render={<Button type="button" variant="ghost" size="small"
                   className="chat-composer-model chat-model-trigger"
-                  aria-label={model ? `Selected model: ${model.display_name}` : models.length ? 'Choose Codex model' : 'Codex model unavailable'}/>}>
-                  <span className="chat-model-label">{model?.display_name ?? (models.length ? 'Choose model' : 'Model unavailable')}</span>
+                  aria-label={(nativeEnabled ? nativeModel : model) ? `Selected model: ${(nativeEnabled ? nativeModel : model)?.display_name}`
+                    : (nativeEnabled ? native?.models?.length : models.length) ? 'Choose Codex model' : 'Codex model unavailable'}/>}>
+                  <span className="chat-model-label">{(nativeEnabled ? nativeModel : model)?.display_name ?? ((nativeEnabled ? native?.models?.length : models.length) ? 'Choose model' : 'Model unavailable')}</span>
                   <ChevronDown aria-hidden="true"/>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent side="top" align="end">
-                  <DropdownMenuRadioGroup value={configuration?.model ?? ''} onValueChange={chooseModel}>
-                    {models.map(item => <DropdownMenuRadioItem key={item.model} value={item.model} closeOnClick>
+                  <DropdownMenuRadioGroup value={(nativeEnabled ? nativeModel?.model : configuration?.model) ?? ''}
+                    onValueChange={nativeEnabled ? setNativeModelChoice : chooseModel}>
+                    {(nativeEnabled ? native?.models ?? [] : models).map(item => <DropdownMenuRadioItem key={item.model} value={item.model} closeOnClick>
                       {item.display_name}
                     </DropdownMenuRadioItem>)}
                   </DropdownMenuRadioGroup>
                 </DropdownMenuContent>
               </DropdownMenu>
-              <DropdownMenu>
+              {nativeEnabled ? <span className="chat-mode-hint">Low</span> : <DropdownMenu>
                 <DropdownMenuTrigger disabled={loading || !model?.supported_efforts.length} render={<Button type="button" variant="ghost" size="small"
                   className="chat-effort-trigger" aria-label={`Reasoning effort: ${effortLabel(configuration?.effort ?? '', model)}`}/>}>
                   {effortLabel(configuration?.effort ?? '', model)}<ChevronDown aria-hidden="true"/>
@@ -1199,9 +1280,9 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
                     </DropdownMenuRadioItem>)}
                   </DropdownMenuRadioGroup>
                 </DropdownMenuContent>
-              </DropdownMenu>
+              </DropdownMenu>}
             </div>
-            <ConversationScopeIndicator key={identity} status={scopeStatus} disabled={!!reply || chat.pending}
+            {!nativeEnabled && <ConversationScopeIndicator key={identity} status={scopeStatus} disabled={!!reply || chat.pending}
               accountRoute={route} blocked={blocked}
               changed={scopeChanged} unverifiable={scopeUnverifiable}
               open={authorizationAnchorVisible && (authorizationOpen || hasAuthorizationReview)}
@@ -1213,15 +1294,16 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
               onRefresh={() => { void refreshScope(); persistent.refresh(); void refreshCodexCapabilities(); }}
               onRevoke={() => { if (!scopeStatus) return;
                 void invoke('revoke_conversation_scope_v1', { projectId: active.project_id, id: active.id, grantId: scopeStatus.id })
-                  .then(() => void refreshScope(), cause => setContextError(conversationError(cause))); }}/>
+                  .then(() => void refreshScope(), cause => setContextError(conversationError(cause))); }}/>}
             {reply ? <InputGroupButton ref={stopButton} size="icon-sm" className="chat-composer-circle" variant="default" aria-label={reply.stopping ? 'Stopping…' : 'Stop reply'}
               title="Stop reply" disabled={reply.stopping} onClick={() => void chat.stopReply()}>
               <Square aria-hidden="true"/>
             </InputGroupButton> : pendingSend ? <InputGroupButton size="icon-sm" className="chat-composer-circle" type="button" variant="default"
               aria-label="Cancel preparation" title="Cancel preparation" onClick={() => { cancelPreparation(); composer.current?.focus(); }}>
               <Square aria-hidden="true"/>
-            </InputGroupButton> : <InputGroupButton size="icon-sm" className="chat-composer-circle" type="submit" variant="default" aria-label={mode === 'investigate' ? activePlan ? 'Review plan disclosure' : 'Start investigation' : 'Send to Codex'}
-              title={mode === 'investigate' ? activePlan ? 'Review plan disclosure' : 'Start local investigation' : 'Review and send to Codex'} disabled={mode === 'investigate' ? !canSave || !plans.ready || !!plans.error || plans.busy || activePlanExhausted || !!activePlan && (!configurationReady || !context.ready || !persistent.ready || persistent.busy) : !canSend}>
+            </InputGroupButton> : <InputGroupButton size="icon-sm" className="chat-composer-circle" type="submit" variant="default" aria-label={!nativeEnabled && mode === 'investigate' ? activePlan ? 'Review plan disclosure' : 'Start investigation' : 'Send to Codex'}
+              title={!nativeEnabled && mode === 'investigate' ? activePlan ? 'Review plan disclosure' : 'Start local investigation' : 'Send to Codex'}
+              disabled={!nativeEnabled && mode === 'investigate' ? native?.enabled !== false || !canSave || !plans.ready || !!plans.error || plans.busy || activePlanExhausted || !!activePlan && (!configurationReady || !context.ready || !persistent.ready || persistent.busy) : !canSend}>
               <ArrowUp aria-hidden="true"/>
             </InputGroupButton>}
             </div>
@@ -1233,6 +1315,25 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
       persistentSelections={persistent.value?.selected.map(item => item.selection)}
       error={contextError || context.error} onRetry={context.error ? context.refresh : undefined} onToggle={toggleContext}
       returnFocus={promptActions} onClose={() => setPickerOpen(false)}/>}
-    {!authorizationAnchorVisible && authorizationReview}
+    {!nativeEnabled && !authorizationAnchorVisible && authorizationReview}
+    {nativeEnabled && <Dialog open={cloudReview} onOpenChange={setCloudReview}>
+      <DialogContent>
+        <DialogHeader><DialogTitle>Cloud inference with Codex</DialogTitle></DialogHeader>
+        <DialogBody>
+          <p>OpenAI receives your messages and the retained context of this Codex thread. Your provider account manages usage and charges.</p>
+          <p>{native?.permission_scope}</p>
+        </DialogBody>
+        <DialogFooter>
+          <Button type="button" variant="secondary" onClick={() => setCloudReview(false)}>Close</Button>
+          <Button type="button" variant="primary" disabled={!native?.disclosure_key} onClick={() => {
+            const key = native?.disclosure_key;
+            if (!key) return;
+            setAcknowledgedScope(key);
+            setCloudReview(false);
+            if (canSendNative) sendNative(key);
+          }}>{canSendNative ? 'Agree and send' : 'Acknowledge'}</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>}
   </section>;
 }

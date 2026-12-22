@@ -23,7 +23,7 @@ mod audit;
 mod conversation;
 mod conversation_rpc;
 
-const SCHEMA_VERSION: i64 = 41;
+const SCHEMA_VERSION: i64 = 42;
 const MAX_SCAN_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_SCAN_ROWS: usize = 20_000;
 const MAX_COLUMNS: usize = 128;
@@ -154,6 +154,7 @@ fn db(project: &Path) -> Result<Connection> {
         if current < 39 { conversation::title::create_column(&conn)?; }
         if current < 40 { conversation::handoff::create_tables(&conn)?; }
         if current < 41 { conversation::provider::create_native_tables(&conn)?; }
+        if current < 42 { conversation::provider::create_agent_tables(&conn)?; }
         if (24..28).contains(&current) || current == 34 {
             let damaged: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM pragma_foreign_key_check)",[],|r|r.get(0))
                 .map_err(|_| storage_error())?;
@@ -230,6 +231,7 @@ fn create_project_inner(name: &str, location: &str) -> Result<ProjectState> {
     conversation::create_tables(&conn)?;
     conversation::provider::create_tables(&conn)?;
     conversation::provider::create_native_tables(&conn)?;
+    conversation::provider::create_agent_tables(&conn)?;
     conversation::context::create_tables(&conn)?;
     conversation::context::persistent::create_tables(&conn)?;
     conversation::proposal::create_tables(&conn)?;
@@ -1090,6 +1092,35 @@ async fn start_conversation_turn_v1(
 }
 
 #[tauri::command]
+async fn native_agent_chat_status_v1(project_id: String, state: State<'_, ActiveProject>)
+    -> Result<conversation::provider::AgentStatus> {
+    let session = active_session(&state)?;
+    if session.project_id() != project_id { return Err(error("project_changed", "Open the selected project again.")); }
+    tauri::async_runtime::spawn_blocking(move || conversation::provider::native_status(&session))
+        .await.map_err(|_| storage_error())
+}
+
+#[tauri::command]
+async fn start_native_conversation_turn_v1(project_id: String, id: String, token: String,
+    text: String, model: String, effort: String, plan_mode: bool, disclosure_key: String,
+    events: tauri::ipc::Channel<conversation::provider::Progress>, state: State<'_, ActiveProject>)
+    -> Result<conversation::ConversationDetail> {
+    let session = active_session(&state)?;
+    if session.project_id() != project_id { return Err(error("project_changed", "Open the selected project again.")); }
+    tauri::async_runtime::spawn_blocking(move || conversation::provider::start_native(&session,&id,
+        conversation::provider::AgentInput { token,text,model,effort,plan_mode,disclosure_key },
+        |event| { let _ = events.send(event); })).await.map_err(|_| storage_error())?
+}
+
+#[tauri::command]
+async fn resolve_native_conversation_permission_v1(project_id: String, id: String, token: String,
+    approval_id: String, decision: conversation::provider::Decision, state: State<'_, ActiveProject>) -> Result<()> {
+    let session = active_session(&state)?;
+    if session.project_id() != project_id { return Err(error("project_changed", "Open the selected project again.")); }
+    conversation::provider::resolve_native(&session,&id,&token,&approval_id,decision)
+}
+
+#[tauri::command]
 async fn stop_conversation_turn_v1(
     project_id: String, id: String, token: String, state: State<'_, ActiveProject>,
 ) -> Result<()> {
@@ -1450,7 +1481,8 @@ pub fn run() {
             prepare_conversation_turn_v1, prepare_conversation_turn_v2,
             prepare_conversation_scope_v1, authorize_conversation_scope_v1, get_conversation_scope_v1,
             revoke_conversation_scope_v1, prepare_scoped_conversation_turn_v1,
-            start_conversation_turn_v1, stop_conversation_turn_v1,
+            start_conversation_turn_v1, stop_conversation_turn_v1, native_agent_chat_status_v1,
+            start_native_conversation_turn_v1, resolve_native_conversation_permission_v1,
             get_conversation_context_v1, set_conversation_context_v1, get_conversation_turn_evidence_v1, resolve_conversation_analysis_handoff_v1,
             list_persistent_conversation_context_v1, add_persistent_conversation_context_v1,
             remove_persistent_conversation_context_v1, resolve_persistent_conversation_context_v1,

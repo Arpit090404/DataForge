@@ -1,5 +1,7 @@
 # ADR 0015: Conversation context and scoped authorization
 
+These controls apply to the shipped guarded conversation paths. [ADR 0018](0018-ai-native-analytics-workspace.md) defines their replacement on the new agent path after release acceptance.
+
 - Status: Accepted for Phase 9 on 2026-12-13. Schemas 31 and 32 implement persistent context and scoped Chat and Plan consent. Exact per-turn disclosure remains available. Schema 37 records the model and effort for each provider turn.
 - Date: 2026-12-13
 

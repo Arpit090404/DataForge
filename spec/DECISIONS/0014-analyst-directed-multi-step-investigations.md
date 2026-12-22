@@ -1,5 +1,7 @@
 # ADR 0014: Analyst-directed multi-step investigations
 
+The existing workflow and records retain these semantics. [ADR 0018](0018-ai-native-analytics-workspace.md) adopts native planning and tool activity for new agent runs once accepted.
+
 Accepted-for-design [ADR 0015](0015-chat-experience-polish-authorization.md) may reduce repeat disclosure dialogs only for an explicitly bounded conversation scope once implemented. It does not change this decision's investigation/revision/step ownership, separate operation approval and Run, request budgets, or historical provenance; current per-turn disclosure remains active until verified rollout.
 
 - Status: Accepted for Phase 8; hybrid conversation amendment accepted on 2026-12-08. Phases 8.2–8.4.3 use the original dedicated-conversation interaction. Phases 8.5.1–8.5.2 implement hybrid persistence and authorization; Phase 8.5.3 connects inline Chat. Phase 8.5.4 adds the Plan tool. Phase 8.5.5 completes synthetic integration and security verification. Native and live acceptance remain open.

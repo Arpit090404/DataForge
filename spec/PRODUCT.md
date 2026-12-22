@@ -1,10 +1,10 @@
 # Product specification
 
-**Status:** Analytical Audit and guarded Codex advisory review are implemented and manually accepted. Durable conversations, guarded Windows Chat turns, bounded analytical context attachments, and turn-scoped citations are implemented. Evidence-backed conversation acceptance and analyst-approved typed execution remain open. See [progress.md](../progress.md) for verification limits.
+**Status.** This specification records shipped Audit and guarded Chat behavior. The target product direction is described in [PRODUCT.md](../PRODUCT.md) and [ADR 0018](DECISIONS/0018-ai-native-analytics-workspace.md). See [progress.md](../progress.md) for verification limits.
 
 ## Vision
 
-DataForge is an analyst-controlled workspace for authoring, running, and reviewing analysis. Analytical Audit reviews selected Notebook work. Chat keeps project conversations, sends separately authorized questions through guarded Codex exec, and displays cited, pinned analytical context. The next gates are evidence-backed conversation acceptance and analyst-approved analytical execution.
+DataForge is an AI-native workspace for exploring, running, and reviewing analysis. Analytical Audit reviews selected Notebook work. The shipped Chat path keeps project conversations, accepts guarded requests, and displays cited, pinned analytical context. The target Chat path runs native agent turns and links their analytical work to inspectable local results.
 
 ## Problem and audience
 
@@ -22,9 +22,9 @@ Analysts, students, and researchers need to understand whether analytical method
 
 ## Separate conversational investigation
 
-Conversation supports user-directed questions, explanations, and navigation of project evidence. It owns a separate interaction history and disclosure scope. Sharing a project or investigation does not copy audit payloads or grants into a conversation. Explicit links may connect a conversation to an audit; a chat answer is not an audit finding. Proposed typed analytical actions require separate host authorization under ADR 0013. Autonomous planning and execution are outside the active direction.
+The shipped guarded Chat workflow supports user-directed questions, explanations, and navigation of project evidence. It has a separate interaction history and disclosure scope. Sharing a project or investigation does not copy Audit payloads or grants into a conversation. Explicit links may connect a conversation to an Audit. Proposed typed analytical actions on this path require separate host authorization under ADR 0013.
 
-[The conversation specification](CONVERSATIONAL_INVESTIGATION.md) and [ADR 0013](DECISIONS/0013-conversational-investigation.md) define the implemented conversation boundary and remaining release gates. Chat uses Codex exec; App Server integration is paused. Model-facing analytical proposals and execution approval are planned.
+[The conversation specification](CONVERSATIONAL_INVESTIGATION.md) and [ADR 0013](DECISIONS/0013-conversational-investigation.md) define the guarded conversation behavior. Windows Chat uses Codex exec by default and includes an explicit restricted App Server route. Native agent planning, permissions, and tool execution follow the new migration.
 
 ## Principles and constraints
 
@@ -32,7 +32,7 @@ The analyst owns decisions; source data is immutable by default; host code enfor
 
 ## Release sequence and success criteria
 
-[tasks/ROADMAP.md](../tasks/ROADMAP.md) owns the implementation sequence. Local audit, bounded advisory review, durable Chat, analytical attachments, and turn-scoped citations have been delivered. Phase 7.4.4 verifies evidence-backed conversation behavior before model-facing typed analysis. ACP and App Server conversation work are paused.
+[The AI-native migration](../tasks/ROADMAP.md#ai-native-migration) owns the active sequence. Its first complete analytics workflow must reach a real local query through a native turn and preserve the source, execution, and saved result across project reopen. Guarded Audit and manual analysis remain available.
 
 Acceptance means analysts can identify exactly what was reviewed and disclosed, follow findings to stable evidence, inspect unavailable context, cancel a review, reopen it, and see outdated status after edits or reruns. Evaluation measures deterministic-rule accuracy, useful and unsupported AI findings, citation validity, uncertainty reporting, and scope/disclosure enforcement separately. No overall audit score or badge implies correctness.
 

@@ -1,6 +1,20 @@
 # DataForge roadmap
 
-**Status:** Local Analytical Audit and guarded Codex advisory review are implemented and manually accepted. Guarded text Chat is enabled on Windows. Phase 7.6 passed the two-turn live host-path test for evidence-grounded model proposal, analyst-approved DuckDB execution, result delivery, and cited follow-up. Negative cases have synthetic coverage; native WebView2 inspection remains the release gate. App Server conversation work and ACP feasibility are paused.
+**Status.** The [AI-native migration](#ai-native-migration) is the active Chat direction. Windows ships guarded exec by default and an explicit, restricted Codex App Server route. The milestones below it record the existing workspace and earlier acceptance work. See [progress.md](../progress.md) for what has run.
+
+## AI-native migration
+
+[ADR 0018](../spec/DECISIONS/0018-ai-native-analytics-workspace.md) defines the target ownership and the scope of earlier decisions it replaces.
+
+1. **Make existing Chat use native threads.** Extend the current Rust adapter and packaged UI for durable native binding, explicit resume, streaming text and plans, compaction, permission prompts, and Stop. Add project-level cloud disclosure and provider billing and usage feedback. Exercise isolated Windows startup, account and project changes, reconnect, permission denial, and interrupt races in integrated fixtures and packaged WebView2. Verify the native lifecycle with authorized synthetic data before cutover. Switch the new route to provider context and billing together with the matching disclosures. Preserve existing conversation history and never replay an uncertain send.
+2. **Deliver a complete agent analysis.** Wire bounded Files reads, registered schemas, and read-only DuckDB operations into the native turn. A packaged test must take a question through an actual local query and show the saved result with its source revision and execution provenance. Cover denied and foreign requests, protected paths, changed sources, cancellation, duplicate tool calls, and reopening. Once this workflow passes, remove mandatory proposal/approve/run and custom investigation orchestration from new agent turns. Keep saved plans, proposals, results, and manual workflows usable.
+3. **Add agent-authored artifacts.** After read-only analysis is accepted, expose revision-checked Notebook creation and edits. Extend the same pattern to Dashboard as its host models and commands become available. Test permission denial, stale revisions, conflict handling, cancellation, persistence, and links to the originating results. Check destructive changes and out-of-scope access with explicit approvals.
+
+Use the shipped App Server path, integrated fixtures, and release verification for each slice. Make native agent Chat the default after steps 1 and 2 pass. Remove redundant Chat launch and grant paths with that cutover. Guarded Audit and historical record access remain supported.
+
+The opt-in Windows route implements Step 1 thread resume, Ask and Plan streaming, Stop, cloud review, and provider billing. Its initial permission profile can surface and deny a scoped request. Project file and command access remain disabled. Live acceptance requires a separately authorized run with an authenticated disposable project. [Step 1 verification](../progress.md#ai-native-chat-step-1)
+
+## Earlier verification
 
 The 2026-12-08 focused Chat stabilization pass reconfirmed the Ask/Analyze, proposal, approval, execution, result, chart, message-action, attachment, scrolling, citation, Trace, and reopening fixtures without finding a reproducible integration defect. The release executable was rebuilt for manual native inspection. See [progress.md](../progress.md) for exact commands and artifact hash. This pass did not replace the native WebView2 acceptance gate or authorize another live request.
 
@@ -22,7 +36,7 @@ Milestone 1 retains its historical foundation criteria. Trusted Notebook executi
 
 ## Milestone 4 — Conversational Data Investigation
 
-[The conversation specification](../spec/CONVERSATIONAL_INVESTIGATION.md) and [ADR 0013](../spec/DECISIONS/0013-conversational-investigation.md) define a project-owned workflow using the installed Codex CLI. App Server conversation work is paused. Reuse investigations, typed DuckDB execution, stable evidence, and ADR 0003 subscription admission. Keep conversation turns, grants, and answers separate from audit scope, grants, and findings. No automatic audits, Notebook execution, or autonomous analytical execution.
+[The conversation specification](../spec/CONVERSATIONAL_INVESTIGATION.md) and [ADR 0013](../spec/DECISIONS/0013-conversational-investigation.md) define the shipped guarded workflow and its controls. The steps below record the milestones for that workflow. New agent work follows the [active migration](#ai-native-migration).
 
 1. **Phase 7.2 — Durable offline conversations (implemented):** project SQLite schema 16 stores conversations, ordered messages, and typed turns. The Chats rail supports create, open, rename, and confirmed deletion. The composer saves questions and notes locally and the timeline restores saved messages on project reopen. Evidence links and provider sends belong to the following phases. See [progress.md](../progress.md) for verification.
 2. **Phase 7.3 — Guarded Codex exec turns (enabled on Windows):** exact disclosure and fresh subscription admission, bounded saved context in each subprocess, cancellation, atomic publication, and local recovery. Two separately authorized synthetic live turns passed semantic acceptance for the requested facts and continuity. See [progress.md](../progress.md) for measured usage and persistence checks.
@@ -125,14 +139,14 @@ The [Chat architecture plan](../spec/CHAT_ARCHITECTURE_PLAN.md) records the Wind
 2. **C2 — Ask to Analyze (implemented):** The typed Ask outcome offers a same-question handoff with original bounded conversation history, verified current sources, and the existing authorization path. Host and renderer regression coverage uses provider fixtures.
 3. **C3 — Approve & run (implemented):** One host action handles ordinary read-only typed proposals with separate durable approval and claim records. Planned approvals and explicit recovery for approved-but-unclaimed proposals use their existing controls.
 4. **C4 — preparation cost (implemented):** Use a bounded history query and remove the redundant scoped preparation diagnostic. Keep live admission and exact claim and prelaunch checks.
-5. **C5 — provider feasibility (security extension verified in fixtures):** The [Windows pilot](../experiments/codex-app-server-pilot/README.md) covers goal, tool and active-state preflight, durable project and turn ownership, scope revocation, and recovery without replay. Installed diagnostics verified restricted startup settings and the guarded admission decision denied dispatch because purchased credits were available. Remaining gates are native thread lifecycle enforcement, real account-change proof, warm-child admission parity, and the separately authorized comparison. Production uses fresh exec. Dashboard can proceed independently.
+5. **C5 — App Server foundation (explicit route implemented):** The [architecture plan](../spec/CHAT_ARCHITECTURE_PLAN.md#explicit-app-server-transport) records the shipped restricted route and what passed. Installed diagnostics found tracked credits with an undisclosed balance and a separate spend-control stop in the guarded path. The active migration replaces DataForge's Chat-specific spending gate with provider handling. Native runtime permissions and lifecycle still require release acceptance.
 
 ## Subsequent workspace milestone — Dashboard
 
-Begin Dashboard after Files F1–F6 and Chat C1–C4 acceptance. Continue from the shared chart renderer and persisted analytical artifacts in the [Dashboard design](../spec/REDESIGN_SPEC.md#6-future-dashboard-workspace).
+Continue Dashboard from the shared chart renderer and persisted analytical artifacts in the [Dashboard design](../spec/REDESIGN_SPEC.md#6-future-dashboard-workspace). Agent edits depend on accepted host artifact operations and the third [migration step](#ai-native-migration).
 
 ## Advancement gates
 
 The 2026-12-12 adaptive progression pass reconfirmed Continue, Revise, and Conclude, exact investigation and revision binding, limits, and separate approvals. Phase 8.6 adds synthetic synthesis verification. Native WebView2 acceptance and separately authorized live evaluation remain under 8.7.
 
-Only advance after each milestone's tests and acceptance pass. Audit freshness, provider payload binding, unsupported citation rejection, and denial of model-requested mutation/execution are required gates. Existing sandbox and recovery limitations remain visible. Historical ACP research stays in ADR 0012 and the disposable spike; do not resume it without a new task.
+For the active migration, require project and account isolation, effective permission enforcement, cancellation and recovery, and artifact provenance on packaged Windows. Keep Audit freshness and the shipped guarded workflow's disclosure and evidence checks while those workflows use their current routes. Record sandbox and recovery limits. ACP stays outside the active sequence.

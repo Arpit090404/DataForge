@@ -699,16 +699,13 @@ fn chat_app_server_command(mut command: Command) -> Command {
 /// Native rollout storage and managed credentials both resolve under CODEX_HOME.
 /// Open only a dedicated, already provisioned home. Never copy a user's auth
 /// files or persist a project conversation in the shared Codex installation.
-pub(crate) fn open_chat_app_server(
-    diagnostic: &Diagnostic, model: &str, effort: &str, scratch: &Path, home: &Path,
+fn launch_isolated_chat(executable: &Path, mut environment: Vec<(OsString, OsString)>,
+    scratch: &Path, home: &Path, auth_store: Option<&str>,
 ) -> Result<AppServer> {
-    app_server_admission(diagnostic, model, effort)?;
-    let executable = diagnostic.executable.as_deref().ok_or_else(storage_identity_error)?;
     let scratch_root = scratch.canonicalize().map_err(|_| app_server_storage_error())?;
     if !isolated_app_server_home(home) {
         return Err(app_server_storage_error());
     }
-    let mut environment = diagnostic.environment.clone();
     environment.retain(|(key, _)| key != "CODEX_HOME");
     environment.push(("CODEX_HOME".into(), home.as_os_str().to_owned()));
     if may_load_global_instructions(&environment) {
@@ -724,12 +721,97 @@ pub(crate) fn open_chat_app_server(
     let quoted_home = serde_json::to_string(&expected_home).map_err(|_| app_server_storage_error())?;
     launch.args(["--config", &format!("sqlite_home={quoted_home}"),
         "--config", &format!("log_dir={quoted_home}")]);
-    if let Some(store) = diagnostic.auth_store {
+    if let Some(store) = auth_store {
         launch.args(["--config", &format!("cli_auth_credentials_store=\"{store}\"")]);
     }
-    let mut server = AppServer::launch(launch).map_err(|_| conversation_configuration_error())?;
-    verify_chat_app_server(&mut server, diagnostic, model, effort, home)?;
-    Ok(server)
+    AppServer::launch(launch).map_err(|_| conversation_configuration_error())
+}
+
+const AGENT_APP_SERVER_VERSION: &str = "0.177.3";
+
+fn agent_chat_launch(scratch: &Path, home: &Path) -> Result<(AppServer, PathBuf)> {
+    let path = trusted_path();
+    let binary = locate(&path).ok_or_else(storage_identity_error)?;
+    let environment = environment(&path);
+    let version = cli_version(command(&binary, &environment, scratch));
+    if version.as_deref() != Some(AGENT_APP_SERVER_VERSION) {
+        return Err(error("conversation_app_server_unverified",
+            "Agent Chat requires the verified Codex CLI 0.177.3."));
+    }
+    Ok((launch_isolated_chat(&binary, environment, scratch, home, None)?, binary))
+}
+
+pub(crate) fn probe_agent_chat(scratch: &Path, home: &Path) -> Result<(ConversationIdentity, Vec<ModelChoice>)> {
+    let (mut server, binary) = agent_chat_launch(scratch, home)?;
+    let identity = read_agent_chat_identity(&mut server, &binary, home)?;
+    let models = agent_chat_catalog(&mut server)?;
+    Ok((identity, models))
+}
+
+pub(crate) fn open_agent_chat_app_server(
+    model: &str, effort: &str, scratch: &Path, home: &Path,
+) -> Result<(AppServer, ConversationIdentity)> {
+    validate_agent_effort(effort)?;
+    let (mut server, binary) = agent_chat_launch(scratch, home)?;
+    let identity = read_agent_chat_identity(&mut server, &binary, home)?;
+    verify_agent_chat_model(&mut server, model, effort)?;
+    Ok((server, identity))
+}
+
+pub(crate) fn verify_agent_chat_app_server(
+    server: &mut AppServer, model: &str, effort: &str, home: &Path,
+    expected_identity: &ConversationIdentity,
+) -> Result<()> {
+    validate_agent_effort(effort)?;
+    let binary = locate(&trusted_path()).ok_or_else(storage_identity_error)?;
+    if read_agent_chat_identity(server, &binary, home)? != *expected_identity {
+        return Err(storage_identity_error());
+    }
+    verify_agent_chat_model(server, model, effort)
+}
+
+fn validate_agent_effort(effort: &str) -> Result<()> {
+    if effort != "low" {
+        return Err(error("conversation_provider_model", "Agent Chat requires Low reasoning effort."));
+    }
+    Ok(())
+}
+
+fn verify_agent_chat_model(server: &mut AppServer, model: &str, effort: &str) -> Result<()> {
+    if agent_chat_catalog(server)?.iter().any(|choice|
+        choice.model == model && choice.guarded_efforts.iter().any(|supported| supported == effort)) {
+        return Ok(());
+    }
+    Err(error("conversation_provider_model", "Select a model and reasoning effort verified by Codex."))
+}
+
+fn agent_chat_catalog(server: &mut AppServer) -> Result<Vec<ModelChoice>> {
+    let mut cursor = None;
+    let mut catalog = Vec::new();
+    for _ in 0..8 {
+        let response = server.request("model/list", json!({"cursor":cursor,"limit":100,"includeHidden":false}))
+            .map_err(|_| conversation_configuration_error())?;
+        let rows = response["data"].as_array().filter(|rows| rows.len() <= 100)
+            .ok_or_else(conversation_configuration_error)?;
+        catalog.extend(model_choices(rows).into_iter().filter(|model| model.guarded_efforts.iter().any(|effort| effort == "low")));
+        if response["nextCursor"].is_null() { return Ok(catalog); }
+        let Some(next) = response["nextCursor"].as_str()
+            .filter(|next| !next.is_empty() && next.len() <= 1024) else { break };
+        if cursor.as_deref() == Some(next) { break }
+        cursor = Some(next.to_owned());
+    }
+    Err(conversation_configuration_error())
+}
+
+fn read_agent_chat_identity(
+    server: &mut AppServer, binary: &Path, home: &Path,
+) -> Result<ConversationIdentity> {
+    let (account, auth_store) = isolated_chat_account(server, home)?;
+    let account = account_identity(&account, None).ok_or_else(storage_identity_error)?;
+    let harness = harness_id(binary, AGENT_APP_SERVER_VERSION, auth_store)
+        .ok_or_else(storage_identity_error)?;
+    // Keep approval bindings distinct from the legacy subscription-guarded route.
+    Ok(ConversationIdentity { account, harness: format!("agent-app-server-v1:{harness}") })
 }
 
 fn app_server_storage_error() -> crate::AppError {
@@ -737,21 +819,14 @@ fn app_server_storage_error() -> crate::AppError {
         "Persistent Codex Chat requires a separate Codex home authenticated for this project.")
 }
 
-fn app_server_admission(diagnostic: &Diagnostic, model: &str, effort: &str) -> Result<ConversationIdentity> {
-    let bound = chat_admission(diagnostic, model, effort)?;
-    if diagnostic.version.as_deref() != Some("0.177.3") || effort != "low" {
-        return Err(error("conversation_app_server_unverified",
-            "Persistent Codex Chat requires Codex 0.177.3 and Low reasoning effort."));
-    }
-    Ok(bound)
+fn isolated_chat_account(server: &mut AppServer, home: &Path) -> Result<(Value, Option<&'static str>)> {
+    read_isolated_chat_account(home, |method, params| server.request(method, params)
+        .map_err(|_| conversation_configuration_error()))
 }
 
-/// Require an independent fresh diagnostic and prove that this exact child
-/// still has the same authenticated account and effective restrictive policy.
-pub(crate) fn verify_chat_app_server(
-    server: &mut AppServer, diagnostic: &Diagnostic, model: &str, effort: &str, home: &Path,
-) -> Result<()> {
-    let bound = app_server_admission(diagnostic, model, effort)?;
+fn read_isolated_chat_account(
+    home: &Path, mut read: impl FnMut(&str, Value) -> Result<Value>,
+) -> Result<(Value, Option<&'static str>)> {
     if !isolated_app_server_home(home) {
         return Err(app_server_storage_error());
     }
@@ -759,8 +834,6 @@ pub(crate) fn verify_chat_app_server(
         return Err(conversation_configuration_error());
     }
     let expected_home = crate::shown(home);
-    let mut read = |method, params| server.request(method, params)
-        .map_err(|_| conversation_configuration_error());
     let config = read("config/read", json!({"includeLayers":true}))?;
     let requirements = read("configRequirements/read", json!({}))?;
     let requirements = requirements.get("requirements").ok_or_else(conversation_configuration_error)?;
@@ -775,18 +848,14 @@ pub(crate) fn verify_chat_app_server(
     if classify(&account, effective, requirements) != (Authentication::Chatgpt, Route::NativeChatgpt) {
         return Err(app_server_storage_error());
     }
-    let usage = read("account/rateLimits/read", json!({}))?;
-    let now = SystemTime::now().duration_since(UNIX_EPOCH)
-        .map_err(|_| error("conversation_provider_clock", "System clock is unavailable."))?.as_secs() as i64;
-    if let Some(reason) = usage_block(&usage, &account, now) {
-        return Err(error(reason.code(), "Codex subscription usage checks blocked this turn."));
-    }
-    if account_identity(&account, Some(&usage)) != Some(bound.account)
-        || effective["cli_auth_credentials_store"].as_str() != diagnostic.auth_store
-    {
-        return Err(storage_identity_error());
-    }
-    Ok(())
+    let store = match effective["cli_auth_credentials_store"].as_str() {
+        Some("file") => Some("file"),
+        Some("keyring") => Some("keyring"),
+        Some("auto") => Some("auto"),
+        None if effective["cli_auth_credentials_store"].is_null() => None,
+        _ => return Err(storage_identity_error()),
+    };
+    Ok((account, store))
 }
 
 fn isolated_app_server_home(home: &Path) -> bool {
