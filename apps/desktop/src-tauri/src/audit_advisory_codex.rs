@@ -567,7 +567,20 @@ fn classify(account: &Value, config: &Value, requirements: &Value) -> (Authentic
     let route = if !config.is_object() ||
         !(requirements.is_object() || requirements.is_null()) {
         Route::Unknown
-    } else if [config, requirements].into_iter().any(|layer| {
+    } else if custom_provider_route(config, requirements) {
+        Route::Custom
+    } else if auth == Authentication::ApiKey {
+        Route::ApiKey
+    } else if auth == Authentication::Chatgpt && account["requiresOpenaiAuth"] == true {
+        Route::NativeChatgpt
+    } else {
+        Route::Unknown
+    };
+    (auth, route)
+}
+
+fn custom_provider_route(config: &Value, requirements: &Value) -> bool {
+    [config, requirements].into_iter().any(|layer| {
         (!layer["model_provider"].is_null() && layer["model_provider"] != "openai") ||
         (!layer["modelProvider"].is_null() && layer["modelProvider"] != "openai") ||
         !layer["openai_base_url"].is_null() ||
@@ -578,16 +591,7 @@ fn classify(account: &Value, config: &Value, requirements: &Value) -> (Authentic
             !layer[key].is_null() &&
                 !matches!(layer[key].as_str(), Some(CHATGPT_BASE | "https://chatgpt.com/backend-api"))
         })
-    }) {
-        Route::Custom
-    } else if auth == Authentication::ApiKey {
-        Route::ApiKey
-    } else if auth == Authentication::Chatgpt && account["requiresOpenaiAuth"] == true {
-        Route::NativeChatgpt
-    } else {
-        Route::Unknown
-    };
-    (auth, route)
+    })
 }
 
 fn may_load_global_instructions(environment: &[(OsString, OsString)]) -> bool {
@@ -645,11 +649,10 @@ fn mcp_table(value: &Value) -> Option<Option<&serde_json::Map<String, Value>>> {
 }
 
 // The CLI interprets a dotted key path. Only allow a single bare server-name segment.
-#[cfg(test)]
 fn conversation_mcp_overrides(config: &Value) -> Result<Vec<String>> {
     if !config["config"].is_object() { return Err(conversation_configuration_error()); }
     let table = mcp_table(&config["config"]["mcp_servers"]).ok_or_else(conversation_configuration_error)?;
-    table.into_iter().flat_map(|table| table.keys()).map(|name| {
+    table.into_iter().flat_map(|table| table.iter()).filter(|(_, entry)| entry["enabled"] != false).map(|(name, _)| {
         if name.is_empty() || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-') {
             return Err(conversation_configuration_error());
         }
@@ -657,14 +660,15 @@ fn conversation_mcp_overrides(config: &Value) -> Result<Vec<String>> {
     }).collect()
 }
 
-fn conversation_configuration_verified(status: &Value, requirements: &Value) -> bool {
+fn conversation_configuration_verified(status: &Value, requirements: &Value, workspace: bool) -> bool {
     let effective = &status["config"];
     let Some(effective_mcp) = mcp_table(&effective["mcp_servers"]) else { return false };
     let disabled = |name: &str| effective_mcp.and_then(|table| table.get(name))
         .is_some_and(|entry| entry["enabled"] == false);
     let Some(layers) = status["layers"].as_array() else { return false };
     !layers.is_empty()
-        && restrictive_settings_verified(effective, requirements, CHAT_DISABLED_FEATURES)
+        && (if workspace { workspace_settings_verified(effective, requirements) }
+            else { restrictive_settings_verified(effective, requirements, CHAT_DISABLED_FEATURES) })
         && CHAT_INSTRUCTION_KEYS.iter().all(|key| effective[*key].is_null())
         && effective_mcp.is_none_or(|table| table.keys().all(|name| disabled(name)))
         && layers.iter().all(|layer| {
@@ -687,6 +691,7 @@ fn conversation_configuration_verified(status: &Value, requirements: &Value) -> 
 
 // The first process only reads configuration. Only the second may open a thread,
 // after admission confirms the launch overrides took effect.
+#[cfg(test)]
 fn chat_app_server_command(mut command: Command) -> Command {
     command.args(["app-server", "--stdio"]);
     restrictive_config(&mut command);
@@ -696,75 +701,111 @@ fn chat_app_server_command(mut command: Command) -> Command {
     command
 }
 
-/// Native rollout storage and managed credentials both resolve under CODEX_HOME.
-/// Open only a dedicated, already provisioned home. Never copy a user's auth
-/// files or persist a project conversation in the shared Codex installation.
-fn launch_isolated_chat(executable: &Path, mut environment: Vec<(OsString, OsString)>,
-    scratch: &Path, home: &Path, auth_store: Option<&str>,
-) -> Result<AppServer> {
-    let scratch_root = scratch.canonicalize().map_err(|_| app_server_storage_error())?;
-    if !isolated_app_server_home(home) {
-        return Err(app_server_storage_error());
+fn agent_shell_feature(name: &str) -> bool {
+    matches!(name, "shell_tool" | "unified_exec")
+}
+
+fn workspace_settings_verified(config: &Value, requirements: &Value) -> bool {
+    config["approval_policy"] == "on-request" && config["sandbox_mode"] == "workspace-write" &&
+        config["sandbox_workspace_write"]["network_access"] == false &&
+        config["sandbox_workspace_write"]["exclude_tmpdir_env_var"] == true &&
+        config["sandbox_workspace_write"]["exclude_slash_tmp"] == true &&
+        config["sandbox_workspace_write"]["writable_roots"].as_array().is_some_and(Vec::is_empty) &&
+        config["model_reasoning_effort"] == "low" && config["service_tier"] == "default" &&
+        config["web_search"] == "disabled" && config["features"]["skip_host_skill_discovery"] == true &&
+        config["features"]["shell_tool"] == true &&
+        DISABLED_FEATURES.iter().chain(CHAT_DISABLED_FEATURES).filter(|name| !agent_shell_feature(name)).all(|name|
+            config["features"][name] == false && requirements["featureRequirements"][name] != true)
+}
+
+fn workspace_app_server_command(mut launch: Command) -> Command {
+    #[cfg(windows)]
+    if let Ok(drive) = env::var("SystemDrive") {
+        // MXC needs the host drive designator (for example C:), not an absolute path.
+        if matches!(drive.as_bytes(), [letter, b':'] if letter.is_ascii_alphabetic()) {
+            launch.env("SystemDrive", drive);
+        }
     }
-    environment.retain(|(key, _)| key != "CODEX_HOME");
-    environment.push(("CODEX_HOME".into(), home.as_os_str().to_owned()));
-    if may_load_global_instructions(&environment) {
-        return Err(conversation_configuration_error());
+    launch.args(["app-server", "--stdio"]);
+    for config in BASE_CONFIG {
+        if cfg!(windows) && config.starts_with("shell_environment_policy.inherit=") {
+            // MXC requires SystemRoot in each command's environment. Codex inherits
+            // its core variables from the App Server's already filtered environment.
+            launch.args(["--config", r#"shell_environment_policy.inherit="core""#]);
+            continue;
+        }
+        if !config.starts_with("approval_policy=") && !config.starts_with("sandbox_mode=") {
+            launch.args(["--config", config]);
+        }
     }
-    let mut launch = chat_app_server_command(command(executable, &environment, &scratch_root));
+    for name in DISABLED_FEATURES.iter().chain(CHAT_DISABLED_FEATURES).filter(|name| !agent_shell_feature(name)) {
+        launch.args(["--disable", name]);
+    }
+    launch.args(["--enable", "skip_host_skill_discovery", "--enable", "shell_tool", "--enable", "unified_exec"]);
+    if cfg!(windows) { launch.args(["--enable", "prefer_mxc"]); }
     launch.args(["--strict-config",
+        "--config", r#"approval_policy="on-request""#,
+        "--config", r#"sandbox_mode="workspace-write""#,
+        "--config", "sandbox_workspace_write.network_access=false",
+        "--config", "sandbox_workspace_write.writable_roots=[]",
+        "--config", "sandbox_workspace_write.exclude_tmpdir_env_var=true",
+        "--config", "sandbox_workspace_write.exclude_slash_tmp=true",
         "--config", r#"model_provider="openai""#,
         "--config", r#"forced_login_method="chatgpt""#,
         "--config", r#"chatgpt_base_url="https://chatgpt.com/backend-api/""#,
         "--config", "mcp_servers={}"]);
-    let expected_home = crate::shown(home);
-    let quoted_home = serde_json::to_string(&expected_home).map_err(|_| app_server_storage_error())?;
-    launch.args(["--config", &format!("sqlite_home={quoted_home}"),
-        "--config", &format!("log_dir={quoted_home}")]);
-    if let Some(store) = auth_store {
-        launch.args(["--config", &format!("cli_auth_credentials_store=\"{store}\"")]);
-    }
-    AppServer::launch(launch).map_err(|_| conversation_configuration_error())
+    launch
 }
 
 const AGENT_APP_SERVER_VERSION: &str = "0.177.3";
 
-fn agent_chat_launch(scratch: &Path, home: &Path) -> Result<(AppServer, PathBuf)> {
+fn agent_chat_launch(project: &Path) -> Result<(AppServer, PathBuf)> {
     let path = trusted_path();
     let binary = locate(&path).ok_or_else(storage_identity_error)?;
     let environment = environment(&path);
-    let version = cli_version(command(&binary, &environment, scratch));
+    let version = cli_version(command(&binary, &environment, project));
     if version.as_deref() != Some(AGENT_APP_SERVER_VERSION) {
         return Err(error("conversation_app_server_unverified",
             "Agent Chat requires the verified Codex CLI 0.177.3."));
     }
-    Ok((launch_isolated_chat(&binary, environment, scratch, home, None)?, binary))
+    let launch = || workspace_app_server_command(command(&binary, &environment, project));
+    let mut server = AppServer::launch_native(launch()).map_err(|_| conversation_configuration_error())?;
+    let config = server.request("config/read", json!({"cwd":crate::shown(project),"includeLayers":false}))
+        .map_err(|_| conversation_configuration_error())?;
+    let overrides = conversation_mcp_overrides(&config)?;
+    if !overrides.is_empty() {
+        server.shutdown();
+        let mut command = launch();
+        for value in overrides { command.args(["--config", &value]); }
+        server = AppServer::launch_native(command).map_err(|_| conversation_configuration_error())?;
+    }
+    Ok((server, binary))
 }
 
-pub(crate) fn probe_agent_chat(scratch: &Path, home: &Path) -> Result<(ConversationIdentity, Vec<ModelChoice>)> {
-    let (mut server, binary) = agent_chat_launch(scratch, home)?;
-    let identity = read_agent_chat_identity(&mut server, &binary, home)?;
+pub(crate) fn probe_agent_chat(project: &Path) -> Result<(ConversationIdentity, Vec<ModelChoice>)> {
+    let (mut server, binary) = agent_chat_launch(project)?;
+    let identity = read_agent_chat_identity(&mut server, &binary, project)?;
     let models = agent_chat_catalog(&mut server)?;
     Ok((identity, models))
 }
 
 pub(crate) fn open_agent_chat_app_server(
-    model: &str, effort: &str, scratch: &Path, home: &Path,
+    model: &str, effort: &str, project: &Path,
 ) -> Result<(AppServer, ConversationIdentity)> {
     validate_agent_effort(effort)?;
-    let (mut server, binary) = agent_chat_launch(scratch, home)?;
-    let identity = read_agent_chat_identity(&mut server, &binary, home)?;
+    let (mut server, binary) = agent_chat_launch(project)?;
+    let identity = read_agent_chat_identity(&mut server, &binary, project)?;
     verify_agent_chat_model(&mut server, model, effort)?;
     Ok((server, identity))
 }
 
 pub(crate) fn verify_agent_chat_app_server(
-    server: &mut AppServer, model: &str, effort: &str, home: &Path,
+    server: &mut AppServer, model: &str, effort: &str, project: &Path,
     expected_identity: &ConversationIdentity,
 ) -> Result<()> {
     validate_agent_effort(effort)?;
     let binary = locate(&trusted_path()).ok_or_else(storage_identity_error)?;
-    if read_agent_chat_identity(server, &binary, home)? != *expected_identity {
+    if read_agent_chat_identity(server, &binary, project)? != *expected_identity {
         return Err(storage_identity_error());
     }
     verify_agent_chat_model(server, model, effort)
@@ -804,49 +845,42 @@ fn agent_chat_catalog(server: &mut AppServer) -> Result<Vec<ModelChoice>> {
 }
 
 fn read_agent_chat_identity(
-    server: &mut AppServer, binary: &Path, home: &Path,
+    server: &mut AppServer, binary: &Path, project: &Path,
 ) -> Result<ConversationIdentity> {
-    let (account, auth_store) = isolated_chat_account(server, home)?;
+    let (account, auth_store) = read_workspace_chat_account(project, |method, params|
+        server.request(method, params).map_err(|_| conversation_configuration_error()))?;
     let account = account_identity(&account, None).ok_or_else(storage_identity_error)?;
-    let harness = harness_id(binary, AGENT_APP_SERVER_VERSION, auth_store)
-        .ok_or_else(storage_identity_error)?;
-    // Keep approval bindings distinct from the legacy subscription-guarded route.
-    Ok(ConversationIdentity { account, harness: format!("agent-app-server-v1:{harness}") })
+    let mut digest = Sha256::new();
+    let harness = harness_id(binary, AGENT_APP_SERVER_VERSION, auth_store).ok_or_else(storage_identity_error)?;
+    digest.update(harness.as_bytes());
+    digest.update([0]);
+    let path = trusted_path();
+    if let Some((_, home)) = environment(&path).into_iter().find(|(key, _)| key == "CODEX_HOME") {
+        digest.update(home.as_encoded_bytes());
+    }
+    Ok(ConversationIdentity { account, harness: format!("agent-app-server-v2:{:x}", digest.finalize()) })
 }
 
-fn app_server_storage_error() -> crate::AppError {
-    error("conversation_app_server_storage",
-        "Persistent Codex Chat requires a separate Codex home authenticated for this project.")
-}
-
-fn isolated_chat_account(server: &mut AppServer, home: &Path) -> Result<(Value, Option<&'static str>)> {
-    read_isolated_chat_account(home, |method, params| server.request(method, params)
-        .map_err(|_| conversation_configuration_error()))
-}
-
-fn read_isolated_chat_account(
-    home: &Path, mut read: impl FnMut(&str, Value) -> Result<Value>,
+fn read_workspace_chat_account(
+    project: &Path, mut read: impl FnMut(&str, Value) -> Result<Value>,
 ) -> Result<(Value, Option<&'static str>)> {
-    if !isolated_app_server_home(home) {
-        return Err(app_server_storage_error());
-    }
-    if may_load_global_instructions(&[("CODEX_HOME".into(), home.as_os_str().to_owned())]) {
-        return Err(conversation_configuration_error());
-    }
-    let expected_home = crate::shown(home);
-    let config = read("config/read", json!({"includeLayers":true}))?;
+    let config = read("config/read", json!({"cwd":crate::shown(project),"includeLayers":true}))?;
     let requirements = read("configRequirements/read", json!({}))?;
     let requirements = requirements.get("requirements").ok_or_else(conversation_configuration_error)?;
-    verify_chat_app_server_profile(&config, requirements)?;
-    let account = read("account/read", json!({"refreshToken":false}))?;
     let effective = &config["config"];
-    if effective["sqlite_home"] != expected_home || effective["log_dir"] != expected_home ||
-        !isolated_app_server_home(home)
-    {
-        return Err(app_server_storage_error());
+    if !conversation_configuration_verified(&config, requirements, true) ||
+        effective["allow_login_shell"] != false || effective["project_doc_max_bytes"] != 0 ||
+        custom_provider_route(effective, requirements) {
+        return Err(conversation_configuration_error());
     }
+    let account = read("account/read", json!({"refreshToken":false}))?;
     if classify(&account, effective, requirements) != (Authentication::Chatgpt, Route::NativeChatgpt) {
-        return Err(app_server_storage_error());
+        return Err(error("conversation_native_sign_in",
+            "Sign in with ChatGPT using the installed Codex CLI, then check the provider again."));
+    }
+    if cfg!(windows) && read("windowsSandbox/readiness", json!({}))?["status"] != "ready" {
+        return Err(error("conversation_native_sandbox_setup",
+            "Codex's Windows workspace sandbox is not ready. Complete any setup offered by the installed Codex CLI, then check the provider again."));
     }
     let store = match effective["cli_auth_credentials_store"].as_str() {
         Some("file") => Some("file"),
@@ -858,62 +892,9 @@ fn read_isolated_chat_account(
     Ok((account, store))
 }
 
-fn isolated_app_server_home(home: &Path) -> bool {
-    if !cfg!(windows) || home.to_str().is_none() ||
-        home.components().any(|part| matches!(part, std::path::Component::ParentDir | std::path::Component::CurDir)) ||
-        !fs::symlink_metadata(home).is_ok_and(|metadata| metadata.is_dir() && !home_reparse_point(&metadata)) ||
-        home.canonicalize().ok().as_deref() != Some(home)
-    {
-        return false;
-    }
-    // A Codex home can contain session rollouts, indices, configuration and auth.
-    // Refuse existing reparse points, including junctions in the rollout tree.
-    // This rejects pre-existing redirection and is not a same-user OS sandbox.
-    fn visit(directory: &Path, depth: usize, remaining: &mut usize) -> io::Result<()> {
-        if depth >= 24 {
-            return Err(invalid());
-        }
-        for entry in fs::read_dir(directory)? {
-            *remaining = remaining.checked_sub(1).ok_or_else(invalid)?;
-            let path = entry?.path();
-            let metadata = fs::symlink_metadata(&path)?;
-            if home_reparse_point(&metadata) {
-                return Err(invalid());
-            }
-            if metadata.is_dir() {
-                visit(&path, depth + 1, remaining)?;
-            }
-        }
-        Ok(())
-    }
-    visit(home, 0, &mut 8192).is_ok()
-}
-
-fn home_reparse_point(metadata: &fs::Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        metadata.file_attributes() & 0x400 != 0
-    }
-    #[cfg(not(windows))]
-    metadata.file_type().is_symlink()
-}
-
-fn verify_chat_app_server_profile(config: &Value, requirements: &Value) -> Result<()> {
-    let effective = &config["config"];
-    if !conversation_configuration_verified(config, requirements) ||
-        !mcp_table(&effective["mcp_servers"]).is_some_and(|table| table.is_none_or(|mcp| mcp.is_empty())) ||
-        effective["allow_login_shell"] != false ||
-        effective["project_doc_max_bytes"] != 0
-    {
-        return Err(conversation_configuration_error());
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 fn disable_inherited_mcp(launch: impl Fn() -> Command) -> Result<Command> {
-    let mut probe = AppServer::launch(launch()).map_err(|_| conversation_configuration_error())?;
+    let mut probe = AppServer::launch_native(launch()).map_err(|_| conversation_configuration_error())?;
     let config = probe.request("config/read", json!({"includeLayers":false}))
         .map_err(|_| conversation_configuration_error())?;
     probe.shutdown();
@@ -937,7 +918,7 @@ pub(crate) fn admit_conversation(
     let requirements = requirements.get("requirements")
         .ok_or_else(|| error("conversation_provider_configuration", "Codex did not report its configuration requirements."))?;
     let effective = &config["config"];
-    if !conversation_configuration_verified(&config, requirements) {
+    if !conversation_configuration_verified(&config, requirements, false) {
         return Err(conversation_configuration_error());
     }
     let models = request("model/list", json!({"limit":100,"includeHidden":false}))?;
@@ -1151,48 +1132,100 @@ pub(crate) fn synthetic_diagnostic(account: Option<&str>, harness: &str, model: 
 mod tests {
     use super::*;
 
-    #[test]
-    fn app_server_profile_requires_explicit_tool_and_instruction_restrictions() {
+    fn workspace_profile() -> Value {
         let features: serde_json::Map<String, Value> = DISABLED_FEATURES.iter()
-            .chain(CHAT_DISABLED_FEATURES).map(|feature| ((*feature).into(), Value::Bool(false)))
+            .chain(CHAT_DISABLED_FEATURES).map(|feature| ((*feature).into(), Value::Bool(agent_shell_feature(feature))))
             .chain([("skip_host_skill_discovery".into(), Value::Bool(true))]).collect();
-        let config = json!({"config":{
+        json!({"config":{
             "features":features,
-            "approval_policy":"never","sandbox_mode":"read-only","model_reasoning_effort":"low",
+            "approval_policy":"on-request","sandbox_mode":"workspace-write","model_reasoning_effort":"low",
+            "sandbox_workspace_write":{"network_access":false,"writable_roots":[],
+                "exclude_tmpdir_env_var":true,"exclude_slash_tmp":true},
             "service_tier":"default","web_search":"disabled","allow_login_shell":false,
-            "project_doc_max_bytes":0,"mcp_servers":{}
-        },"layers":[{"name":{"type":"sessionFlags"},"config":{}}]});
-        assert!(verify_chat_app_server_profile(&config, &Value::Null).is_ok());
+            "project_doc_max_bytes":0,"mcp_servers":{"inherited":{"enabled":false}}
+        },"layers":[{"name":{"type":"user"},"config":{"mcp_servers":{"inherited":{"enabled":true}}}}]})
+    }
+
+    #[test]
+    fn conversation_workspace_profile_requires_native_approvals_and_disables_extra_access() {
+        let config = workspace_profile();
+        assert!(conversation_configuration_verified(&config, &Value::Null, true));
         for (field, value) in [
-            ("allow_login_shell", json!(true)),
-            ("project_doc_max_bytes", json!(1)),
+            ("approval_policy", json!("never")),
+            ("sandbox_mode", json!("danger-full-access")),
+            ("sandbox_workspace_write", json!({"network_access":true})),
+            ("sandbox_workspace_write", json!({"network_access":false,"writable_roots":["other"]})),
             ("developer_instructions", json!("fixture instructions")),
-            ("mcp_servers", json!({"inherited":{"enabled":false}})),
+            ("mcp_servers", json!({"inherited":{"enabled":true}})),
         ] {
             let mut unsafe_config = config.clone();
             unsafe_config["config"][field] = value;
-            assert!(verify_chat_app_server_profile(&unsafe_config, &Value::Null).is_err());
+            assert!(!conversation_configuration_verified(&unsafe_config, &Value::Null, true));
         }
-        let mut unsafe_config = config.clone();
-        unsafe_config["config"]["features"]["goals"] = json!(true);
-        assert!(verify_chat_app_server_profile(&unsafe_config, &Value::Null).is_err());
-        assert!(verify_chat_app_server_profile(&config, &json!({"featureRequirements":{"goals":true}})).is_err());
+        assert!(!conversation_configuration_verified(&config, &json!({"featureRequirements":{"goals":true}}), true));
+    }
+
+    #[test]
+    fn conversation_workspace_uses_codex_managed_account_metadata_without_a_billing_probe() {
+        let project = Path::new("fixture-project");
+        let mut requests = Vec::new();
+        let (account, _) = read_workspace_chat_account(project, |method, params| {
+            requests.push(method.to_owned());
+            match method {
+                "config/read" => {
+                    assert_eq!(params["cwd"], "fixture-project");
+                    Ok(workspace_profile())
+                }
+                "configRequirements/read" => Ok(json!({"requirements":null})),
+                "account/read" => {
+                    assert_eq!(params, json!({"refreshToken":false}));
+                    Ok(json!({"account":{"type":"chatgpt","email":"fixture@example.invalid"},"requiresOpenaiAuth":true}))
+                }
+                "windowsSandbox/readiness" => Ok(json!({"status":"ready"})),
+                _ => panic!("unexpected provider request: {method}"),
+            }
+        }).unwrap();
+        assert!(account_identity(&account, None).is_some());
+        let mut expected = vec!["config/read", "configRequirements/read", "account/read"];
+        if cfg!(windows) { expected.push("windowsSandbox/readiness"); }
+        assert_eq!(requests, expected);
     }
 
     #[cfg(windows)]
     #[test]
-    fn app_server_home_requires_an_existing_canonical_directory() {
-        let scratch = ProbeDirectory::create().unwrap();
-        let home = scratch.0.canonicalize().unwrap().join("codex-home");
-        assert!(!isolated_app_server_home(&home));
-        fs::create_dir(&home).unwrap();
-        fs::create_dir(home.join("sessions")).unwrap();
-        assert!(isolated_app_server_home(&home));
-        // PathBuf::push normalizes dot segments on a verbatim Windows path.
-        // Append the spelling directly to exercise rejection of raw input.
-        let mut dotted = home.as_os_str().to_os_string();
-        dotted.push(r"\sessions\..");
-        assert!(!isolated_app_server_home(Path::new(&dotted)));
+    #[ignore = "installed Codex Windows sandbox command against a synthetic CSV, no inference"]
+    fn chat_workspace_command_reads_csv_with_host_system_drive() {
+        let path = trusted_path();
+        let binary = locate(&path).unwrap();
+        let fixture = ProbeDirectory::create().unwrap();
+        let project = ProbeDirectory::create().unwrap();
+        let csv = "region,revenue\nwest,5\n";
+        fs::write(project.0.join("fixture.csv"), csv).unwrap();
+        let mut vars = environment(&path);
+        vars.retain(|(name, _)| name != "CODEX_HOME");
+        vars.push(("CODEX_HOME".into(), fixture.0.as_os_str().into()));
+        let cmd = PathBuf::from(env::var_os("SystemRoot").unwrap()).join("System32").join("cmd.exe");
+        let launch = || workspace_app_server_command(command(&binary, &vars, &project.0));
+        let run = |launch| {
+            let mut server = AppServer::launch_native(launch).unwrap();
+            server.request("command/exec", json!({
+                "command": [cmd, "/D", "/C", "type", "fixture.csv"],
+                "cwd": crate::shown(&project.0),
+                "sandboxPolicy": {"type": "workspaceWrite", "networkAccess": false},
+                "timeoutMs": 5000
+            }))
+        };
+        let mut without_drive = launch();
+        without_drive.env_remove("SystemDrive");
+        assert!(run(without_drive).is_err(), "MXC accepted a missing host SystemDrive");
+        let mut without_core = launch();
+        without_core.args(["--config", r#"shell_environment_policy.inherit="none""#]);
+        let rejected = run(without_core).unwrap();
+        assert_ne!(rejected["exitCode"], 0);
+        assert!(rejected["stderr"].as_str().is_some_and(|text| text.contains("SYSTEMROOT")));
+        let result = run(launch()).unwrap();
+        assert_eq!(result["exitCode"], 0, "synthetic command failed: {}", result["stderr"]);
+        assert_eq!(result["stdout"], csv);
     }
 
     #[cfg(windows)]
@@ -1220,18 +1253,22 @@ mod tests {
         let mut environment = environment(&path);
         environment.retain(|(name, _)| name != "CODEX_HOME");
         environment.push(("CODEX_HOME".into(), fixture.0.as_os_str().into()));
-        let launch = || chat_app_server_command(command(&binary, &environment, &scratch.0));
-        assert_eq!(cli_version(command(&binary, &environment, &scratch.0)).as_deref(), Some("0.172.0"));
+        let launch = || workspace_app_server_command(command(&binary, &environment, &scratch.0));
+        assert_eq!(cli_version(command(&binary, &environment, &scratch.0)).as_deref(), Some(AGENT_APP_SERVER_VERSION));
         let command = disable_inherited_mcp(launch).unwrap();
         assert!(command.get_args().any(|arg| arg == "mcp_servers.dataforge-canary.enabled=false"));
         assert!(!marker.exists(), "configuration discovery spawned the MCP canary");
-        let mut server = AppServer::launch(command).unwrap();
+        let mut server = AppServer::launch_native(command).unwrap();
         let config = server.request("config/read", json!({"includeLayers":true})).unwrap();
         let requirements = server.request("configRequirements/read", json!({})).unwrap();
-        assert!(conversation_configuration_verified(&config, &requirements["requirements"]));
+        assert!(conversation_configuration_verified(&config, &requirements["requirements"], true));
         assert_eq!(config["config"]["mcp_servers"]["dataforge-canary"]["enabled"], false);
-        let thread = server.thread(None, "gpt-6.2-sol").unwrap();
-        assert_eq!(server.disabled_mcp_runtime(&thread.id).unwrap(), 1);
+        let thread = server.agent_thread("gpt-6.2-sol", "low", None).unwrap();
+        let runtime = server.request("mcpServerStatus/list", json!({
+            "threadId":thread.id, "limit":100, "detail":"toolsAndAuthOnly"
+        })).unwrap();
+        assert!(runtime["data"].as_array().is_some_and(|rows| rows.len() == 1
+            && rows[0]["runtimeStatus"] == "disabled"));
         server.shutdown();
         assert!(!marker.exists(), "the guarded thread spawned the MCP canary");
         assert_eq!(fs::read_to_string(fixture_config).unwrap(), config_text);
@@ -1291,7 +1328,7 @@ mod tests {
         assert_eq!(admit(&altered, &account, &usage).unwrap_err().code, "conversation_provider_configuration");
         assert_eq!(conversation_mcp_overrides(&json!({"config":{"mcp_servers":{
             "local-1":{"command":"fixture"},"remote_2":{"enabled":false}
-        }}})).unwrap(), ["mcp_servers.local-1.enabled=false", "mcp_servers.remote_2.enabled=false"]);
+        }}})).unwrap(), ["mcp_servers.local-1.enabled=false"]);
         assert!(conversation_mcp_overrides(&json!({"config":{"mcp_servers":{"unsafe.key":{}}}})).is_err());
         altered["config"]["mcp_servers"] = json!({"unknown":{"command":"synthetic","enabled":false}});
         altered["layers"].as_array_mut().unwrap().push(json!({

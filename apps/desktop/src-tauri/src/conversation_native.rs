@@ -1,6 +1,7 @@
 use super::*;
 use crate::conversation_rpc::{
-    AppServer, NativePermission, PermissionDecision, RenderEvent, TurnOutcome,
+    AppServer, NativePermission, NativeProviderFailure, PendingPermission, PermissionDecision,
+    ProviderRestriction, RenderEvent, RpcError, TurnOutcome,
 };
 use std::{
     cell::RefCell,
@@ -8,7 +9,7 @@ use std::{
     sync::{mpsc, OnceLock},
 };
 
-const PROFILE: &str = "native-readonly/no-tools/1";
+const PROFILE: &str = "native-workspace-write/on-request/2";
 static IDLE: Mutex<VecDeque<Session>> = Mutex::new(VecDeque::new());
 static APPROVAL: Mutex<Option<Pending>> = Mutex::new(None);
 
@@ -102,41 +103,6 @@ fn remember(session: Session) -> Result<()> {
     Ok(())
 }
 
-fn home(project: &Path) -> Result<PathBuf> {
-    let home = fs::canonicalize(project)
-        .map_err(|_| storage_error())?
-        .join(".dataforge-codex");
-    if fs::canonicalize(&home).ok().as_ref() != Some(&home) || !home.is_dir() {
-        return Err(error(
-            "conversation_native_home",
-            "This project needs an authenticated Codex home in .dataforge-codex.",
-        ));
-    }
-    Ok(home)
-}
-
-fn workspace(home: &Path) -> Result<PathBuf> {
-    let path = home.join("dataforge-workspace");
-    match fs::create_dir(&path) {
-        Ok(()) => (),
-        Err(cause) if cause.kind() == std::io::ErrorKind::AlreadyExists => (),
-        Err(_) => return Err(storage_error()),
-    }
-    if fs::canonicalize(&path).ok().as_ref() != Some(&path)
-        || !path.is_dir()
-        || fs::read_dir(&path)
-            .map_err(|_| storage_error())?
-            .next()
-            .is_some()
-    {
-        return Err(error(
-            "conversation_native_workspace",
-            "The private Codex workspace is unavailable or contains unexpected files.",
-        ));
-    }
-    Ok(path)
-}
-
 fn disclosure(project: &str, identity: &ConversationIdentity) -> String {
     let mut key = Sha256::new();
     key.update(PROFILE);
@@ -151,7 +117,7 @@ pub(super) fn status(session: &super::super::grants::ProjectSession) -> AgentSta
         enabled: selected(),
         provider: "OpenAI Codex",
         account: None,
-        permission_scope: "Private session. Project files and commands unavailable.",
+        permission_scope: "Workspace writes, broader local reads, approvals on request.",
         disclosure_key: None,
         blocker: None,
         models: Vec::new(),
@@ -159,9 +125,7 @@ pub(super) fn status(session: &super::super::grants::ProjectSession) -> AgentSta
     if status.enabled {
         let ready = (|| {
             drop(session.guard()?);
-            let home = home(session.path())?;
-            let scratch = Scratch::new(session.path())?;
-            codex::probe_agent_chat(&scratch.0, &home)
+            codex::probe_agent_chat(session.path())
         })();
         match ready {
             Ok((identity, models)) => {
@@ -232,6 +196,7 @@ fn claim_agent(
     id: &str,
     input: &AgentInput,
     session: &Session,
+    wire_text: &str,
 ) -> Result<()> {
     let _scope = owner.guard()?;
     let mut conn = connected(owner.path(), owner.project_id())?;
@@ -262,7 +227,7 @@ fn claim_agent(
         account_digest=excluded.account_digest,profile=excluded.profile,ready=0,native_turn_id=NULL,history_digest=NULL",
         params![id,session.thread_id,session.identity.harness,&session.identity.account[..],PROFILE])
         .map_err(|_| storage_error())?;
-    let digest = Sha256::digest(input.text.as_bytes());
+    let digest = Sha256::digest(wire_text.as_bytes());
     tx.execute("INSERT INTO conversation_native_turns (turn_id,thread_id,harness,account_digest,wire_digest)
         VALUES (?1,?2,?3,?4,?5)",params![input.token,session.thread_id,session.identity.harness,
             &session.identity.account[..],&digest[..]]).map_err(|_| storage_error())?;
@@ -310,23 +275,21 @@ pub(super) fn resolve(
         })
 }
 
-fn prompt(
+fn begin_permission(
     owner: &super::super::grants::ProjectSession,
     id: &str,
     token: &str,
     permission: &NativePermission,
-    deadline: Instant,
     cancel: &AtomicBool,
     emit: &mut impl FnMut(Progress),
-) -> PermissionDecision {
+) -> Option<PendingPermission> {
     let approval_id = Uuid::new_v4().to_string();
     let (sender, receiver) = mpsc::sync_channel(1);
     {
-        let Ok(mut pending) = APPROVAL.lock() else {
-            return PermissionDecision::Deny;
-        };
+        let _scope = owner.guard().ok()?;
+        let mut pending = APPROVAL.lock().ok()?;
         if pending.is_some() || cancel.load(Ordering::Acquire) {
-            return PermissionDecision::Deny;
+            return None;
         }
         *pending = Some(Pending {
             project: owner.path().to_owned(),
@@ -348,16 +311,10 @@ fn prompt(
         summary: summary.into(),
         allow_once: permission.can_allow_once,
     });
-    let decision = loop {
-        if cancel.load(Ordering::Acquire) || Instant::now() >= deadline {
-            break PermissionDecision::Deny;
-        }
-        match receiver.recv_timeout(Duration::from_millis(50)) {
-            Ok(decision) => break decision,
-            Err(mpsc::RecvTimeoutError::Disconnected) => break PermissionDecision::Deny,
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
-        }
-    };
+    Some(PendingPermission { id: approval_id, receiver })
+}
+
+fn close_permission(approval_id: String, emit: &mut impl FnMut(Progress)) {
     if let Ok(mut pending) = APPROVAL.lock() {
         if pending
             .as_ref()
@@ -367,7 +324,6 @@ fn prompt(
         }
     }
     emit(Progress::NativePermissionResolved { approval_id });
-    decision
 }
 
 pub(super) fn start(
@@ -409,6 +365,13 @@ pub(super) fn start(
     let conn = connected(owner.path(), owner.project_id())?;
     summary(&conn, owner.project_id(), id)?;
     ensure_capacity(&conn, id)?;
+    let wire_text = mentions::native_text(&conn, &input.text)?;
+    if wire_text.len() > MAX_MESSAGE_BYTES {
+        return Err(error(
+            "conversation_message_invalid",
+            "The message and its dataset paths are too long. Shorten the message or remove some mentions before sending.",
+        ));
+    }
     let cancel = Arc::new(AtomicBool::new(false));
     {
         let mut state = CONTROL.lock().map_err(|_| storage_error())?;
@@ -429,8 +392,6 @@ pub(super) fn start(
     }
     let _active = Active(&CONTROL);
     emit(Progress::Waiting);
-    let home = home(owner.path())?;
-    let workspace = workspace(&home)?;
     let idle = take_idle(owner.path(), id)?.filter(|item| {
         item.project_id == owner.project_id()
             && item.model == input.model
@@ -442,7 +403,7 @@ pub(super) fn start(
                 &mut item.server,
                 &input.model,
                 &input.effort,
-                &home,
+                owner.path(),
                 &item.identity,
             )?;
             if disclosure(owner.project_id(), &item.identity) != input.disclosure_key {
@@ -457,7 +418,7 @@ pub(super) fn start(
         }
         None => {
             let (mut server, identity) =
-                codex::open_agent_chat_app_server(&input.model, &input.effort, &workspace, &home)?;
+                codex::open_agent_chat_app_server(&input.model, &input.effort, owner.path())?;
             if disclosure(owner.project_id(), &identity) != input.disclosure_key {
                 return Err(cloud_review_required());
             }
@@ -489,7 +450,7 @@ pub(super) fn start(
         if state.closing || cancel.load(Ordering::Acquire) {
             return open(owner.path(), owner.project_id(), id);
         }
-        claim_agent(owner, id, &input, &session)?;
+        claim_agent(owner, id, &input, &session, &wire_text)?;
     }
     emit(Progress::Stage {
         stage: "context_saved",
@@ -498,7 +459,7 @@ pub(super) fn start(
     let accepted_id = RefCell::new(None);
     let outcome = session.server.agent_turn(
         &session.thread_id,
-        &input.text,
+        &wire_text,
         &cancel,
         input.plan_mode,
         |event| {
@@ -517,23 +478,35 @@ pub(super) fn start(
                 RenderEvent::TextDelta { item_id, text } => {
                     emit(Progress::NativeDelta { item_id, text })
                 }
+                RenderEvent::TextSnapshot { item_id, text } => {
+                    emit(Progress::NativeTextSnapshot { item_id, text })
+                }
                 RenderEvent::PlanSnapshot { explanation, steps } => {
                     emit(Progress::NativePlan { explanation, steps })
                 }
+                RenderEvent::PermissionClosed { id } => close_permission(id, &mut **emit),
             }
         },
-        |permission, deadline, cancel| {
-            prompt(
+        |permission| {
+            begin_permission(
                 owner,
                 id,
                 &input.token,
                 permission,
-                deadline,
-                cancel,
+                &cancel,
                 &mut **out.borrow_mut(),
             )
         },
     );
+    let remaining_approval = APPROVAL.lock().ok().and_then(|pending| {
+        pending.as_ref().filter(|item| {
+            item.project == owner.path() && item.project_id == owner.project_id()
+                && item.conversation == id && item.token == input.token
+        }).map(|item| item.approval_id.clone())
+    });
+    if let Some(approval_id) = remaining_approval {
+        close_permission(approval_id, &mut **out.borrow_mut());
+    }
     let state = CONTROL.lock().map_err(|_| storage_error())?;
     let cancelled = state.closing || cancel.load(Ordering::Acquire);
     let saved = finish_agent(
@@ -569,7 +542,7 @@ fn finish_agent(
     input: &AgentInput,
     thread: &str,
     mut native_turn: Option<String>,
-    outcome: std::result::Result<TurnOutcome, crate::conversation_rpc::RpcError>,
+    outcome: std::result::Result<TurnOutcome, RpcError>,
     cancelled: bool,
 ) -> Result<ConversationDetail> {
     let mut conn = connected(owner.path(), owner.project_id())?;
@@ -578,20 +551,15 @@ fn finish_agent(
         .map_err(|_| storage_error())?;
     let mut history = None;
     let mut activity = Vec::new();
-    let provider_allowance = matches!(
-        &outcome,
-        Err(crate::conversation_rpc::RpcError::ProviderAllowance)
-    );
     if native_turn.is_some() {
         activity.push(TraceActivity::ProviderStarted);
     }
-    let status = match outcome {
+    let (status, issue) = match outcome {
         Ok(TurnOutcome::Completed {
             turn_id,
             text,
             history_digest,
         }) if !cancelled
-            && !text.trim().is_empty()
             && text.len() <= MAX_ANSWER_BYTES
             && text
                 .chars()
@@ -599,25 +567,43 @@ fn finish_agent(
         {
             native_turn = Some(turn_id);
             history = Some(history_digest);
-            insert_message(&tx, id, &input.token, "assistant", &text)?;
-            if title::pending(&tx, id)? {
-                title::assign_after_reply(&tx, id, &input.token, None, &input.text)?;
+            if !text.trim().is_empty() {
+                insert_message(&tx, id, &input.token, "assistant", &text)?;
+                if title::pending(&tx, id)? {
+                    title::assign_after_reply(&tx, id, &input.token, None, &input.text)?;
+                }
+                activity.push(TraceActivity::ResponseReceived);
             }
-            activity.push(TraceActivity::ResponseReceived);
-            "completed"
+            ("completed", None)
         }
-        Ok(TurnOutcome::Cancelled) if cancelled => "cancelled",
-        Ok(TurnOutcome::Completed { .. }) if cancelled => "interrupted",
-        Ok(TurnOutcome::Failed) => "failed",
-        Err(crate::conversation_rpc::RpcError::ProviderAllowance) => {
-            activity.push(trace::issue("conversation_native_provider_allowance"));
-            "failed"
+        Ok(TurnOutcome::Cancelled) if cancelled => ("cancelled", None),
+        Ok(TurnOutcome::Cancelled) => ("interrupted", Some("conversation_native_provider_interrupted")),
+        Ok(TurnOutcome::Completed { .. }) if cancelled => ("interrupted", None),
+        Err(RpcError::ProviderRestriction(restriction)) => {
+            let code = match restriction {
+                ProviderRestriction::UsageOrBilling => "conversation_native_provider_allowance",
+                ProviderRestriction::AccountOrEntitlement => "conversation_native_provider_access",
+            };
+            ("failed", Some(code))
         }
-        _ => {
-            activity.push(trace::issue("conversation_native_outcome_unknown"));
-            "outcome_unknown"
+        Err(RpcError::NativeProviderFailure(failure)) => {
+            let code = match failure {
+                NativeProviderFailure::Sandbox => "conversation_native_provider_sandbox",
+                NativeProviderFailure::Context => "conversation_native_provider_context",
+                NativeProviderFailure::Busy => "conversation_native_provider_busy",
+                NativeProviderFailure::Other => "conversation_native_provider_failed",
+            };
+            ("failed", Some(code))
         }
+        Err(RpcError::Rejected) => ("failed", Some("conversation_native_provider_rejected")),
+        Err(RpcError::Unavailable) => ("outcome_unknown", Some("conversation_native_provider_disconnected")),
+        Ok(TurnOutcome::Completed { .. }) | Err(RpcError::Protocol) =>
+            ("outcome_unknown", Some("conversation_native_provider_event")),
+        Err(RpcError::OutcomeUnknown) => ("outcome_unknown", Some("conversation_native_outcome_unknown")),
     };
+    if let Some(code) = issue {
+        activity.push(trace::issue(code));
+    }
     tx.execute(
         "UPDATE conversation_native_turns SET native_turn_id=?1,history_digest=?2 WHERE turn_id=?3",
         params![
@@ -644,18 +630,105 @@ fn finish_agent(
     .map_err(|_| storage_error())?;
     let value = detail(&tx, summary(&tx, owner.project_id(), id)?)?;
     tx.commit().map_err(|_| storage_error())?;
-    if provider_allowance {
-        return Err(error(
-            "conversation_native_provider_allowance",
-            "Codex reported a usage or billing limit. Check your provider account.",
-        ));
+    match issue {
+        Some(code) => Err(error(code, trace::issue_message(code))),
+        None => Ok(value),
     }
-    Ok(value)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn conversation_agent_permission_is_nonblocking_and_stays_bound_to_the_turn() {
+        let owner = super::super::super::grants::ProjectSession::new(
+            PathBuf::from("fixture-project"), "project".into(),
+        );
+        let request = NativePermission {
+            request_id: serde_json::json!(42), command: "fixture".into(), can_allow_once: false,
+        };
+        let cancel = AtomicBool::new(false);
+        let mut events = Vec::new();
+        let mut emit = |event| events.push(event);
+        let pending = begin_permission(&owner, "conversation", "token", &request, &cancel, &mut emit).unwrap();
+        assert!(matches!(pending.receiver.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        assert!(resolve(&owner, "conversation", "other-token", &pending.id, Decision::Deny).is_err());
+        assert!(resolve(&owner, "conversation", "token", &pending.id, Decision::AllowOnce).is_err());
+        assert!(begin_permission(&owner, "conversation", "token", &request, &cancel, &mut emit).is_none());
+        resolve(&owner, "conversation", "token", &pending.id, Decision::Deny).unwrap();
+        assert_eq!(pending.receiver.try_recv().unwrap(), PermissionDecision::Deny);
+        close_permission(pending.id.clone(), &mut emit);
+
+        let abandoned = begin_permission(&owner, "conversation", "token", &request, &cancel, &mut emit).unwrap();
+        close_permission(abandoned.id.clone(), &mut emit);
+        assert!(matches!(abandoned.receiver.try_recv(), Err(mpsc::TryRecvError::Disconnected)));
+        assert!(resolve(&owner, "conversation", "token", &abandoned.id, Decision::Deny).is_err());
+        assert!(matches!(&events[0], Progress::NativePermission { approval_id, .. } if approval_id == &pending.id));
+        assert!(matches!(&events[1], Progress::NativePermissionResolved { approval_id } if approval_id == &pending.id));
+        assert!(matches!(&events[3], Progress::NativePermissionResolved { approval_id } if approval_id == &abandoned.id));
+    }
+
+    #[test]
+    fn conversation_agent_persists_native_outcomes_and_checkpoints_only_completed_turns() {
+        let temp = std::env::temp_dir().canonicalize().unwrap();
+        let fixture = temp.join(format!("dataforge-native-outcomes-{}", Uuid::new_v4()));
+        fs::create_dir(&fixture).unwrap();
+        let project = crate::create_project_inner("Native fixture", fixture.to_str().unwrap())
+            .unwrap()
+            .project;
+        let path = PathBuf::from(project.path);
+        let owner = super::super::super::grants::ProjectSession::new(path.clone(), project.id.clone());
+        let conn = connected(&path, &project.id).unwrap();
+        let identity = ConversationIdentity { harness: "fixture".into(), account: [1; 32] };
+        for (outcome, status, expected_issue) in [
+            (Err(RpcError::NativeProviderFailure(NativeProviderFailure::Sandbox)),
+                "failed", Some("conversation_native_provider_sandbox")),
+            (Err(RpcError::Unavailable), "outcome_unknown", Some("conversation_native_provider_disconnected")),
+            (Ok(TurnOutcome::Cancelled), "interrupted", Some("conversation_native_provider_interrupted")),
+            (Ok(TurnOutcome::Completed { turn_id: "native-turn".into(), text: String::new(), history_digest: [3; 32] }),
+                "completed", None),
+        ] {
+            let chat = super::super::super::create(&path, &project.id).unwrap().summary.id;
+            let input = AgentInput {
+                text: "Inspect fixture".into(), model: "fixture".into(), effort: "low".into(),
+                token: Uuid::new_v4().to_string(), plan_mode: false, disclosure_key: String::new(),
+            };
+            let thread = Uuid::new_v4().to_string();
+            conn.execute("INSERT INTO conversation_turns(id,conversation_id,sequence,status,created_at,updated_at)
+                VALUES (?1,?2,1,'running',?3,?3)", params![input.token, chat, now()]).unwrap();
+            conn.execute("INSERT INTO conversation_agent_threads(conversation_id,thread_id,harness,account_digest,profile,ready)
+                VALUES (?1,?2,?3,?4,?5,0)", params![chat, thread, identity.harness, &identity.account[..], PROFILE]).unwrap();
+            conn.execute("INSERT INTO conversation_native_turns(turn_id,thread_id,harness,account_digest,wire_digest)
+                VALUES (?1,?2,?3,?4,?4)", params![input.token, thread, identity.harness, &identity.account[..]]).unwrap();
+            let tx = conn.unchecked_transaction().unwrap();
+            insert_message(&tx, &chat, &input.token, "user", &input.text).unwrap();
+            tx.commit().unwrap();
+
+            let result = finish_agent(&owner, &chat, &input, &thread, Some("native-turn".into()), outcome, false);
+            let (saved_status, trace_json): (String, String) = conn.query_row(
+                "SELECT status,trace_json FROM conversation_turns WHERE id=?1", [&input.token],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            ).unwrap();
+            assert_eq!(saved_status, status);
+            let saved_trace = trace::decode(&trace_json).unwrap();
+            let checkpoint = anchor(&conn, &chat, &identity).unwrap();
+            if let Some(code) = expected_issue {
+                let failure = result.unwrap_err();
+                assert_eq!(failure.code, code);
+                assert_eq!(failure.message, trace::issue_message(code));
+                assert!(saved_trace.contains(&trace::issue(code)));
+                assert!(checkpoint.is_none());
+            } else {
+                let saved = result.unwrap();
+                assert_eq!(saved.messages.len(), 1);
+                assert_eq!(checkpoint.unwrap().history_digest, [3; 32]);
+            }
+        }
+        drop(conn);
+        assert_eq!(fixture.canonicalize().unwrap().parent(), Some(temp.as_path()));
+        fs::remove_dir_all(&fixture).unwrap();
+    }
 
     #[test]
     fn conversation_agent_resume_anchor_is_account_bound_and_requires_completion() {

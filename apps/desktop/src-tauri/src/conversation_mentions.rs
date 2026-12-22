@@ -1,4 +1,5 @@
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
+use std::path::Path;
 use uuid::Uuid;
 
 use super::context::{self, Selection};
@@ -10,8 +11,45 @@ const MAX_LABEL_BYTES: usize = 255;
 /// Parse the versioned inline reference without trusting its display label for lookup.
 /// The label is retained only so historical messages remain readable after rename/removal.
 pub(super) fn resolve(conn: &Connection, project_id: &str, text: &str) -> Result<(String, Vec<Selection>)> {
-    let mut display = String::with_capacity(text.len());
     let mut resources = Vec::new();
+    let display = render_mentions(text, |display, id, label| {
+        let selection = Selection::Dataset { id: id.to_owned() };
+        if !resources.contains(&selection) {
+            let snapshot = context::resolve_mention(conn, project_id, &selection)?;
+            if snapshot["status"] == "missing" {
+                return Err(missing());
+            }
+            resources.push(selection);
+        }
+        display.push('@');
+        display.push_str(label);
+        Ok(())
+    })?;
+    Ok((display, resources))
+}
+
+/// Render paths only for explicit mentions in the active project's registry.
+/// Keep the original tokens in the saved message for historical display.
+pub(super) fn native_text(conn: &Connection, text: &str) -> Result<String> {
+    render_mentions(text, |display, id, _| {
+        let source: Option<(String, String)> = conn.query_row(
+            "SELECT name,path FROM datasets WHERE id=?1",
+            [id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        ).optional().map_err(|_| crate::storage_error())?;
+        let (name, registered_path) = source.ok_or_else(missing)?;
+        let path = Path::new(&registered_path);
+        if !path.is_absolute() || !path.is_file() {
+            return Err(missing());
+        }
+        let reference = serde_json::json!({"dataset": name, "local_path": crate::shown(path)});
+        display.push_str(&reference.to_string());
+        Ok(())
+    })
+}
+
+fn render_mentions(text: &str, mut append: impl FnMut(&mut String, &str, &str) -> Result<()>) -> Result<String> {
+    let mut display = String::with_capacity(text.len());
     let mut remaining = text;
     while let Some(offset) = remaining.find(PREFIX) {
         display.push_str(&remaining[..offset]);
@@ -21,19 +59,11 @@ pub(super) fn resolve(conn: &Connection, project_id: &str, text: &str) -> Result
         let uuid = Uuid::parse_str(id).map_err(|_| invalid())?;
         if uuid.to_string() != id { return Err(invalid()); }
         let label = decode_label(label_hex)?;
-        let selection = Selection::Dataset { id: id.to_owned() };
-        if !resources.contains(&selection) {
-            let snapshot = context::resolve_mention(conn, project_id, &selection)?;
-            if snapshot["status"] == "missing" {
-                return Err(error("conversation_mention_missing", "A mentioned dataset is missing. Remove or replace its reference before sending."));
-            }
-            resources.push(selection);
-        }
-        display.push('@'); display.push_str(&label);
+        append(&mut display, id, &label)?;
         remaining = &token[close + 1..];
     }
     display.push_str(remaining);
-    Ok((display, resources))
+    Ok(display)
 }
 
 pub(super) fn display_history(text: &str) -> String {
@@ -56,6 +86,10 @@ pub(super) fn display_history(text: &str) -> String {
 
 fn invalid() -> crate::AppError {
     error("conversation_mention_invalid", "A dataset mention is malformed. Remove it and choose a current source again.")
+}
+
+fn missing() -> crate::AppError {
+    error("conversation_mention_missing", "A mentioned dataset is missing. Remove or replace its reference before sending.")
 }
 
 fn decode_label(hex: &str) -> Result<String> {
@@ -97,6 +131,29 @@ mod tests {
         }
     }
     impl Drop for Fixture { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.root); } }
+
+    #[test]
+    fn native_mentions_send_registered_paths_without_reading_csv_contents() {
+        let f = Fixture::new();
+        let conn = crate::db(&f.path).unwrap();
+        let message = format!("Compare {} and {}", f.token(0), f.token(1));
+        let wire = native_text(&conn, &message).unwrap();
+        let (first, second) = wire.strip_prefix("Compare ").unwrap().split_once(" and ").unwrap();
+        for (reference, folder) in [(first, "one"), (second, "two")] {
+            let reference: serde_json::Value = serde_json::from_str(reference).unwrap();
+            assert_eq!(reference["dataset"], "Sales.csv");
+            let path = PathBuf::from(reference["local_path"].as_str().unwrap());
+            assert_eq!(path, f.root.join(folder).join("Sales.csv"));
+        }
+        assert!(!wire.contains("west,5"));
+        assert_eq!(display_history(&message), "Compare @Sales.csv and @Sales.csv");
+        assert_eq!(native_text(&conn, "Just text").unwrap(), "Just text");
+
+        fs::remove_file(f.root.join("two").join("Sales.csv")).unwrap();
+        assert_eq!(native_text(&conn, &message).unwrap_err().code, "conversation_mention_missing");
+        let foreign = format!("@{{dataset:{}|53616c65732e637376}}", Uuid::new_v4());
+        assert_eq!(native_text(&conn, &foreign).unwrap_err().code, "conversation_mention_missing");
+    }
 
     #[test]
     fn duplicate_labels_keep_distinct_ids_and_removed_sources_fail_closed() {

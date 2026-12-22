@@ -52,7 +52,7 @@ The existing guarded exec admission decision is the test contract for both paths
 
 ### Explicit App Server transport
 
-The Step 1 route described in [ADR 0018](DECISIONS/0018-ai-native-analytics-workspace.md) uses the same startup selection. SQLite schema 42 binds resumable native threads to a conversation, account, harness and permission profile. The client submits the latest message, displays native plan snapshots and text, and targets the active turn for Stop. It revalidates the official managed account and isolated profile, while quota and charges stay with the provider. The initial profile denies escalation and blocks project file and command tools. Pending requests that can't be scoped are rejected. See [progress](../progress.md#ai-native-chat-step-1) for verification.
+The Step 1 route described in [ADR 0018](DECISIONS/0018-ai-native-analytics-workspace.md) uses the same opt-in startup selection. SQLite schema 42 binds resumable native threads to a project conversation, account, harness, and permission profile. The client submits the latest message, displays native plan snapshots and text, and targets the active turn for Stop. It uses the installed Codex sign-in and native workspace permissions for files and commands. Chat discloses broader reads and can present eligible one-time approvals for the active turn. Quota and charges stay with the provider. See [manual acceptance](../progress.md#manual-native-chat-acceptance) for the live checks.
 
 The following paragraphs record the earlier restricted App Server transport.
 

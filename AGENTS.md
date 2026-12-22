@@ -41,8 +41,15 @@ For UI changes, use Impeccable to guide the experience and shadcn to implement i
 - Never expose unrestricted filesystem/network access to analytics execution.
 - Keep secrets out of logs, prompts, reports, and artifacts.
 - A subprocess is not automatically a sandbox. Do not claim isolation guarantees without tested OS controls.
-- Require explicit approval for destructive actions and access outside approved project scope.
+- Require explicit approval for destructive DataForge host operations and native permission escalations. The native workspace profile may grant broad local reads after disclosure.
 - Apply resource limits and cancellation.
+
+## Provider account safety
+- Use documented Codex App Server interfaces and Codex-managed sign-in, billing, usage limits, and permissions. Identify the client as DataForge in `initialize.clientInfo`.
+- Never read, copy, or export provider credentials. Never call undocumented endpoints, impersonate another client, rotate accounts or models to evade limits, or disable provider safeguards.
+- Stop the affected request on provider billing, quota, entitlement, or account restrictions. Never retry through another identity, model, endpoint, or transport to get around a refusal.
+- Verify official support for the intended authentication and usage model. Flag ambiguity before live testing or rollout. Keep paid tests within explicit authorization, and never purchase credits, enable automatic reload, or change billing settings as part of acceptance.
+- Disclose the effective native workspace scope, including broader local reads and the NTFS hardlink limitation. Preserve logical project ownership and enforce Codex's native approval controls.
 
 ## Testing
 For meaningful changes, add/update tests, run relevant tests/type checks/linting, and report exact commands and outcomes. Add regression tests for bugs. Clearly state what could not be tested.

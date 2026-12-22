@@ -17,7 +17,7 @@ const modelSelectionMode = fixtureMode.has('model-selection');
 const namingMode = fixtureMode.has('chat-naming');
 const handoffMode = fixtureMode.has('analysis-handoff');
 const handoffScoped = handoffMode && fixtureMode.has('scope-chat');
-let nativeDenied = false;
+let nativeDecision: 'deny' | 'allow_once' | undefined;
 let nativeToken: string | undefined;
 if (modelSelectionMode) localStorage.removeItem('dataforge:chat-codex-configuration');
 let capabilityCatalog: 'all' | 'removed' | 'unavailable' = 'all';
@@ -299,7 +299,7 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
     if (command === 'native_agent_chat_status_v1') {
       const enabled = fixtureMode.has('native-agent');
       return { enabled, provider: 'OpenAI Codex', account: enabled ? 'Signed in with ChatGPT' : null,
-        permission_scope: 'Private fixture session', disclosure_key: enabled ? 'fixture-cloud-key' : null,
+        permission_scope: 'Codex workspace permissions', disclosure_key: enabled ? 'fixture-cloud-key' : null,
         models: enabled ? [syntheticCodex] : [] };
     }
     if (toolMode) {
@@ -681,14 +681,29 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
         emit({ kind: 'waiting' });
         emit({ kind: 'stage', stage: 'context_saved' });
         emit({ kind: 'activity', activity: { kind: 'provider_started' } });
+        if (fixtureMode.has('native-failure')) {
+          const message = 'Codex stopped before confirming this turn. Check the project before sending again.';
+          turns = turns.map(turn => turn.id === nativeToken ? { ...turn, status: 'outcome_unknown',
+            trace: [{ kind: 'provider_started' }, { kind: 'issue', message }] } : turn);
+          callback?.({ index, end: true });
+          throw { code: 'conversation_native_outcome_unknown', message };
+        }
         emit({ kind: 'native_plan', steps: [{ step: 'Read the synthetic request', status: 'inProgress' }] });
-        emit({ kind: 'native_delta', item_id: 'native-answer', text: 'Streaming fixture answer' });
-        emit({ kind: 'native_permission', approval_id: 'fixture-approval', summary: 'This action is unavailable.', allow_once: false });
+        emit({ kind: 'native_delta', item_id: 'native-answer', text: 'Provisional fixture text' });
+        emit({ kind: 'native_text_snapshot', item_id: 'native-answer', text: 'Streaming fixture answer' });
+        let approvalId = 'fixture-approval';
+        emit({ kind: 'native_permission', approval_id: approvalId, summary: 'This action is unavailable.', allow_once: false });
         for (let wait = 0; !stopped && wait < 250; wait++) {
           await new Promise(resolve => setTimeout(resolve, 20));
-          if (nativeDenied) {
-            nativeDenied = false;
-            emit({ kind: 'native_permission_resolved', approval_id: 'fixture-approval' });
+          if (nativeDecision) {
+            nativeDecision = undefined;
+            emit({ kind: 'native_permission_resolved', approval_id: approvalId });
+            if (approvalId === 'fixture-approval') {
+              approvalId = 'fixture-command';
+              emit({ kind: 'native_permission', approval_id: approvalId,
+                summary: 'Run in C:\\DataForgeFixture\nCheck first synthetic path\nCheck second synthetic path\nWrite final marker.txt',
+                allow_once: true });
+            }
           }
         }
         if (!stopped) throw Error('Native fixture did not receive Stop');
@@ -697,10 +712,11 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
         return detail();
       }
       case 'resolve_native_conversation_permission_v1': {
-        if (args?.token !== nativeToken || args?.approvalId !== 'fixture-approval' || args?.decision !== 'deny') {
+        if (args?.token !== nativeToken || !((args?.approvalId === 'fixture-approval' && args?.decision === 'deny')
+          || (args?.approvalId === 'fixture-command' && args?.decision === 'allow_once'))) {
           throw Error('Native fixture accepted the wrong approval');
         }
-        nativeDenied = true;
+        nativeDecision = args.decision as 'deny' | 'allow_once';
         return;
       }
       case 'start_conversation_turn_v1': {
@@ -1058,12 +1074,29 @@ if (fixtureMode.has('verify')) {
       button('Send to Codex')?.click();
       await waitFor('first cloud review', () => button('Agree and send'));
       check(!nativeToken, 'A request was sent before acknowledging cloud inference');
+      const disclosure = document.querySelector('[role="dialog"]')?.textContent;
+      check(disclosure?.includes('reads elsewhere on your computer') && disclosure.includes('NTFS hardlinks') &&
+        disclosure.includes('File contents and command output'), 'Native disclosure omits tool or filesystem scope');
       button('Agree and send')?.click();
+      if (fixtureMode.has('native-failure')) {
+        const issue = await waitFor('saved native turn issue', () => {
+          const activity = document.querySelector(`[data-activity-turn="${nativeToken}"]`);
+          return activity?.textContent?.includes('Codex stopped before confirming this turn.');
+        });
+        check(issue && !document.querySelector('.inline-error[role="alert"]'), 'Native issue leaked to the composer or was hidden');
+        return;
+      }
       await waitFor('streamed native plan and answer', () =>
         document.body.textContent?.includes('Read the synthetic request') && document.body.textContent?.includes('Streaming fixture answer'));
+      check(!document.body.textContent?.includes('Provisional fixture text'), 'Canonical native text did not replace its streamed preview');
       await waitFor('native permission request', () => button('Deny'));
       check(!button('Allow once'), 'A denied permission profile offered elevation');
       button('Deny')?.click();
+      await waitFor('eligible one-time command approval', () => button('Allow once'));
+      const preview = document.querySelector<HTMLElement>('[aria-label="Codex permission request"] [data-slot="item-description"]');
+      check(preview?.textContent?.includes('\nWrite final marker.txt') && getComputedStyle(preview).whiteSpace === 'pre-wrap' &&
+        getComputedStyle(preview).webkitLineClamp === 'none', 'Native approval preview hid or flattened the final operation');
+      button('Allow once')?.click();
       await waitFor('cleared permission', () => !button('Deny'));
       button('Stop reply')?.click();
       await waitFor('durable cancelled turn', () => turns.some(turn => turn.id === nativeToken && turn.status === 'cancelled'));

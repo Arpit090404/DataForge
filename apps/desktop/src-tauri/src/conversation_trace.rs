@@ -43,7 +43,22 @@ pub(super) fn save_active(conn: &Connection, conversation_id: &str, turn: &str, 
 }
 
 pub(super) fn issue(code: &str) -> TraceActivity {
-    let message = match code {
+    TraceActivity::Issue { message: issue_message(code).into() }
+}
+
+pub(super) fn issue_message(code: &str) -> &'static str {
+    match code {
+        "conversation_native_provider_allowance" => "Codex reported a usage or billing limit. Check your provider account.",
+        "conversation_native_provider_access" => "Codex restricted this account, workspace, or model. Check your provider access.",
+        "conversation_native_provider_sandbox" => "Codex reported a workspace sandbox error. Check the Windows sandbox and the requested action before sending a new message.",
+        "conversation_native_provider_context" => "Codex could not fit this turn in its context. Shorten the request or start a new Chat.",
+        "conversation_native_provider_busy" => "Codex reported that the service or model is temporarily unavailable. Wait before starting a new turn.",
+        "conversation_native_provider_failed" => "Codex reported a turn failure. Check the provider status and the requested action before sending a new message.",
+        "conversation_native_provider_rejected" => "Codex rejected the request before starting the turn. Check the selected model and provider configuration.",
+        "conversation_native_provider_interrupted" => "Codex reported that the turn was interrupted. Check for partial workspace changes before proceeding.",
+        "conversation_native_provider_disconnected" => "The connection to Codex closed before a final turn event. Check the workspace for partial changes. DataForge did not retry the turn.",
+        "conversation_native_provider_event" => "Codex sent an unexpected or invalid turn event. Check the installed Codex version and the workspace before starting a new turn.",
+        "conversation_native_outcome_unknown" => "Codex did not confirm how this turn ended. Check the workspace for partial changes. DataForge did not retry the turn.",
         "audit_advisory_timeout" => "Codex did not finish within the time limit. Submit a new request if needed.",
         "audit_advisory_spawn" => "Codex could not start. Check the installation in AI Providers.",
         "audit_advisory_model_rerouted" => "Codex reported a model change. Review the model in AI Providers and authorize a new request.",
@@ -53,6 +68,5 @@ pub(super) fn issue(code: &str) -> TraceActivity {
         code if code.starts_with("conversation_scope_") || code.starts_with("conversation_grant_") =>
             "The conversation scope changed before launch. Review authorization before sending again.",
         _ => "The reply could not be validated. Review the selected sources and request before sending again.",
-    };
-    TraceActivity::Issue { message: message.into() }
+    }
 }

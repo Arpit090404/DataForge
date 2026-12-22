@@ -997,6 +997,10 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
     else { setConsentRequest(null); setDisclosure(null); setAuthorizationReason(undefined); setReuseReviewedGrant(false); }
     setAuthorizationOpen(open);
   }
+  const replyError = chat.replyError;
+  const errorInTranscript = nativeEnabled && replyError?.nativeTurnId && active.turns.some(turn =>
+    turn.id === replyError.nativeTurnId && ['failed', 'interrupted', 'outcome_unknown'].includes(turn.status)
+      && turn.trace?.some(item => item.kind === 'issue' && item.message === replyError.message));
   return <section className="chat-workspace" aria-labelledby="chat-title">
     <header className="chat-header">
       <h1 id="chat-title" title={active.title}>{active.title}</h1>
@@ -1011,7 +1015,8 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
                   data-activity-turn={node.turn.id}>
                   <Message align="start" className="chat-message chat-activity-message" data-role="activity"><MessageContent>
                     <TurnActivityTrace turn={node.turn} reply={reply?.token === node.turn.id ? reply : null}
-                      rationales={rationaleByTurn.get(node.turn.id)} verifiedCitations={citationCounts.get(node.turn.id)}/>
+                      rationales={rationaleByTurn.get(node.turn.id)} verifiedCitations={citationCounts.get(node.turn.id)}
+                      showSavedIssue={nativeEnabled}/>
                     {node.turn.request_origin === 'plan_tool' && <ChatTurnContext projectId={active.project_id} conversationId={active.id} turnId={node.turn.id}
                       pendingOnly={!active.turns.some(turn => turn.id === node.turn.id)}
                       pendingLabels={reply?.token === node.turn.id ? reply.attachments : []}/>}
@@ -1175,7 +1180,7 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
           submitRequest({ id: active.id, question: chat.draft, mode });
         }
       }}>
-        {chat.replyError && <p className="inline-error" role="alert">{chat.replyError.message}</p>}
+        {replyError && !errorInTranscript && <p className="inline-error" role="alert">{replyError.message}</p>}
         {!pickerOpen && (contextError || context.error || empty && planLoadError) && <p className="inline-error" role="alert">{contextError || context.error || planLoadError}
           {context.error && <Button type="button" variant="ghost" size="small" onClick={context.refresh}>Reload context</Button>}
           {empty && planLoadError && <Button type="button" variant="ghost" size="small" onClick={plans.refresh}>Reload investigations</Button>}
@@ -1196,7 +1201,12 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
           </ItemActions>
         </Item>}
         {reply?.approval && <Item variant="outline" size="xs" role="group" aria-label="Codex permission request">
-          <ItemContent><strong>Permission request</strong><ItemDescription>{reply.approval.summary}</ItemDescription></ItemContent>
+          <ItemContent className="min-w-0">
+            <strong>Permission request</strong>
+            <ItemDescription tabIndex={0} className="line-clamp-none max-h-40 overflow-y-auto whitespace-pre-wrap wrap-anywhere">
+              {reply.approval.summary}
+            </ItemDescription>
+          </ItemContent>
           <ItemActions>
             {reply.approval.allow_once && <Button type="button" size="small" variant="primary"
               disabled={!!reply.decidingApproval || reply.stopping}
@@ -1320,8 +1330,9 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
       <DialogContent>
         <DialogHeader><DialogTitle>Cloud inference with Codex</DialogTitle></DialogHeader>
         <DialogBody>
-          <p>OpenAI receives your messages and the retained context of this Codex thread. Your provider account manages usage and charges.</p>
+          <p>OpenAI receives your messages and retained thread context. File contents and command output used by Codex can also be sent to OpenAI. Your provider account manages usage and charges.</p>
           <p>{native?.permission_scope}</p>
+          <p>Codex starts in this project folder. Windows workspace permissions normally allow writes in the workspace and may allow reads elsewhere on your computer. NTFS hardlinks can expose another file through a workspace path. Review approval requests before allowing actions that need more access.</p>
         </DialogBody>
         <DialogFooter>
           <Button type="button" variant="secondary" onClick={() => setCloudReview(false)}>Close</Button>

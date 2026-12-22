@@ -48,8 +48,9 @@ function ActivityLine({ item, processing }: { item: Exclude<TraceActivity, { kin
   </TraceLine>;
 }
 
-export function TurnActivityTrace({ turn, reply, rationales, verifiedCitations = 0 }: {
+export function TurnActivityTrace({ turn, reply, rationales, verifiedCitations = 0, showSavedIssue = false }: {
   turn?: ConversationTurn; reply?: ActiveTurn | null; rationales?: SavedRationale[]; verifiedCitations?: number;
+  showSavedIssue?: boolean;
 }) {
   const [clock, setClock] = useState(Date.now);
   const active = !!reply;
@@ -75,6 +76,7 @@ export function TurnActivityTrace({ turn, reply, rationales, verifiedCitations =
     : purpose === 'synthesis' ? 'Synthesis requested' : 'Investigation request' : null;
   const savedActivity = turn?.trace ?? [];
   const activity = reply ? [...savedActivity, ...reply.trace.filter(next => !savedActivity.some(saved => saved.kind === next.kind))] : savedActivity;
+  const visibleIssues = showSavedIssue && failed && !active;
   const published = !active && status === 'completed';
   const summaries = published ? savedActivity.flatMap(item => item.kind === 'reasoning_summary' ? [item.text] : []) : [];
   const headline = action ? `${action} · ${title}` : title;
@@ -91,7 +93,7 @@ export function TurnActivityTrace({ turn, reply, rationales, verifiedCitations =
       </TraceCollapsibleTrigger>
       <TraceCollapsibleContent>
         <Trace aria-live={active ? 'polite' : undefined}>
-          {activity.map((item, index) => item.kind !== 'reasoning_summary' &&
+          {activity.map((item, index) => item.kind !== 'reasoning_summary' && (!visibleIssues || item.kind !== 'issue') &&
             <ActivityLine key={`${item.kind}-${index}`} item={item} processing={active}/>) }
           {active && !activity.some(item => item.kind === 'provider_started') &&
             <TraceLine><TraceTitle>{reply?.stage === 'provider_starting' ? 'Starting Codex…'
@@ -108,5 +110,7 @@ export function TurnActivityTrace({ turn, reply, rationales, verifiedCitations =
         </Trace>
       </TraceCollapsibleContent>
     </TraceCollapsible>
+    {visibleIssues && savedActivity.map((item, index) => item.kind === 'issue' &&
+      <ActivityLine key={index} item={item} processing={false}/>)}
   </Trace>;
 }
