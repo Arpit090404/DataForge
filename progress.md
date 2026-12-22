@@ -2,6 +2,17 @@
 
 ## AI-native Chat Step 1
 
+### Native Chat default and Markdown
+
+The analyst reported live acceptance for inference, analytical replies, workspace file access, multi-turn continuity, restart and resume, and Stop. Native permission prompts appeared after boot and resume. Rendered Chat and local App Server fixtures verified Allow once and Deny, including exact provider replies, no persistent grant, denial of unsupported access, and rejection of consumed decisions. The local fixtures did not exercise real provider approval side effects.
+
+App Server is the Windows Chat default. To roll back, close DataForge, set `$env:DATAFORGE_CODEX_CHAT_TRANSPORT = 'guarded-exec'`, then relaunch. Removing that variable and relaunching restores native Chat. A provider failure never triggers transport fallback. Step 2 remains pending.
+
+Streamed and saved replies now share a GitHub Flavored Markdown renderer. It retains prose line breaks and spacing and renders nested lists, fenced code and tables. Numeric columns use right alignment and tabular figures in the shared, locally scrollable table. Raw HTML stays inert, links use an explicit scheme allowlist, and Markdown images render their alt text without fetching a resource. Existing evidence citations use the same renderer. The only new direct dependencies are `react-markdown` and `remark-gfm`. [shadcn message guidance](https://ui.shadcn.com/docs/ai-elements/base/message) · [shadcn table](https://ui.shadcn.com/docs/components/base/table)
+From `apps/desktop`, `node tests/markdown.cjs` and `node tests/chat-components.cjs` with `CHAT_FIXTURE_MODE=native-agent&markdown,native-agent,native-agent&native-failure,citations,lifecycle` passed. The narrow fixture verified rendering during deltas and after persistence, horizontal overflow, right alignment, preserved line breaks, and fenced indentation. The rendered citation fixture verified the historical evidence preview. The production frontend bundle grew by 170.40 kB uncompressed and 52.18 kB gzip. `cargo test --offline --locked --manifest-path apps/desktop/src-tauri/Cargo.toml --lib conversation -- --test-threads=1` passed 131 tests with six ignored. No live inference ran during these checks.
+
+From `apps/desktop`, `npm run tauri:build -- --no-bundle` rebuilt the optimized executable at 49,065,472 bytes. Packaged WebView2 passed `node tests/project-files-native.cjs --native-agent-status` with the environment override removed and `node tests/project-files-native.cjs --guarded-agent-status` with the explicit rollback. Both ran without inference.
+
 ### Windows command access and dataset mentions
 
 The saved BigMart turns completed under the expected project working directory with `workspace-write`, `on-request` approvals, and restricted network access. The registered CSV was present under that directory. Two actual command attempts stopped at process creation with `MXC requires nonempty Unicode host SystemDrive`. The later mention turn queried tool and resource metadata and did not read the CSV.
@@ -70,7 +81,7 @@ $projects = Join-Path $testRoot 'Projects'
 $outside = Join-Path $testRoot 'Outside'
 New-Item -ItemType Directory -Path $testRoot, $projects, $outside | Out-Null
 $projects
-$env:DATAFORGE_CODEX_CHAT_TRANSPORT = 'app-server'
+Remove-Item Env:DATAFORGE_CODEX_CHAT_TRANSPORT -ErrorAction SilentlyContinue
 Start-Process (Resolve-Path '.\apps\desktop\src-tauri\target\release\dataforge.exe')
 ```
 
@@ -79,11 +90,11 @@ Start-Process (Resolve-Path '.\apps\desktop\src-tauri\target\release\dataforge.e
    To check dataset mentions, run `Set-Content -LiteralPath (Join-Path $projects 'Native Chat Acceptance\Sales.csv') -Value 'item_type,revenue','Fruit,5','Fruit,7','Bread,3'` in PowerShell and register that CSV in DataForge. In Chat, type `@` and select **Sales.csv** from the picker, then ask for total revenue by item type using a local command. Expect Fruit 12 and Bread 3.
 3. Close DataForge, run the same `Start-Process` command in that PowerShell window, reopen the test project and the same Chat. Send “Recall my original test label without reading any files.” Expect `maple-176`. A newly created Chat should have its own conversation history.
 4. Run `$marker = Join-Path $outside 'approval.txt'; $marker` and copy the printed absolute path. Ask Codex to request native approval for a single command that writes `approval-482` to that exact file outside the project. At the prompt, check the destination and command, then choose **Deny**. `Test-Path -LiteralPath $marker` should print `False`. In a new explicit turn repeat the same request. Choose **Allow once** only if the displayed action targets that disposable file. `Get-Content -LiteralPath $marker` should print `approval-482`. If Codex reports a provider restriction or no eligible prompt appears, record the result as an acceptance failure.
-5. Ask Codex to run `Start-Sleep -Seconds 20` in a local PowerShell command as the only action. While the turn is active, click **Stop**. Verify that the turn ends without an automatic retry. To return to guarded Chat, close DataForge, run `Remove-Item Env:DATAFORGE_CODEX_CHAT_TRANSPORT` and relaunch the same executable.
+5. Ask Codex to run `Start-Sleep -Seconds 20` in a local PowerShell command as the only action. While the turn is active, click **Stop**. Verify that the turn ends without an automatic retry. To return to guarded Chat, close DataForge, run `$env:DATAFORGE_CODEX_CHAT_TRANSPORT = "guarded-exec"` and relaunch the same executable.
 
 ### Earlier account-safety verification
 
-OpenAI documents Codex-managed ChatGPT login for existing local or open-source App Server integrations. Commercial or hosted products use the separate Sign in with ChatGPT program. OpenAI still describes App Server as experimental for production workloads. The Windows default therefore remains guarded exec while distribution support and local acceptance are open. [App Server authentication](https://learn.chatgpt.com/docs/app-server#auth-endpoints) · [OpenAI migration guide](https://learn.chatgpt.com/docs/mcp-server)
+OpenAI documents Codex-managed ChatGPT login for existing local or open-source App Server integrations. Commercial or hosted products use the separate Sign in with ChatGPT program. OpenAI describes App Server as experimental for production workloads. At this checkpoint, guarded exec remained the default pending Windows acceptance. [App Server authentication](https://learn.chatgpt.com/docs/app-server#auth-endpoints) · [OpenAI migration guide](https://learn.chatgpt.com/docs/mcp-server)
 
 Local native Chat identifies itself as DataForge in the documented initialization. DataForge uses Codex's stdio protocol for all requests and rejects custom routing before reading account metadata. Codex owns inference, billing, and quota decisions. The adapter now records known usage, billing, account, and entitlement failures, then retires the affected connection without retry, continuation, or fallback. Provider text and credentials stay out of project records. Account-safety requirements now live in [AGENTS.md](AGENTS.md) and [ADR 0018](spec/DECISIONS/0018-ai-native-analytics-workspace.md).
 

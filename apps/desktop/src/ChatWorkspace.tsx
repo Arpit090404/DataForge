@@ -7,6 +7,7 @@ import { ChatPersistentSources } from './ChatPersistentSources';
 import { ChatMentionComposer } from './ChatMentionComposer';
 import { datasetMentions, MentionText, visibleMentionText } from './chatMentions';
 import { CitedMarkdown, type NavigateEvidence } from './ChatCitation';
+import { Markdown } from './Markdown';
 import { ChatProposal, useChatProposals, type AnalyticalProposal } from './ChatProposal';
 import { CompleteInvestigation, InvestigationPlan, InvestigationRecommendation, useInvestigationPlans, type PlanEntry, type Synthesis } from './InvestigationPlan';
 import { planRequestLabel, type PlanRequestState, type PlanToolAction } from './PlanTool';
@@ -1139,7 +1140,9 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
                         </li>)}</ol>
                       </ItemContent>
                     </Item>}
-                    {reply.native.parts.map(part => <div key={part.id} className="chat-response whitespace-pre-wrap" aria-label="Streaming Codex reply">{part.text}</div>)}
+                    {reply.native.parts.filter(part => part.text.trim()).map(part => <div key={part.id} className="chat-response" aria-label="Streaming Codex reply">
+                      <Markdown text={part.text}/>
+                    </div>)}
                   </MessageContent>
                 </Message>
               </MessageScrollerItem>}

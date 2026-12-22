@@ -16,6 +16,11 @@ const done = (status='completed') => notify('turn/completed',{threadId,turn:turn
 const writeItem = (id,text,moderation=null) => notify('item/completed',{
     ...scope(),item:{id,type:'agentMessage',text,phase:'final_answer',moderation}
 });
+const ask = (id, availableDecisions, additional = {}) => send({
+    id,method:'item/commandExecution/requestApproval',params:{
+        ...scope(),itemId:id,kind:'command',cwd,command:'synthetic',availableDecisions,...additional
+    }
+});
 readline.createInterface({input:process.stdin}).on('line', line => {
     const {id,method,params,result,error} = JSON.parse(line);
     const reply = result => send({id,result});
@@ -41,6 +46,9 @@ readline.createInterface({input:process.stdin}).on('line', line => {
         notify('turn/started',{threadId,turn:turn(active,'inProgress')});
         reply({turn:turn(active,'inProgress')});
         if (mode === 'stop') return;
+        if (mode === 'permission-decisions') {
+            return ask('allow-request', ['accept','acceptForSession','decline']);
+        }
         if (mode === 'approval') {
             send({id:'approval-1',method:'item/commandExecution/requestApproval',params:{
                 ...scope(),itemId:'tool',kind:'command',cwd,command:'synthetic',availableDecisions:['accept','decline']
@@ -72,6 +80,19 @@ readline.createInterface({input:process.stdin}).on('line', line => {
     if (id === 22 && error?.code === -32601 && result === undefined) {
         writeItem('answer','declined unsupported callback');
         return done();
+    }
+    if (mode === 'permission-decisions' && method === undefined && error === undefined) {
+        const decision = (expected) => result?.decision === expected && Object.keys(result).length === 1;
+        if (id === 'allow-request' && decision('accept')) {
+            return ask('deny-request', ['accept','cancel']);
+        }
+        if (id === 'deny-request' && decision('cancel')) {
+            return ask('wider-request', ['accept','decline'], {networkApprovalContext:{host:'fixture.invalid'}});
+        }
+        if (id === 'wider-request' && decision('decline')) {
+            writeItem('answer','permission choices verified');
+            return done();
+        }
     }
     process.exit(5);
 });
@@ -186,6 +207,38 @@ fn conversation_app_server_clears_resolved_approval_without_blocking_the_reader(
     );
     assert!(cleared);
     assert!(matches!(result, Ok(TurnOutcome::Completed{text,..}) if text == "continued"));
+}
+
+#[test]
+fn conversation_app_server_sends_only_the_current_native_permission_decision() {
+    let mut server = server("permission-decisions");
+    server.agent_thread("fixture-model", "low", None).unwrap();
+    let mut closed = Vec::new();
+    let outcome = server.agent_turn(
+        "thread-fixture",
+        "synthetic",
+        &AtomicBool::new(false),
+        false,
+        |event| {
+            if let RenderEvent::PermissionClosed { id } = event {
+                closed.push(id);
+            }
+        },
+        |request| {
+            let id = request.request_id.as_str().unwrap();
+            assert_eq!(request.can_allow_once, id != "wider-request");
+            let decision = match id {
+                "allow-request" | "wider-request" => PermissionDecision::AllowOnce,
+                "deny-request" => PermissionDecision::Deny,
+                _ => panic!("unexpected fixture request"),
+            };
+            let (sender, receiver) = mpsc::channel();
+            sender.send(decision).unwrap();
+            Some(PendingPermission { id: id.into(), receiver })
+        },
+    ).unwrap();
+    assert_eq!(closed, ["allow-request", "deny-request", "wider-request"]);
+    assert!(matches!(outcome, TurnOutcome::Completed{text,..} if text == "permission choices verified"));
 }
 
 #[test]

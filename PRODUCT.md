@@ -29,7 +29,7 @@ An analyst opens a project, chooses the agent's permissions, and asks a question
 - Projects, sources, and analytical execution stay local. Cloud inference may receive conversation context, permitted file contents, schema metadata, and tool results. Disclose this before first cloud use and when the provider or access scope changes. Show provider-managed billing, usage, and account errors in the workspace.
 - Use Codex permission controls for native actions. DataForge enforces project ownership and validates its own tool calls. Original source files are immutable by default. Destructive operations and access outside the approved project scope require explicit approval.
 - Preserve the links between source versions, analytical executions, saved results, and authored artifacts. Audit findings identify reviewed revisions and become stale when their inputs change. An Audit is a review of recorded material.
-- Today, Notebook SQL/Python, Files, DuckDB, named results, Analytical Audit, and guarded Chat are implemented. Windows Chat defaults to guarded exec and ships an explicit, restricted App Server route. Native agent tool access, provider-managed billing in Chat, and agent-authored project edits are planned. [Progress](progress.md) · [Architecture decision](spec/DECISIONS/0018-ai-native-analytics-workspace.md)
+- Notebook SQL/Python, Files, DuckDB, named results, and Analytical Audit are available. Windows Chat defaults to Codex App Server with native workspace tools and provider-managed billing. Agent-authored Notebook and Dashboard edits are planned. [Progress](progress.md) · [Architecture decision](spec/DECISIONS/0018-ai-native-analytics-workspace.md)
 
 ## Product Principles
 

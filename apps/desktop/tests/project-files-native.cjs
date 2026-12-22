@@ -150,18 +150,22 @@ async function main() {
   const port = server.address().port;
   await new Promise(resolve => server.close(resolve));
   const exe = path.resolve(__dirname, '../src-tauri/target/release/dataforge.exe');
-  const nativeAgentStatus = process.argv.includes('--native-agent-status');
+  const guardedAgentStatus = process.argv.includes('--guarded-agent-status');
+  const nativeAgentStatus = guardedAgentStatus || process.argv.includes('--native-agent-status');
   const nativeCodexHome = path.join(directory, 'installed-codex-home');
   if (nativeAgentStatus) {
     fs.mkdirSync(nativeCodexHome);
     fs.writeFileSync(path.join(nativeCodexHome, 'config.toml'), 'cli_auth_credentials_store = "file"\n');
   }
-  const app = spawn(exe, [], { windowsHide: true, env: {
+  const appEnv = {
     ...process.env,
-    ...(nativeAgentStatus ? { DATAFORGE_CODEX_CHAT_TRANSPORT: 'app-server', CODEX_HOME: nativeCodexHome } : {}),
+    ...(nativeAgentStatus ? { CODEX_HOME: nativeCodexHome } : {}),
     WEBVIEW2_USER_DATA_FOLDER: path.join(directory, 'webview'),
     WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '--remote-debugging-port=' + port,
-  } });
+  };
+  if (guardedAgentStatus) appEnv.DATAFORGE_CODEX_CHAT_TRANSPORT = 'guarded-exec';
+  else if (nativeAgentStatus) delete appEnv.DATAFORGE_CODEX_CHAT_TRANSPORT;
+  const app = spawn(exe, [], { windowsHide: true, env: appEnv });
   let socket;
   try {
     const endpoint = await until(async () => {
@@ -249,6 +253,11 @@ async function main() {
       const result = await invoke('create_project', { name: 'Native Chat Fixture', location: directory });
       const projectId = result.project.id;
       const status = await invoke('native_agent_chat_status_v1', { projectId });
+      if (guardedAgentStatus) {
+        assert.equal(status.enabled, false);
+        console.log('Packaged guarded exec rollback disables native Chat.');
+        return;
+      }
       assert.equal(status.enabled, true);
       assert.equal(status.disclosure_key, null);
       assert.match(status.permission_scope, /Workspace writes, broader local reads/);

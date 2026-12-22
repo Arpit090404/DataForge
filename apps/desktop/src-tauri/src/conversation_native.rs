@@ -16,7 +16,8 @@ static APPROVAL: Mutex<Option<Pending>> = Mutex::new(None);
 pub(super) fn selected() -> bool {
     static SELECTED: OnceLock<bool> = OnceLock::new();
     *SELECTED.get_or_init(|| {
-        std::env::var("DATAFORGE_CODEX_CHAT_TRANSPORT").is_ok_and(|value| value == "app-server")
+        std::env::var_os("DATAFORGE_CODEX_CHAT_TRANSPORT").as_deref()
+            != Some(std::ffi::OsStr::new("guarded-exec"))
     })
 }
 
@@ -667,6 +668,17 @@ mod tests {
         assert!(matches!(&events[0], Progress::NativePermission { approval_id, .. } if approval_id == &pending.id));
         assert!(matches!(&events[1], Progress::NativePermissionResolved { approval_id } if approval_id == &pending.id));
         assert!(matches!(&events[3], Progress::NativePermissionResolved { approval_id } if approval_id == &abandoned.id));
+
+        let eligible = NativePermission { can_allow_once: true, ..request };
+        let approved = begin_permission(&owner, "conversation", "token", &eligible, &cancel, &mut |_| {}).unwrap();
+        resolve(&owner, "conversation", "token", &approved.id, Decision::AllowOnce).unwrap();
+        assert_eq!(approved.receiver.try_recv().unwrap(), PermissionDecision::AllowOnce);
+        assert!(resolve(&owner, "conversation", "token", &approved.id, Decision::AllowOnce).is_err());
+        let later = begin_permission(&owner, "conversation", "token", &eligible, &cancel, &mut |_| {}).unwrap();
+        assert!(resolve(&owner, "conversation", "token", &approved.id, Decision::AllowOnce).is_err());
+        assert!(matches!(later.receiver.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        resolve(&owner, "conversation", "token", &later.id, Decision::Deny).unwrap();
+        assert_eq!(later.receiver.try_recv().unwrap(), PermissionDecision::Deny);
     }
 
     #[test]

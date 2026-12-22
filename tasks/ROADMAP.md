@@ -1,6 +1,6 @@
 # DataForge roadmap
 
-**Status.** The [AI-native migration](#ai-native-migration) is the active Chat direction. Windows uses guarded exec by default and offers an opt-in Codex App Server workspace route. The milestones below it record the existing workspace and earlier acceptance work. See [progress.md](../progress.md) for what has run.
+**Status.** Step 1 of the [AI-native migration](#ai-native-migration) is complete. Windows Chat defaults to Codex App Server. See [progress.md](../progress.md#native-chat-default-and-markdown) for verification.
 
 ## AI-native migration
 
@@ -10,9 +10,9 @@
 2. **Deliver a complete agent analysis.** Wire bounded Files reads, registered schemas, and read-only DuckDB operations into the native turn. A packaged test must take a question through an actual local query and show the saved result with its source revision and execution provenance. Cover denied and foreign requests, protected paths, changed sources, cancellation, duplicate tool calls, and reopening. Once this workflow passes, remove mandatory proposal/approve/run and custom investigation orchestration from new agent turns. Keep saved plans, proposals, results, and manual workflows usable.
 3. **Add agent-authored artifacts.** After read-only analysis is accepted, expose revision-checked Notebook creation and edits. Extend the same pattern to Dashboard as its host models and commands become available. Test permission denial, stale revisions, conflict handling, cancellation, persistence, and links to the originating results. Check destructive changes and out-of-scope access with explicit approvals.
 
-Use the shipped App Server path, integrated fixtures, and release verification for each slice. Keep App Server opt-in pending analyst acceptance. Guarded Chat remains available for rollback. Guarded Audit and historical record access remain supported.
+Use the shipped App Server path, integrated fixtures, and release verification for each slice. Guarded Chat remains available through explicit rollback with `DATAFORGE_CODEX_CHAT_TRANSPORT=guarded-exec`. Guarded Audit and historical record access remain supported.
 
-The opt-in Windows route implements native file and command tools, one-time permission decisions, thread resume, Ask and Plan streaming, Stop, cloud review, and provider billing. The analyst uses a disposable project and the existing Codex sign-in for [manual acceptance](../progress.md#manual-native-chat-acceptance).
+The default Windows route implements native file and command tools, one-time permission decisions, thread resume, Ask and Plan streaming, Stop, cloud review, and provider billing. Analyst-reported live acceptance and local permission-decision verification are recorded in [progress.md](../progress.md#native-chat-default-and-markdown). Step 2 is pending.
 
 ## Earlier verification
 
