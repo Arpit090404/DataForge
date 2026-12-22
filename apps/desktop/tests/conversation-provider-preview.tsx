@@ -18,6 +18,14 @@ const namingMode = fixtureMode.has('chat-naming');
 const handoffMode = fixtureMode.has('analysis-handoff');
 const handoffScoped = handoffMode && fixtureMode.has('scope-chat');
 let nativeDecision: 'deny' | 'allow_once' | undefined;
+let finishNativeMarkdown: (() => void) | undefined;
+const nativeMarkdown = [
+  'Streaming fixture answer', 'Next  line', '',
+  '| Item | Revenue | Long description of the analytical result | Another descriptive field |',
+  '| --- | --- | --- | --- |',
+  '| Fruit | $1,234.50 | A long description that still needs to be readable on a narrow Chat layout | Additional data |',
+  '', '- Parent', '  - Nested step', '', '~~~sql', 'SELECT total', '  FROM sales', '~~~',
+].join('\n');
 let nativeToken: string | undefined;
 if (modelSelectionMode) localStorage.removeItem('dataforge:chat-codex-configuration');
 let capabilityCatalog: 'all' | 'removed' | 'unavailable' = 'all';
@@ -689,6 +697,17 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
           throw { code: 'conversation_native_outcome_unknown', message };
         }
         emit({ kind: 'native_plan', steps: [{ step: 'Read the synthetic request', status: 'inProgress' }] });
+        if (fixtureMode.has('markdown')) {
+          const split = nativeMarkdown.indexOf('  FROM');
+          emit({ kind: 'native_delta', item_id: 'native-answer', text: nativeMarkdown.slice(0, split) });
+          await new Promise<void>(resolve => { finishNativeMarkdown = resolve; });
+          emit({ kind: 'native_delta', item_id: 'native-answer', text: nativeMarkdown.slice(split) });
+          messages.push({ id: 'native-markdown', conversation_id: id, turn_id: nativeToken, role: 'assistant',
+            status: 'saved', sequence: messages.length + 1, schema_version: 1, created_at: now, text: nativeMarkdown });
+          turns = turns.map(turn => turn.id === nativeToken ? { ...turn, status: 'completed' } : turn);
+          callback?.({ index, end: true });
+          return detail();
+        }
         emit({ kind: 'native_delta', item_id: 'native-answer', text: 'Provisional fixture text' });
         emit({ kind: 'native_text_snapshot', item_id: 'native-answer', text: 'Streaming fixture answer' });
         let approvalId = 'fixture-approval';
@@ -1078,6 +1097,28 @@ if (fixtureMode.has('verify')) {
       check(disclosure?.includes('reads elsewhere on your computer') && disclosure.includes('NTFS hardlinks') &&
         disclosure.includes('File contents and command output'), 'Native disclosure omits tool or filesystem scope');
       button('Agree and send')?.click();
+      if (fixtureMode.has('markdown')) {
+        const stream = await waitFor('streamed Markdown', () => document.querySelector('[aria-label="Streaming Codex reply"] .notebook-markdown'));
+        const assertMarkdown = (body: Element, line: string) => {
+          const paragraph = body.querySelector('p');
+          const number = body.querySelector<HTMLElement>('td[data-numeric]');
+          const scroll = body.querySelector<HTMLElement>('.markdown-table-scroll');
+          check(paragraph?.textContent === 'Streaming fixture answer\nNext  line' && getComputedStyle(paragraph).whiteSpace === 'pre-wrap',
+            'Markdown flattened source whitespace');
+          check(number?.textContent === '$1,234.50' && getComputedStyle(number).textAlign === 'right',
+            'Markdown numeric column is not right aligned');
+          check(scroll && scroll.scrollWidth > scroll.clientWidth && getComputedStyle(scroll).overflowX === 'auto',
+            'Wide Markdown table does not have local horizontal overflow');
+          check(body.querySelector('ul ul li')?.textContent === 'Nested step' && body.querySelector('pre code')?.textContent?.includes(line),
+            'Markdown list hierarchy or fenced code was lost');
+        };
+        assertMarkdown(stream, 'SELECT total');
+        finishNativeMarkdown?.();
+        const saved = await waitFor('saved Markdown', () =>
+          document.querySelector('[data-response-turn] [data-role="assistant"] .notebook-markdown'));
+        assertMarkdown(saved, '  FROM sales');
+        return;
+      }
       if (fixtureMode.has('native-failure')) {
         const issue = await waitFor('saved native turn issue', () => {
           const activity = document.querySelector(`[data-activity-turn="${nativeToken}"]`);

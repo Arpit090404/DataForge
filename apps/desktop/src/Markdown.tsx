@@ -1,94 +1,108 @@
-// Render text as React nodes; unsupported Markdown and raw HTML remain text.
-function inline(text: string, citation?: (id: string) => React.ReactNode): React.ReactNode[] {
-  const parts: React.ReactNode[] = [];
-  const pattern = /(`[^`]+`|\*\*[^*]+\*\*|\*[^*]+\*|\[EV-chat-[^\]\s]{1,80}\]|\[[^\]]+\]\([^)]+\))/g;
-  let last = 0;
-  for (const match of text.matchAll(pattern)) {
-    const index = match.index;
-    parts.push(text.slice(last, index));
-    const value = match[0];
-    if (value.startsWith('`')) parts.push(<code key={index}>{value.slice(1, -1)}</code>);
-    else if (value.startsWith('**')) parts.push(<strong key={index}>{inline(value.slice(2, -2), citation)}</strong>);
-    else if (value.startsWith('*')) parts.push(<em key={index}>{inline(value.slice(1, -1), citation)}</em>);
-    else if (value.startsWith('[EV-chat-')) parts.push(citation ? <span key={index}>{citation(value.slice(1, -1))}</span> : value);
-    else {
-      const link = /^\[([^\]]+)\]\(([^)]+)\)$/.exec(value)!;
-      if (/^(https?:\/\/|mailto:)/i.test(link[2])) parts.push(<a key={index} href={link[2]} target="_blank" rel="noopener noreferrer">{link[1]}</a>);
-      else parts.push(value);
-    }
-    last = index + value.length;
+import type { Element, ElementContent, Root } from 'hast';
+import { createContext, useContext, type ReactNode } from 'react';
+import ReactMarkdown, { type Components } from 'react-markdown';
+import remarkGfm from 'remark-gfm';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from './components/ui/table';
+
+function elements(node: Element, tag: string): Element[] {
+  return node.children.filter((child): child is Element => child.type === 'element' && child.tagName === tag);
+}
+
+function textContent(node: ElementContent): string {
+  if (node.type === 'text') return node.value;
+  return node.type === 'element' ? node.children.map(textContent).join('') : '';
+}
+
+const numericValue = /^[+\-−]?\p{Sc}?\s*(?:(?:\d{1,3}(?:[,\u00a0\u202f]\d{3})+|\d+)(?:\.\d+)?|\.\d+)(?:[eE][+\-]?\d+)?\s*[%‰]?$/u;
+
+function numericColumn(values: string[]) {
+  const present = values.filter(value => !/^(?:|[-–—]|n\/?a|null)$/i.test(value));
+  return present.length > 0 && present.every(value => {
+    const number = value.startsWith('(') && value.endsWith(')') ? value.slice(1, -1) : value;
+    return numericValue.test(number);
+  });
+}
+
+function formatTable(table: Element) {
+  const rows = elements(table, 'tbody').flatMap(section => elements(section, 'tr').map(row => elements(row, 'td')));
+  for (const header of elements(table, 'thead').flatMap(section => elements(section, 'tr'))) {
+    elements(header, 'th').forEach((cell, index) => {
+      if (cell.properties.align || !numericColumn(rows.map(row => row[index] ? textContent(row[index]).trim() : ''))) return;
+      cell.properties.align = 'right';
+      for (const row of rows) {
+        if (row[index]) row[index].properties.align = 'right';
+      }
+    });
   }
-  parts.push(text.slice(last));
+}
+
+function citeText(value: string): ElementContent[] {
+  const parts: ElementContent[] = [];
+  let end = 0;
+  for (const match of value.matchAll(/\[(EV-chat-[^\]\s]{1,80})\]/g)) {
+    if (match.index > end) parts.push({ type: 'text', value: value.slice(end, match.index) });
+    parts.push({
+      type: 'element', tagName: 'span', properties: { dataChatCitation: match[1] },
+      children: [{ type: 'text', value: match[0] }],
+    });
+    end = match.index + match[0].length;
+  }
+  if (end < value.length) parts.push({ type: 'text', value: value.slice(end) });
   return parts;
 }
 
-const listMarker = /^([ \t]*)([-*+]|\d{1,9}\.)[ \t]+(.+)$/;
-
-function readLists(lines: string[], start: number, citation?: (id: string) => React.ReactNode) {
-  type Item = { line: number; text: string; children: React.ReactNode[] };
-  type List = { indent: number; ordered: boolean; start: number; items: Item[] };
-  const stack: List[] = [];
-  const nodes: React.ReactNode[] = [];
-  function closeList() {
-    const list = stack.pop()!;
-    const items = list.items.map(item => <li key={item.line}>{inline(item.text, citation)}{item.children}</li>);
-    const key = list.items[0].line;
-    const node = list.ordered ? <ol key={key} start={list.start === 1 ? undefined : list.start}>{items}</ol> : <ul key={key}>{items}</ul>;
-    (stack.at(-1)?.items.at(-1)?.children ?? nodes).push(node);
-  }
-
-  let i = start;
-  while (i < lines.length) {
-    const marker = listMarker.exec(lines[i]);
-    if (!marker) {
-      if (!lines[i].trim() && listMarker.test(lines[i + 1] ?? '')) { i++; continue; }
-      break;
+function formatMarkdown({ withCitations }: { withCitations: boolean }) {
+  return (tree: Root) => {
+    function visit(parent: Root | Element) {
+      for (const node of parent.children) {
+        if (node.type !== 'element' || ['a', 'code', 'pre'].includes(node.tagName)) continue;
+        if (node.tagName === 'table') formatTable(node);
+        if (node.tagName === 'li') {
+          // The HTML renderer adds its own newlines around nested lists.
+          node.children = node.children.filter(child =>
+            child.type !== 'text' || child.value !== '\n' || child.position);
+        }
+        visit(node);
+      }
+      if (withCitations && parent.type === 'element') {
+        parent.children = parent.children.flatMap(child => child.type === 'text' ? citeText(child.value) : [child]);
+      }
     }
-    const indent = [...marker[1]].reduce((column, char) => column + (char === '\t' ? 4 - column % 4 : 1), 0);
-    const ordered = marker[2].endsWith('.');
-    while (stack.length && stack[stack.length - 1].indent > indent) closeList();
-    const current = stack.at(-1);
-    if (current?.indent === indent && current.ordered !== ordered) closeList();
-    if (stack.at(-1)?.indent !== indent) {
-      stack.push({ indent, ordered, start: ordered ? parseInt(marker[2], 10) : 1, items: [] });
-    }
-    stack.at(-1)!.items.push({ line: i, text: marker[3], children: [] });
-    i++;
-  }
-  while (stack.length) closeList();
-  return { nodes, end: i };
+    visit(tree);
+  };
 }
 
-export function Markdown({ text, citation }: { text: string; citation?: (id: string) => React.ReactNode }) {
-  const lines = text.replace(/\r\n?/g, '\n').split('\n');
-  const nodes: React.ReactNode[] = [];
-  for (let i = 0; i < lines.length;) {
-    if (!lines[i].trim()) { i++; continue; }
-    if (/^```/.test(lines[i])) {
-      const start = i++;
-      const code: string[] = [];
-      while (i < lines.length && !/^```\s*$/.test(lines[i])) code.push(lines[i++]);
-      if (i < lines.length) i++;
-      nodes.push(<pre key={start}><code>{code.join('\n')}</code></pre>);
-      continue;
-    }
-    const heading = /^(#{1,6})\s+(.+)$/.exec(lines[i]);
-    if (heading) {
-      const content = inline(heading[2], citation);
-      const level = heading[1].length;
-      nodes.push(level === 1 ? <h1 key={i}>{content}</h1> : level === 2 ? <h2 key={i}>{content}</h2> : level === 3 ? <h3 key={i}>{content}</h3> : level === 4 ? <h4 key={i}>{content}</h4> : level === 5 ? <h5 key={i}>{content}</h5> : <h6 key={i}>{content}</h6>);
-      i++; continue;
-    }
-    if (listMarker.test(lines[i])) {
-      const list = readLists(lines, i, citation);
-      nodes.push(...list.nodes);
-      i = list.end;
-      continue;
-    }
-    const start = i; const paragraph: string[] = [];
-    while (i < lines.length && lines[i].trim() && (i === start || (!/^(#{1,6}\s+|```)/.test(lines[i]) && !listMarker.test(lines[i])))) paragraph.push(lines[i++]);
-    nodes.push(<p key={start}>{inline(paragraph.join(' '), citation)}</p>);
-  }
-  return <div className="notebook-markdown">{nodes.length ? nodes : <p className="notebook-muted">Empty Markdown block</p>}</div>;
-}
+const Citation = createContext<((id: string) => ReactNode) | undefined>(undefined);
 
+const markdownComponents: Components = {
+  a: ({ href, children }) => href
+    ? <a href={href} target="_blank" rel="noopener noreferrer">{children}</a>
+    : <>{children}</>,
+  // Model-authored images must not fetch remote or local resources on render.
+  img: ({ alt }) => alt ? <span>{alt}</span> : null,
+  pre: ({ children }) => <pre tabIndex={0} aria-label="Code block">{children}</pre>,
+  table: ({ children }) => <div className="markdown-table-scroll" role="region" aria-label="Markdown table" tabIndex={0}>
+    <Table>{children}</Table>
+  </div>,
+  thead: ({ children }) => <TableHeader>{children}</TableHeader>,
+  tbody: ({ children }) => <TableBody>{children}</TableBody>,
+  tr: ({ children }) => <TableRow>{children}</TableRow>,
+  th: ({ style, children }) => <TableHead scope="col" style={style} data-numeric={style?.textAlign === 'right' || undefined}>{children}</TableHead>,
+  td: ({ style, children }) => <TableCell style={style} data-numeric={style?.textAlign === 'right' || undefined}>{children}</TableCell>,
+  span: function CitationSpan({ node, children }) {
+    const citation = useContext(Citation);
+    const id = node?.properties.dataChatCitation;
+    return <span>{citation && typeof id === 'string' ? citation(id) : children}</span>;
+  },
+};
+
+export function Markdown({ text, citation }: { text: string; citation?: (id: string) => ReactNode }) {
+  return <Citation.Provider value={citation}><div className="notebook-markdown">
+    {text.trim() ? <ReactMarkdown
+      remarkPlugins={[remarkGfm]}
+      rehypePlugins={[[formatMarkdown, { withCitations: Boolean(citation) }]]}
+      components={markdownComponents}
+      urlTransform={url => /^(https?:\/\/|mailto:)/i.test(url) ? url : undefined}
+    >{text}</ReactMarkdown> : <p className="notebook-muted">Empty Markdown block</p>}
+  </div></Citation.Provider>;
+}

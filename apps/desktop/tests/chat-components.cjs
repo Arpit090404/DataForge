@@ -75,7 +75,7 @@ async function inspect() {
   await call('Log.enable');
 
   for (const mode of (process.env.CHAT_FIXTURE_MODE ? process.env.CHAT_FIXTURE_MODE.split(',') : ['send-responsive', 'analysis-handoff', 'analysis-handoff&scope-chat', 'analysis-handoff&handoff-unavailable', 'chat-naming', 'scope-chat&preauthorize', 'lifecycle&investigate&trace', 'lifecycle&analyze&trace&no-summary', 'lifecycle&trace&failed', 'lifecycle&trace&cancel', 'lifecycle', 'lifecycle&analyze', 'lifecycle&investigate', 'lifecycle&cancel', 'lifecycle&analyze&cancel', 'lifecycle&investigate&cancel', 'lifecycle&failed', 'lifecycle&investigate&failed', 'lifecycle&preflight-failed', 'lifecycle&reduced-motion', 'lifecycle&regenerate', 'lifecycle&analyze&regenerate', 'lifecycle&investigate&regenerate', 'plan-tool&sidebar-lifecycle', 'mentions', 'mentions&mentions-removed', 'scope-chat', 'scope-chat&scope-change', 'scope-chat&scope-expired', 'scope-chat&scope-admission', 'scope-chat&scope-race', 'scope-chat&scope-review-race', 'scope-plan&plan-tool', 'empty', 'analyze', 'bigmart', 'analyze-invalid', 'citations', 'attachment-wrap', 'attachments&actions-menu', 'attachments&tile', 'attachments', 'persistent-context', 'persistent-context&persistent-changed', 'persistent-race', 'sent-attachment', 'blocked', 'disclosure', 'replace', 'cancel', 'failed', 'preflight', 'long', 'proposals', 'proposal-run', 'proposal-cancel', 'proposal-fail', 'proposal-reopen', 'proposal-recover-approval', 'proposal-stale', 'result-delivery', 'result-historical', 'result-partial', 'chart-result', 'chart-time', 'message-actions', 'plan', 'plan-step', 'plan-step&cancel-run', 'plan-step&failed-run', 'plan-continuous', 'plan-progress', 'plan-tool&plan-progress', 'synthesis', 'synthesis&incomplete', 'synthesis&insufficient', 'synthesis&exhausted', 'plan-create', 'plan-create&create-failed', 'plan-create&create-uncertain', 'plan-timeline', 'plan-history', 'plan-disclosure', 'plan-switch', 'plan-tool', 'plan-error-recovery', 'model-selection'])) {
-    const narrow = mode.startsWith('persistent-') || mode.startsWith('scope-chat') || mode.startsWith('mentions') || mode.startsWith('lifecycle') || mode === 'model-selection' || mode === 'chat-naming' || mode.startsWith('analysis-handoff') || mode === 'native-agent&narrow';
+    const narrow = mode.startsWith('persistent-') || mode.startsWith('scope-chat') || mode.startsWith('mentions') || mode.startsWith('lifecycle') || mode === 'model-selection' || mode === 'chat-naming' || mode.startsWith('analysis-handoff') || mode === 'native-agent&narrow' || mode === 'native-agent&markdown';
     if (narrow) await call('Emulation.setDeviceMetricsOverride', { width: 900, height: 600, deviceScaleFactor: 1, mobile: false });
     await call('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: mode.includes('reduced-motion') ? 'reduce' : 'no-preference' }] });
     const url = `http://127.0.0.1:1420/tests/conversation-provider-preview.html?${mode}&verify${process.env.CHAT_INSPECT_INITIAL ? '&inspect-initial' : ''}${process.env.CHAT_INSPECT_EDITOR ? '&inspect-editor' : ''}`;
@@ -96,6 +96,13 @@ async function inspect() {
       throw Error(`${mode}: ${result?.failure ?? 'timed out'}\n${detail.result?.result?.value ?? ''}\n${browserErrors.slice(-5).join('\n')}`);
     }
     process.stdout.write(`${mode}: passed\n`);
+    if (mode === 'native-agent&markdown') {
+      await pause(350);
+      const capture = await call('Page.captureScreenshot', { format: 'png' });
+      const imagePath = path.join(os.tmpdir(), 'dataforge-chat-markdown.png');
+      fs.writeFileSync(imagePath, Buffer.from(capture.result.data, 'base64'));
+      process.stdout.write(`Markdown screenshot: ${imagePath}\n`);
+    }
     if (mode.includes('&timing')) {
       const timing = await call('Runtime.evaluate', { expression: 'document.documentElement.dataset.sendTiming', returnByValue: true });
       const samples = JSON.parse(timing.result.result.value);

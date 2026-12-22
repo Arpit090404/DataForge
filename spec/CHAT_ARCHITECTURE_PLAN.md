@@ -52,7 +52,7 @@ The existing guarded exec admission decision is the test contract for both paths
 
 ### Explicit App Server transport
 
-The Step 1 route described in [ADR 0018](DECISIONS/0018-ai-native-analytics-workspace.md) uses the same opt-in startup selection. SQLite schema 42 binds resumable native threads to a project conversation, account, harness, and permission profile. The client submits the latest message, displays native plan snapshots and text, and targets the active turn for Stop. It uses the installed Codex sign-in and native workspace permissions for files and commands. Chat discloses broader reads and can present eligible one-time approvals for the active turn. Quota and charges stay with the provider. See [manual acceptance](../progress.md#manual-native-chat-acceptance) for the live checks.
+The Step 1 route described in [ADR 0018](DECISIONS/0018-ai-native-analytics-workspace.md) is the Windows Chat default. Setting `DATAFORGE_CODEX_CHAT_TRANSPORT=guarded-exec` before launch explicitly selects guarded Chat. SQLite schema 42 binds resumable native threads to a project conversation, account, harness, and permission profile. The client submits the latest message, displays native plan snapshots and text, and targets the active turn for Stop. It uses the installed Codex sign-in and native workspace permissions for files and commands. Chat discloses broader reads and can present eligible one-time approvals for the active turn. Quota and charges stay with the provider. See [manual acceptance](../progress.md#manual-native-chat-acceptance) for the live checks.
 
 The following paragraphs record the earlier restricted App Server transport.
 
