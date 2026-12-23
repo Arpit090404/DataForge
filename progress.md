@@ -2,6 +2,14 @@
 
 ## AI-native Chat Step 1
 
+### Native Chat composer
+
+Chat resolves its transport before showing mode, source, provider, or authorization controls. The native composer has dataset attachments, inline mentions, the current workspace permission profile and Plan mode, separate model and effort menus in one pill, and circular Send and Stop. The compact cloud disclosure opens below the composer. Sending still asks for consent, and historical analytical handoffs appear only in guarded Chat. Attach dataset adds an inline registered file reference. The existing adapter validates workspace writes with approvals on request and Low reasoning effort. The composer presents those verified choices. [Prompt Input](https://ui.shadcn.com/docs/ai-elements/base/prompt-input) · [Model Selector](https://ui.shadcn.com/docs/ai-elements/base/model-selector)
+
+From `apps/desktop`, `npx --no-install tsc --noEmit`, `node tests/markdown.cjs`, and `node tests/chat-components.cjs` with `CHAT_FIXTURE_MODE=native-agent&narrow,native-agent&markdown,native-agent&native-failure,mentions,analysis-handoff,lifecycle` passed. The five App Server fixtures passed under `cargo test --offline --locked --manifest-path apps/desktop/src-tauri/Cargo.toml --lib conversation_app_server -- --test-threads=1`. `npm run tauri:build -- --no-bundle` built the optimized Windows executable at 49,066,496 bytes.
+
+`node tests/project-files-native.cjs --native-composer --native-composer-screenshots` passed at 1,424 and 954 CSS pixels in the rebuilt WebView2 app. The prior executable showed legacy controls while the transport response was held. The rebuilt app passed the cold startup and cold WebView reload checks with the same saved conversation. The packaged fixture also checked the permission menu and Plan toggle, divider, caret alignment, disclosure, mention picker, and dataset attachment. The signed-out packaged fixture verified reopening local Chat history. Synthetic browser fixtures covered the enabled model and effort controls. No live provider turn or provider thread resume ran during this UI pass.
+
 ### Native Chat default and Markdown
 
 The analyst reported live acceptance for inference, analytical replies, workspace file access, multi-turn continuity, restart and resume, and Stop. Native permission prompts appeared after boot and resume. Rendered Chat and local App Server fixtures verified Allow once and Deny, including exact provider replies, no persistent grant, denial of unsupported access, and rejection of consumed decisions. The local fixtures did not exercise real provider approval side effects.

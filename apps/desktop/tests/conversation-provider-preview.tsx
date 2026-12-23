@@ -18,6 +18,7 @@ const namingMode = fixtureMode.has('chat-naming');
 const handoffMode = fixtureMode.has('analysis-handoff');
 const handoffScoped = handoffMode && fixtureMode.has('scope-chat');
 let nativeDecision: 'deny' | 'allow_once' | undefined;
+let releaseNativeStatus: (() => void) | undefined;
 let finishNativeMarkdown: (() => void) | undefined;
 const nativeMarkdown = [
   'Streaming fixture answer', 'Next  line', '',
@@ -306,6 +307,9 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
   invoke: async (command: string, args?: Record<string, unknown>) => {
     if (command === 'native_agent_chat_status_v1') {
       const enabled = fixtureMode.has('native-agent');
+      if (enabled && fixtureMode.has('verify') && !releaseNativeStatus) {
+        await new Promise<void>(resolve => { releaseNativeStatus = resolve; });
+      }
       return { enabled, provider: 'OpenAI Codex', account: enabled ? 'Signed in with ChatGPT' : null,
         permission_scope: 'Codex workspace permissions', disclosure_key: enabled ? 'fixture-cloud-key' : null,
         models: enabled ? [syntheticCodex] : [] };
@@ -1084,10 +1088,26 @@ if (fixtureMode.has('verify')) {
 
   void (async () => {
     if (fixtureMode.has('native-agent')) {
+      await waitFor('neutral pending transport', () => document.body.textContent?.includes('Connecting to Chat…') && releaseNativeStatus);
+      check(!button('Prompt actions') && !button('Message mode') &&
+        !document.querySelector('[aria-label^="Conversation authorization"]'), 'Transport controls appeared while status was unresolved');
+      releaseNativeStatus?.();
       const composer = await waitFor('native composer', () => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]'));
       await waitFor('cloud disclosure control', () => button('Cloud disclosure'));
       check(!document.querySelector('[aria-label^="Conversation authorization"]'), 'Native Chat has the guarded consent controls');
-      await chooseMode('Plan');
+      check(!button('Message mode') && !button('Sources'), 'Native Chat rendered a legacy mode or Sources control');
+      (await waitFor('native permissions', () => button('Default permissions'))).click();
+      (await waitFor('native Plan option', () => document.querySelector<HTMLElement>('[role="menuitem"]:last-child')?.textContent?.includes('Use Plan mode')
+        ? document.querySelector<HTMLElement>('[role="menuitem"]:last-child') : undefined)).click();
+      await waitFor('selected native Plan mode', () => button('Default permissions · Plan'));
+      (await waitFor('effort dropdown', () => button('Reasoning effort: Low'))).click();
+      const effort = await waitFor('checked native effort', () => document.querySelector<HTMLElement>('[role="menuitemradio"][aria-checked="true"]'));
+      check(effort.textContent?.trim() === 'Low', 'Native effort dropdown did not reflect the verified effort');
+      effort.click();
+      button('Cloud disclosure')?.click();
+      await waitFor('view-only disclosure', () => button('Check provider'));
+      check(!button('Agree and send'), 'Opening disclosure details can send a prompt');
+      button('Close')?.click();
       type(composer, 'Synthetic planning question');
       await waitFor('native Send', () => button('Send to Codex')?.disabled === false && button('Send to Codex'));
       button('Send to Codex')?.click();
