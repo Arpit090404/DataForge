@@ -36,11 +36,12 @@ export function ChatContextAttachments({ items, disabled, onRemove }: {
   </AttachmentGroup>;
 }
 
-export function ChatContextPicker({ projectId, id, context, persistentSelections, pending, ready, error, returnFocus, onRetry, onToggle, onClose }: {
+export function ChatContextPicker({ projectId, id, context, persistentSelections, datasetsOnly = false, pending, ready, error, returnFocus, onRetry, onToggle, onClose }: {
   projectId: string;
   id: string;
   context?: ContextState;
   persistentSelections?: ContextSelection[];
+  datasetsOnly?: boolean;
   pending: boolean;
   ready: boolean;
   error?: string;
@@ -77,14 +78,16 @@ export function ChatContextPicker({ projectId, id, context, persistentSelections
       items.set(key, item);
     }
   }
-  const visible = [...items.values()];
+  const visible = [...items.values()].filter(item => !datasetsOnly || item.selection.kind === 'dataset');
 
   return <Dialog open onOpenChange={open => { if (!open && !pending) onClose(); }}>
     <DialogContent className="chat-context-dialog" initialFocus={search} finalFocus={returnFocus}>
-      <DialogHeader><DialogTitle>Attach context</DialogTitle></DialogHeader>
+      <DialogHeader><DialogTitle>{datasetsOnly ? 'Attach dataset' : 'Attach context'}</DialogTitle></DialogHeader>
       <DialogBody>
-        <DialogDescription>Choose project records to include in this conversation’s Codex disclosure.</DialogDescription>
-        <Input ref={search} aria-label="Search context" placeholder="Search datasets, cells, outputs, and results…"
+        <DialogDescription>{datasetsOnly ? 'Add a registered dataset reference to your message.'
+          : 'Choose project records to include in this conversation’s Codex disclosure.'}</DialogDescription>
+        <Input ref={search} aria-label={datasetsOnly ? 'Search datasets' : 'Search context'}
+          placeholder={datasetsOnly ? 'Search datasets…' : 'Search datasets, cells, outputs, and results…'}
           value={query} maxLength={128} onChange={event => { setResults(undefined); setQuery(event.target.value); }}/>
         {error && <p className="inline-error" role="alert">{error}</p>}
         {!ready && !onRetry && <p role="status">Loading saved context…</p>}
@@ -107,7 +110,9 @@ export function ChatContextPicker({ projectId, id, context, persistentSelections
                 return <Button key={key} type="button" variant="ghost" className="chat-context-option"
                   aria-label={item.detail ? `${item.label}, ${item.detail}` : item.label}
                   aria-description={notices.join(', ') || undefined}
-                  aria-pressed={checked} disabled={pending || !ready || (atLimit && !checked && !persistentKeys.has(key))} onClick={() => onToggle(item)}>
+                  aria-pressed={datasetsOnly ? undefined : checked}
+                  disabled={pending || !ready || (datasetsOnly && item.status === 'missing') || (atLimit && !checked && !persistentKeys.has(key))}
+                  onClick={() => onToggle(item)}>
                   {checked ? <Check aria-hidden="true"/> : <Plus aria-hidden="true"/>}
                   <span className="chat-context-option-copy">
                     <span className="truncate" title={item.label}>{item.label}</span>

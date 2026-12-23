@@ -151,7 +151,8 @@ async function main() {
   await new Promise(resolve => server.close(resolve));
   const exe = path.resolve(__dirname, '../src-tauri/target/release/dataforge.exe');
   const guardedAgentStatus = process.argv.includes('--guarded-agent-status');
-  const nativeAgentStatus = guardedAgentStatus || process.argv.includes('--native-agent-status');
+  const nativeComposer = process.argv.includes('--native-composer');
+  const nativeAgentStatus = guardedAgentStatus || nativeComposer || process.argv.includes('--native-agent-status');
   const nativeCodexHome = path.join(directory, 'installed-codex-home');
   if (nativeAgentStatus) {
     fs.mkdirSync(nativeCodexHome);
@@ -265,6 +266,158 @@ async function main() {
       assert.equal(fs.existsSync(path.join(result.project.path, '.dataforge-codex')), false);
       const foreign = await rejected('native_agent_chat_status_v1', { projectId: 'foreign' });
       assert.equal(foreign.code, 'project_changed');
+      if (nativeComposer) {
+        const projectPath = result.project.path;
+        const dataset = path.join(projectPath, 'native-fixture.csv');
+        const attachment = path.join(projectPath, 'attach-fixture.csv');
+        fs.writeFileSync(dataset, 'region,revenue\nwest,5\n');
+        fs.writeFileSync(attachment, 'region,revenue\neast,7\n');
+        await invoke('register_csv', { projectId, path: dataset });
+        await invoke('register_csv', { projectId, path: attachment });
+        const { id } = await invoke('create_conversation_v1', { projectId });
+        await invoke('rename_conversation_v1', { projectId, id, title: 'Saved composer fixture' });
+        await invoke('save_conversation_message_v1', { projectId, id, messageId: require('node:crypto').randomUUID(),
+          text: 'Saved project conversation marker' });
+
+        const open = async () => {
+          await waitFor(button('Open project'));
+          // Keep actual native status and conversation IPC; supply a disposable folder
+          // instead of the system picker and hold status until pending UI is inspected.
+          await evaluate(`((projectPath) => {
+            const api = window.__TAURI_INTERNALS__;
+            const webview = window.chrome.webview;
+            const post = webview.postMessage.bind(webview);
+            const gate = new Promise(resolve => { window.releaseComposerStatus = resolve; });
+            const seen = window.legacyComposerSeen = new Set();
+            const inspect = () => {
+              for (const node of document.querySelectorAll('.chat-composer button')) {
+                const label = (node.getAttribute('aria-label') || node.textContent).trim();
+                if (/^(?:message mode|sources(?:\\b|$)|conversation authorization|ask$|analyze$|investigate$)/i.test(label)) seen.add(label);
+              }
+              if ([...document.querySelectorAll('button')].some(button => button.textContent.trim() === 'Analyze this question')) {
+                seen.add('Analyze this question');
+              }
+            };
+            new MutationObserver(inspect).observe(document.body, { attributes: true, childList: true, subtree: true, characterData: true });
+            const guarded = new Set(['start_conversation_turn_v1', 'start_native_conversation_turn_v1']);
+            webview.postMessage = message => {
+              const ipc = JSON.parse(message);
+              if (ipc.cmd === 'plugin:dialog|open') api.runCallback(ipc.callback, projectPath);
+              else if (ipc.cmd === 'native_agent_chat_status_v1') gate.then(() => post(message));
+              else if (guarded.has(ipc.cmd)) throw Error('Provider dispatch is disabled in the composer fixture');
+              else post(message);
+            };
+            const fetchNative = window.fetch.bind(window);
+            const urlFor = cmd => api.convertFileSrc(cmd, 'ipc');
+            const pickerUrl = urlFor('plugin:dialog|open');
+            const statusUrl = urlFor('native_agent_chat_status_v1');
+            const guardedUrls = new Set([...guarded].map(urlFor));
+            window.fetch = async (url, options) => {
+              if (url === pickerUrl) return new Response(JSON.stringify(projectPath), {
+                headers: { 'Tauri-Response': 'ok', 'Content-Type': 'application/json' },
+              });
+              if (guardedUrls.has(url)) throw Error('Provider dispatch is disabled in the composer fixture');
+              if (url === statusUrl) await gate;
+              return fetchNative(url, options);
+            };
+          })(${JSON.stringify(projectPath)})`);
+          await click(button('Open project'));
+          const title = 'Saved composer fixture';
+          await waitForText(title);
+          if (!await evaluate('document.body.innerText.includes("Saved project conversation marker")')) await textButton(title);
+          await until(() => evaluate(`document.body.innerText.includes('Connecting to Chat') ||
+            window.legacyComposerSeen.size > 0`), 'transport initialization or legacy composer');
+          assert.deepEqual(await evaluate('[...window.legacyComposerSeen]'), [], 'legacy controls flashed during Chat startup');
+          assert.ok(await evaluate('document.body.innerText.includes("Connecting to Chat")'), 'startup shows neutral Chat status');
+          await evaluate('window.releaseComposerStatus()');
+          await waitFor(button('Cloud disclosure'));
+          await waitForText('Saved project conversation marker');
+        };
+
+        const composer = 'textarea[aria-label="Message"]';
+        const permissions = '.chat-composer button.chat-permission-trigger';
+        const popupFits = selector => evaluate(`(() => {
+          const rect = ${query(selector)}.getBoundingClientRect();
+          return rect.width > 0 && rect.height > 0 && rect.left >= 0 && rect.top >= 0 &&
+            rect.right <= innerWidth + 1 && rect.bottom <= innerHeight + 1;
+        })()`);
+        const screenshot = async width => {
+          if (!process.argv.includes('--native-composer-screenshots')) return;
+          const imagePath = path.join(os.tmpdir(), 'dataforge-native-composer-' + width + '.png');
+          const capture = await cdp('Page.captureScreenshot', { format: 'png' });
+          fs.writeFileSync(imagePath, Buffer.from(capture.data, 'base64'));
+          console.log('Native composer screenshot:', imagePath);
+        };
+        const verifyComposer = async () => {
+          await waitFor(composer);
+          await waitFor(permissions);
+          assert.equal(await evaluate('document.querySelectorAll(".chat-model-effort-group button").length'), 2, 'separate model and effort controls');
+          assert.ok(await evaluate('parseFloat(getComputedStyle(document.querySelector(".chat-effort-trigger"), "::before").borderInlineStartWidth) > 0'),
+            'model and effort are separated by a visible divider');
+          assert.ok(await evaluate(`(() => {
+            const input = getComputedStyle(${query(composer)});
+            const mirror = getComputedStyle(document.querySelector('.chat-mention-mirror'));
+            return ['paddingTop', 'paddingLeft', 'lineHeight', 'fontFamily', 'fontSize'].every(property => input[property] === mirror[property]);
+          })()`), 'mention mirror and textarea use the same caret geometry');
+          assert.ok(await popupFits('.chat-composer'), 'composer stays inside the viewport');
+          assert.ok(await popupFits(button('Send to Codex')), 'circular Send control stays inside the viewport');
+          assert.ok(await evaluate(query(button('Send to Codex')) + '.disabled'), 'signed-out fixture cannot send');
+          await click(permissions);
+          await waitForText('Workspace writes');
+          const visibleMenu = '[data-slot="menu-content"][data-open]';
+          await waitFor(visibleMenu);
+          assert.ok(await popupFits(visibleMenu), 'permission dropdown fits the viewport');
+          await menu('Use Plan mode');
+          await until(() => evaluate(query(permissions) + '.textContent.includes("Plan")'), 'selected Plan mode');
+          await click(permissions);
+          await menu('Turn off Plan mode');
+          await until(() => evaluate('!' + query(permissions) + '.textContent.includes("Plan")'), 'default permission label');
+          await click(button('Cloud disclosure'));
+          await waitFor(dialogRoot);
+          assert.ok(await evaluate('document.querySelector("[role=dialog]")?.textContent.includes("NTFS hardlinks")'),
+            'compact disclosure retains native scope limitations');
+          await dialogAction('Close');
+          await until(() => evaluate('!document.querySelector("[role=dialog]")'), 'closed cloud disclosure');
+          await evaluate(query(composer) + '.focus()');
+          await until(() => evaluate('document.activeElement === ' + query(composer)), 'focused composer');
+          await cdp('Input.insertText', { text: '@native' });
+          await waitFor('#chat-mention-options [role="option"]');
+          assert.ok(await popupFits('.chat-mention-menu'), 'mention list fits the viewport');
+          await key('Enter');
+          await until(() => evaluate(query(composer) + '.value.includes("@native-fixture.csv")'), 'inserted dataset mention');
+          await click(button('Prompt actions'));
+          await until(() => evaluate(`(() => {
+            const action = [...document.querySelectorAll('[role="option"], [role="menuitem"]')]
+              .find(node => node.textContent.trim() === 'Attach dataset');
+            if (!action) return false;
+            action.click();
+            return true;
+          })()`), 'Attach dataset action');
+          await waitFor(dialogRoot);
+          await until(() => evaluate(`(() => {
+            const choice = [...document.querySelectorAll('[role="dialog"] button, [role="dialog"] [role="option"]')]
+              .find(node => node.textContent.includes('attach-fixture.csv'));
+            if (!choice) return false;
+            choice.click();
+            return true;
+          })()`), 'dataset attachment');
+          await until(() => evaluate(query(composer) + '.value.includes("@attach-fixture.csv")'), 'attached dataset reference');
+          assert.deepEqual(await evaluate('[...window.legacyComposerSeen]'), [], 'legacy controls did not render');
+          return evaluate('innerWidth');
+        };
+        resize(1440, 850);
+        await until(() => evaluate('innerWidth > 1100'), 'normal WebView');
+        await open();
+        const normal = await verifyComposer();
+        await screenshot('normal');
+        await cdp('Page.reload');
+        resize(970, 680);
+        await until(() => evaluate('innerWidth < 1000'), 'narrow WebView');
+        await open();
+        const narrow = await verifyComposer();
+        await screenshot('narrow');
+        console.log('Packaged WebView2 native Chat cold startup and saved conversation reopen passed at', normal, 'and', narrow, 'CSS px. No inference.');
+      }
       console.log('Packaged native Chat status verified project ownership, workspace scope, and managed CLI sign-in.');
       return;
     }
