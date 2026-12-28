@@ -27,8 +27,9 @@ pub(crate) fn retire_native(project: &Path, conversation: &str) -> Result<()> { 
 pub(crate) fn native_status(session: &super::grants::ProjectSession) -> AgentStatus { native::status(session) }
 
 pub(crate) fn start_native(session: &super::grants::ProjectSession, id: &str, input: AgentInput,
+    control: &crate::analytics::AnalyticsControl,
     emit: impl FnMut(Progress)) -> Result<ConversationDetail> {
-    native::start(session, id, input, emit)
+    native::start(session, id, input, control, emit)
 }
 
 pub(crate) fn resolve_native(session: &super::grants::ProjectSession, id: &str, token: &str,
@@ -319,6 +320,7 @@ pub(crate) enum Progress {
     NativePlan { explanation: Option<String>, steps: Vec<crate::conversation_rpc::PlanStep> },
     NativePermission { approval_id: String, summary: String, allow_once: bool },
     NativePermissionResolved { approval_id: String },
+    NativeResultsChanged,
 }
 
 fn elapsed_ms(started: Instant) -> u64 {

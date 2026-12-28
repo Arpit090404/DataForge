@@ -92,6 +92,14 @@ fn validate(config: &ChartSpec, preview: &Preview) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn validate_saved_preview(config: &ChartSpec, preview: &str, has_more: bool) -> Result<()> {
+    if has_more && config.kind == ChartKind::Donut {
+        return Err(invalid("Donut charts require the complete result."));
+    }
+    let preview = serde_json::from_str(preview).map_err(|_| storage_error())?;
+    validate(config, &preview)
+}
+
 pub(crate) fn create_tables(conn: &rusqlite::Connection) -> Result<()> {
     conn.execute_batch("CREATE TABLE IF NOT EXISTS analytical_chart_configs (
         evidence_id TEXT PRIMARY KEY REFERENCES investigation_evidence(id) ON DELETE CASCADE,

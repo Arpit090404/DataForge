@@ -8,6 +8,7 @@ import { ChatMentionComposer } from './ChatMentionComposer';
 import { datasetMentions, mentionToken, MentionText, visibleMentionText } from './chatMentions';
 import { CitedMarkdown, type NavigateEvidence } from './ChatCitation';
 import { Markdown } from './Markdown';
+import { NativeChatResult, useNativeResults, type NativeResult } from './NativeChatResult';
 import { ChatProposal, useChatProposals, type AnalyticalProposal } from './ChatProposal';
 import { CompleteInvestigation, InvestigationPlan, InvestigationRecommendation, useInvestigationPlans, type PlanEntry, type Synthesis } from './InvestigationPlan';
 import { planRequestLabel, type PlanRequestState, type PlanToolAction } from './PlanTool';
@@ -183,6 +184,27 @@ type TimelineEntry =
   | { kind: 'plan'; entry: PlanEntry }
   | { kind: 'activity'; turn: ConversationTurn }
   | { kind: 'message'; message: ConversationMessage };
+
+type NativeTimelineEntry = { kind: 'native_result'; result: NativeResult };
+
+function appendNativeResults(timeline: TimelineEntry[], results: NativeResult[]): (TimelineEntry | NativeTimelineEntry)[] {
+  const finalIndex = new Map<string, number>();
+  timeline.forEach((node, index) => {
+    if (node.kind === 'activity') finalIndex.set(node.turn.id, index);
+    if (node.kind === 'message') finalIndex.set(node.message.turn_id, index);
+  });
+  const byIndex = new Map<number, NativeResult[]>();
+  for (const result of results) {
+    const index = finalIndex.get(result.turn_id);
+    if (index === undefined) continue;
+    const group = byIndex.get(index);
+    if (group) group.push(result);
+    else byIndex.set(index, [result]);
+  }
+  return timeline.flatMap((node, index) => [
+    node, ...(byIndex.get(index) ?? []).map(result => ({ kind: 'native_result' as const, result })),
+  ]);
+}
 
 function buildChatTimeline(
   messages: ConversationMessage[],
@@ -406,6 +428,8 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
   const citationCounts = useMemo(() => new Map((active?.messages ?? []).filter(message => message.role === 'assistant')
     .map(message => [message.turn_id, new Set(message.citations.filter(citation => citation.verified).map(citation => citation.evidence_id)).size])),
   [active?.messages]);
+  const nativeResults = useNativeResults(active?.project_id, active?.id, active?.updated_at,
+    reply?.native ? reply.token : undefined, reply?.native?.resultsRevision);
   const timeline = useMemo(() => {
     if (!active) return [];
     const turns = [...active.turns];
@@ -422,8 +446,9 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
       schema_version: 1, status: 'saved', role: 'user', text: optimistic.question,
       created_at: new Date(optimistic.startedAt).toISOString(), citations: [],
     });
-    return buildChatTimeline(messages, turns, plans.entries, proposals.items);
-  }, [active?.messages, active?.turns, active?.id, reply?.token, chat.localSubmission, pendingSend, plans.entries, proposals.items]);
+    const base = buildChatTimeline(messages, turns, plans.entries, proposals.items);
+    return nativeResults?.results.length ? appendNativeResults(base, nativeResults.results) : base;
+  }, [active?.messages, active?.turns, active?.id, reply?.token, chat.localSubmission, pendingSend, plans.entries, proposals.items, nativeResults?.results]);
   const activeIdentity = useRef(`${active?.project_id}:${active?.id}`);
   activeIdentity.current = `${active?.project_id}:${active?.id}`;
   const identity = activeIdentity.current;
@@ -1034,6 +1059,12 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
           <MessageScrollerViewport ref={viewport} className="chat-transcript scroll-fade-t" tabIndex={0} aria-label="Conversation messages">
             <MessageScrollerContent ref={thread} className="chat-thread">
               {timeline.map(node => {
+                if (node.kind === 'native_result') return <MessageScrollerItem key={`native-result-${node.result.id}`}
+                  messageId={`native-result-${node.result.id}`}>
+                  <Message align="start" className="chat-message"><MessageContent>
+                    <NativeChatResult result={node.result} projectId={active.project_id} id={active.id}/>
+                  </MessageContent></Message>
+                </MessageScrollerItem>;
                 if (node.kind === 'activity') return <MessageScrollerItem key={`activity-${node.turn.id}`} messageId={`activity-${node.turn.id}`}
                   data-activity-turn={node.turn.id}>
                   <Message align="start" className="chat-message chat-activity-message" data-role="activity"><MessageContent>
@@ -1169,6 +1200,7 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
                 </Message>
               </MessageScrollerItem>}
               {planLoadError && <p className="inline-error" role="alert">{planLoadError}</p>}
+              {nativeResults?.error && <p className="inline-error" role="alert">{nativeResults.error}</p>}
               {proposals.error && <p className="inline-error" role="alert">{proposals.error}</p>}
             </MessageScrollerContent>
           </MessageScrollerViewport>
@@ -1369,7 +1401,7 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
       <DialogContent>
         <DialogHeader><DialogTitle>Cloud inference with Codex</DialogTitle></DialogHeader>
         <DialogBody>
-          <p>OpenAI receives your messages and retained thread context. File contents and command output used by Codex can also be sent to OpenAI. Your provider account manages usage and charges.</p>
+          <p>OpenAI receives your messages and retained thread context. File contents, command output, and the rows and summaries returned by DataForge tools can also be sent to OpenAI. Your provider account manages usage and charges.</p>
           <p>{[native?.provider, native?.account, native?.permission_scope].filter(Boolean).join(' · ')}</p>
           {(nativeStatusError || native?.blocker) && <p className="inline-error" role="alert">{nativeStatusError || native?.blocker}</p>}
           <p>Codex starts in this project folder. Windows workspace permissions normally allow writes in the workspace and may allow reads elsewhere on your computer. NTFS hardlinks can expose another file through a workspace path. Review approval requests before allowing actions that need more access.</p>

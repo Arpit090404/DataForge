@@ -78,12 +78,13 @@ type TurnEvent = { kind: 'progress'; text: string } | { kind: 'waiting' } | { ki
   | { kind: 'activity'; activity: TraceCheckpoint }
   | { kind: 'timing'; phase: 'admission' | 'claim' | 'first_provider_event' | 'provider_startup'; elapsed_ms: number }
   | { kind: 'native_delta' | 'native_text_snapshot'; item_id: string; text: string } | NativePlan | NativePermission
+  | { kind: 'native_results_changed' }
   | { kind: 'native_permission_resolved'; approval_id: string };
 type ReplyRequest = { token: string; id: string; projectId: string; ready: boolean; stopping: boolean; terminal?: boolean;
   approval?: NativePermission; decidingApproval?: string };
 type ActiveReply = ReplyRequest & { question: string; attachments: string[]; stage: TurnStage; startedAt: number;
   origin: 'analyst' | 'plan_tool'; purpose: 'ask' | 'analyze' | 'plan' | 'step_proposal' | 'progress' | 'synthesis';
-  trace: TraceCheckpoint[]; native?: { parts: { id: string; text: string }[]; plan?: NativePlan } };
+  trace: TraceCheckpoint[]; native?: { parts: { id: string; text: string }[]; plan?: NativePlan; resultsRevision: number } };
 type LocalSubmission = { id: string; token: string; question: string; attachments: string[]; startedAt: number };
 
 export function recordChatTiming(phase: string, elapsed?: number) {
@@ -248,7 +249,7 @@ export function useConversations(projectId: string | undefined, projectSession: 
     };
     replyRequest.current = request;
     setReply({ ...request, question, attachments, stage: native ? 'provider_starting' : 'subscription_check',
-      startedAt: Date.now(), origin, purpose, trace: [], native: native ? { parts: [] } : undefined });
+      startedAt: Date.now(), origin, purpose, trace: [], native: native ? { parts: [], resultsRevision: 0 } : undefined });
     setReplyError(null);
     if (consumesDraft) setDrafts(previous => ({ ...previous, [id]: '' }));
     const events = new Channel<TurnEvent>(event => {
@@ -274,6 +275,9 @@ export function useConversations(projectId: string | undefined, projectSession: 
           return { ...previous, ready: true, native: { ...previous.native, parts: [...parts, { id: event.item_id, text: event.text }] } };
         }
         if (previous.native && event.kind === 'native_plan') return { ...previous, ready: true, native: { ...previous.native, plan: event } };
+        if (previous.native && event.kind === 'native_results_changed') return {
+          ...previous, ready: true, native: { ...previous.native, resultsRevision: previous.native.resultsRevision + 1 },
+        };
         if (previous.native && (event.kind === 'native_permission' || event.kind === 'native_permission_resolved'))
           return { ...previous, ready: true, approval: request.approval, decidingApproval: request.decidingApproval };
         if (event.kind === 'activity') {

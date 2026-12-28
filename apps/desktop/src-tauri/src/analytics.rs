@@ -800,11 +800,46 @@ pub(super) fn run_analytics_inner(project: &Path, dataset_id: &str, request: Ana
 }
 
 pub(super) fn run_analytics_with_id(project: &Path, dataset_id: &str, request: AnalyticsRequest, control: &AnalyticsControl, execution_id: String) -> Result<AnalyticsResult> {
-    run_analytics_recorded(project, dataset_id, request, control, execution_id, None)
+    run_analytics_recorded(project, dataset_id, request, control, execution_id, None, None)
 }
 pub(super) fn run_analytics_for_step(project: &Path, dataset_id: &str, request: AnalyticsRequest,
     control: &AnalyticsControl, execution_id: String, link: crate::investigation::AuthorizedLink) -> Result<AnalyticsResult> {
-    run_analytics_recorded(project, dataset_id, request, control, execution_id, Some(link))
+    run_analytics_recorded(project, dataset_id, request, control, execution_id, Some(link), None)
+}
+
+pub(super) fn run_native_analytics(project: &Path, dataset_id: &str, fingerprint: &str,
+    mut request: AnalyticsRequest, control: &AnalyticsControl, execution_id: String,
+    cancelled: &(impl Fn() -> bool + Sync)) -> Result<AnalyticsResult> {
+    let limit = request.limit.unwrap_or(80);
+    if limit > 80 {
+        return Err(error("native_tool_limit", "Native queries can return at most 80 rows."));
+    }
+    request.limit = Some(limit);
+    let starts_after_first_row = request.offset.is_some_and(|offset| offset > 0);
+    std::thread::scope(|scope| {
+        let (done, watch) = mpsc::channel();
+        let run_id = &execution_id;
+        scope.spawn(move || loop {
+            match watch.recv_timeout(Duration::from_millis(20)) {
+                Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(mpsc::RecvTimeoutError::Timeout) if cancelled() => {
+                    if cancel_execution_inner(control, run_id).is_ok() { break; }
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+            }
+        });
+        let result = if cancelled() {
+            Err(error("cancelled", "The analytical operation was cancelled."))
+        } else {
+            run_analytics_recorded(project, dataset_id, request, control, execution_id.clone(), None, Some(fingerprint))
+        };
+        let _ = done.send(());
+        // The Chat preview may omit earlier rows as well as later rows.
+        result.map(|mut output| {
+            output.has_more |= starts_after_first_row;
+            output
+        })
+    })
 }
 pub(super) fn preflight_typed_request(project: &Path, dataset_id: &str, request: &AnalyticsRequest) -> Result<crate::Dataset> {
     validate_request(&request)?;
@@ -828,8 +863,12 @@ pub(super) fn validate_proposed_request(project: &Path, dataset_id: &str, reques
     Ok(dataset)
 }
 fn run_analytics_recorded(project: &Path, dataset_id: &str, request: AnalyticsRequest,
-    control: &AnalyticsControl, execution_id: String, link: Option<crate::investigation::AuthorizedLink>) -> Result<AnalyticsResult> {
+    control: &AnalyticsControl, execution_id: String, link: Option<crate::investigation::AuthorizedLink>,
+    expected_fingerprint: Option<&str>) -> Result<AnalyticsResult> {
     let dataset = preflight_typed_request(project, dataset_id, &request)?;
+    if expected_fingerprint.is_some_and(|fingerprint| fingerprint != dataset.fingerprint) {
+        return Err(error("file_changed", "The registered source revision changed. Inspect it again before querying."));
+    }
     let mut metadata = db(project)?;
     let (mut guard, cancelled, timed_out) = control.start(&execution_id)?;
     let deadline = Instant::now() + QUERY_DEADLINE;

@@ -1,5 +1,23 @@
 # DataForge progress
 
+## AI-native Chat Step 2
+
+### Native analytical results and inline charts
+
+Native Codex threads advertise five DataForge dynamic tools for finding registered datasets, reading a dataset schema, running a typed DuckDB query, listing conversation results and published project Session Results, and presenting an inline chart. The query takes a registered source ID and revision and uses the existing bounded rows and grouping engine. A chart takes a saved result ID and the shared versioned chart specification. Published result charts use the original execution and are hidden if the source result is released. Guarded proposals and approvals remain available through their existing workflow.
+
+The project database links native artifacts to the Chat turn, DuckDB execution, source revision, and saved query preview. A follow-up chart can reuse a saved result by ID without querying again. Streamed cards and reopened history use the same result display, Recharts renderer, and chart settings. Active-thread and turn checks, project ownership, Stop, query limits, and the native workspace approval profile still apply. Plan mode exposes read-only tool discovery and saved result metadata. The cloud disclosure covers samples and summaries returned by analytical tools.
+
+The installed Codex 0.177.3 protocol registers dynamic tools at thread creation. The first explicit send in a conversation created before Step 2 starts a tool-enabled Codex thread. Its DataForge transcript remains visible. Tool-enabled threads use the existing resume checks. [App Server dynamic tools](https://learn.chatgpt.com/docs/app-server#dynamic-tool-calls-experimental)
+
+Dataset descriptions verify the registered CSV fingerprint even when schema metadata is cached. A successful query records investigation evidence in the same transaction as the Chat artifact. Saved artifacts remain available if a later provider event cancels or fails the turn. The native chart editor follows the host's completeness rules for partial and truncated previews. The App Server dispatcher accepts omitted or null namespaces for unnamespaced tool calls.
+
+The local BigMart fixture groups `Item_Outlet_Sales` by `Outlet_Location_Type` and expects 15, 12, and 4 for Tiers 1, 2, and 3. The rendered fixture shows a streamed bar chart and a follow-up donut using the same execution. It restores edited chart settings when the conversation reopens. From `apps/desktop`, `node tests/chat-components.cjs` passed with `CHAT_FIXTURE_MODE=native-agent&native-charts,native-agent&native-charts&narrow,chart-result,chart-time,native-agent&markdown`. The checks cover both widths and legacy charts and Markdown. No live inference ran.
+
+From the repository root, `cargo test --offline --locked --manifest-path apps/desktop/src-tauri/Cargo.toml --lib conversation -- --test-threads=1` passed 134 tests with six ignored. The same command with filters `evidence::tests` and `native_bigmart_query_and_follow_up_chart_reopen_with_execution_provenance` passed three tests and one test respectively. The BigMart test also verifies published Session Result reuse and release, source revision rejection, provenance, and conversation isolation. Running the installed CLI fixture with filter `chat_mcp_launch_keeps_inherited_server_disabled` and arguments `--ignored --test-threads=1` passed. It verifies that the installed signed-out Codex CLI accepts tool-enabled thread startup. Protocol fixtures exercise dispatch and resume. Live model selection and invocation of the new tools remain unverified.
+
+From `apps/desktop`, `npm run tauri:build -- --no-bundle` rebuilt the optimized Windows executable at 49,646,592 bytes. `node tests/project-files-native.cjs --native-agent-status` passed on the packaged app with an isolated signed-out profile.
+
 ## AI-native Chat Step 1
 
 ### Native Chat composer

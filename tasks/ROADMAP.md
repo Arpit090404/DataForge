@@ -12,7 +12,7 @@
 
 Use the shipped App Server path, integrated fixtures, and release verification for each slice. Guarded Chat remains available through explicit rollback with `DATAFORGE_CODEX_CHAT_TRANSPORT=guarded-exec`. Guarded Audit and historical record access remain supported.
 
-The default Windows route implements native file and command tools, one-time permission decisions, thread resume, Ask and Plan streaming, Stop, cloud review, and provider billing. Analyst-reported live acceptance and local permission-decision verification are recorded in [progress.md](../progress.md#native-chat-default-and-markdown). Step 2 is pending.
+The default Windows route implements native file and command tools, one-time permission decisions, thread resume, Ask and Plan streaming, Stop, cloud review, and provider billing. Analyst-reported live acceptance and local permission-decision verification are recorded in [progress.md](../progress.md#native-chat-default-and-markdown). The first Step 2 slice adds bounded DuckDB results and inline interactive charts. See [progress.md](../progress.md#native-analytical-results-and-inline-charts) for the covered workflows and verification limits.
 
 ## Earlier verification
 

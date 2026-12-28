@@ -12,6 +12,7 @@ use std::{
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError, SyncSender},
+        Arc,
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -85,6 +86,44 @@ pub(crate) struct PendingPermission {
     pub(crate) receiver: Receiver<PermissionDecision>,
 }
 
+pub(crate) struct DynamicToolCall {
+    pub(crate) name: String,
+    pub(crate) arguments: Value,
+}
+
+type ToolResult = std::result::Result<Value, String>;
+
+pub(crate) struct PendingTool {
+    receiver: Receiver<ToolResult>,
+    cancel: Arc<AtomicBool>,
+}
+
+impl PendingTool {
+    pub(crate) fn spawn(run: impl FnOnce(&AtomicBool) -> ToolResult + Send + 'static) -> Option<Self> {
+        let (sender, receiver) = mpsc::sync_channel(1);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let worker_cancel = cancel.clone();
+        thread::Builder::new().name("dataforge-native-tool".into())
+            .spawn(move || { let _ = sender.send(run(&worker_cancel)); }).ok()?;
+        Some(Self { receiver, cancel })
+    }
+}
+
+impl Drop for PendingTool {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Release);
+    }
+}
+
+fn tool_response(result: ToolResult, structured: bool) -> Value {
+    match result {
+        Ok(value) if structured => json!({"success":true,"structuredContent":value}),
+        Ok(value) => json!({"success":true,"contentItems":[{"type":"inputText","text":value.to_string()}]}),
+        Err(message) if structured => json!({"success":false,"errorMessage":message}),
+        Err(message) => json!({"success":false,"contentItems":[{"type":"inputText","text":message}]}),
+    }
+}
+
 #[derive(Clone, Copy, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum PlanStatus {
@@ -98,6 +137,7 @@ pub(crate) struct PlanStep {
     pub(crate) status: PlanStatus,
 }
 pub(crate) enum RenderEvent {
+    ToolFinished,
     Started {
         turn_id: String,
     },
@@ -559,7 +599,7 @@ impl AppServer {
             ("thread/resume", completed, digest)
         } else {
             params["ephemeral"] = json!(false);
-            params["dynamicTools"] = json!([]);
+            params["dynamicTools"] = crate::conversation::native_tools::specs();
             params["allowProviderModelFallback"] = json!(false);
             ("thread/start", Vec::new(), base_digest())
         };
@@ -878,6 +918,7 @@ impl AppServer {
         plan_mode: bool,
         mut emit: impl FnMut(RenderEvent),
         mut respond: impl FnMut(&NativePermission) -> Option<PendingPermission>,
+        mut execute: impl FnMut(DynamicToolCall) -> Option<PendingTool>,
     ) -> Result<TurnOutcome> {
         if cancel.load(Ordering::Acquire) {
             return Ok(TurnOutcome::Cancelled);
@@ -890,6 +931,7 @@ impl AppServer {
             plan_mode,
             &mut emit,
             &mut respond,
+            &mut execute,
             &mut pending,
         );
         if let Some(approval) = pending {
@@ -928,6 +970,7 @@ impl AppServer {
         plan_mode: bool,
         emit: &mut impl FnMut(RenderEvent),
         respond: &mut impl FnMut(&NativePermission) -> Option<PendingPermission>,
+        execute: &mut impl FnMut(DynamicToolCall) -> Option<PendingTool>,
         pending: &mut Option<Approval>,
     ) -> Result<TurnOutcome> {
         let thread = self
@@ -990,6 +1033,8 @@ impl AppServer {
         let mut items = TurnItems::default();
         let mut queue = VecDeque::<(NativePermission, Value)>::new();
         let mut requests = Vec::new();
+        let mut tool_calls = HashSet::new();
+        let mut tool = None::<(Value, bool, PendingTool)>;
         let mut failure = None;
         for _ in 0..65_536 {
             if Instant::now() >= deadline {
@@ -997,12 +1042,28 @@ impl AppServer {
             }
             let stopping = cancel.load(Ordering::Acquire);
             if stopping && interrupt.is_none() {
+                tool = None;
                 deadline = deadline.min(Instant::now() + INTERRUPT_TIMEOUT);
                 interrupt = Some(self.begin(
                     "turn/interrupt",
                     json!({"threadId":thread_id,"turnId":turn}),
                     deadline,
                 )?);
+            }
+            if let Some((id, structured, work)) = tool.as_ref() {
+                let result = match work.receiver.try_recv() {
+                    Ok(result) => Some(result),
+                    Err(mpsc::TryRecvError::Empty) => None,
+                    Err(mpsc::TryRecvError::Disconnected) => Some(Err("DataForge could not complete the tool.".into())),
+                };
+                if let Some(result) = result {
+                    let success = result.is_ok();
+                    self.send(json!({"id":id,"result":tool_response(result, *structured)}), deadline)?;
+                    tool = None;
+                    if success {
+                        emit(RenderEvent::ToolFinished);
+                    }
+                }
             }
             if let Some(approval) = pending.as_ref() {
                 let decision = if stopping || Instant::now() >= approval.deadline {
@@ -1102,6 +1163,42 @@ impl AppServer {
                         "item/commandExecution/requestApproval"
                         | "item/fileChange/requestApproval"
                         | "item/permissions/requestApproval" => return Err(invalid()),
+                        "item/tool/call" if valid_turn => {
+                            let call_id = opaque_id(&p["callId"]).map_err(|_| invalid())?;
+                            let name = opaque_id(&p["tool"]).map_err(|_| invalid())?;
+                            let arguments = p.get("arguments").ok_or_else(invalid)?;
+                            let structured = p["supportedResultFormat"] == "structuredContent";
+                            if !tool_calls.insert(call_id.to_owned()) {
+                                return Err(invalid());
+                            }
+                            let rejection = if stopping {
+                                Some("The turn is stopping.")
+                            } else if failure.is_some() {
+                                Some("Codex reported a terminal error for this turn.")
+                            } else if tool_calls.len() > 16 {
+                                Some("This turn reached its DataForge tool limit.")
+                            } else if tool.is_some() {
+                                Some("Wait for the current DataForge tool before calling another.")
+                            } else if p.get("namespace").is_some_and(|value| !value.is_null()) || !name.starts_with("dataforge_") {
+                                Some("This tool is unavailable in DataForge.")
+                            } else if arguments.to_string().len() > 16 * 1024 {
+                                Some("DataForge tool arguments are too large.")
+                            } else if plan_mode && !crate::conversation::native_tools::read_only(name) {
+                                Some("Plan mode can inspect metadata and saved results. Use a regular turn to run or chart a query.")
+                            } else {
+                                None
+                            };
+                            let work = if rejection.is_none() {
+                                execute(DynamicToolCall { name: name.to_owned(), arguments: arguments.clone() })
+                            } else { None };
+                            if let Some(work) = work {
+                                tool = Some((frame["id"].clone(), structured, work));
+                            } else {
+                                let result = Err(rejection.unwrap_or("DataForge could not start the tool.").into());
+                                self.send(json!({"id":frame["id"],"result":tool_response(result, structured)}), deadline)?;
+                            }
+                        }
+                        "item/tool/call" => return Err(invalid()),
                         _ => self.reject_request(&frame["id"], deadline)?,
                     }
                 }
@@ -1111,6 +1208,9 @@ impl AppServer {
                             return Err(invalid());
                         }
                         if method == "turn/completed" {
+                            if tool.is_some() && p["turn"]["status"] == "completed" {
+                                return Err(invalid());
+                            }
                             if p["turn"]["status"] == "failed" && p["turn"]["error"].is_null() {
                                 if let Some(error) = failure {
                                     return Err(error);
@@ -1152,6 +1252,9 @@ impl AppServer {
                         if p["threadId"] == thread_id && valid_request_id(&p["requestId"]) =>
                     {
                         let id = &p["requestId"];
+                        if tool.as_ref().is_some_and(|(request, _, _)| request == id) {
+                            tool = None;
+                        }
                         queue.retain(|(request, _)| &request.request_id != id);
                         if pending
                             .as_ref()

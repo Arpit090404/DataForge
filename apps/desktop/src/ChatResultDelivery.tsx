@@ -56,8 +56,6 @@ export function ChatResultDelivery({ proposal, projectId, arrival, onDiscuss, on
   const [chartReady, setChartReady] = useState(false);
   const [chartBusy, setChartBusy] = useState(false);
   const [chartError, setChartError] = useState('');
-  const [draftXLabel, setDraftXLabel] = useState('');
-  const [draftYLabel, setDraftYLabel] = useState('');
   const preview = proposal.preview;
   const previewIdentity = preview ? JSON.stringify(preview) : '';
   const executionId = proposal.execution_id;
@@ -75,7 +73,6 @@ export function ChatResultDelivery({ proposal, projectId, arrival, onDiscuss, on
       if (!live) return;
       const next = saved ?? recommendChart(preview);
       setChartConfig(next);
-      setDraftXLabel(next?.x_label ?? ''); setDraftYLabel(next?.y_label ?? '');
       setChartReady(true);
     }, cause => { if (live) { setChartReady(true); setChartError(conversationError(cause)); } });
     return () => { live = false; };
@@ -140,7 +137,6 @@ export function ChatResultDelivery({ proposal, projectId, arrival, onDiscuss, on
         projectId, id: proposal.conversation_id, proposalId: proposal.id, executionId, evidenceId, config: next,
       });
       setChartConfig(saved);
-      setDraftXLabel(saved.x_label); setDraftYLabel(saved.y_label);
       if (openChart) setView('chart');
     } catch (cause) { setChartError(conversationError(cause)); }
     finally { setChartBusy(false); }
@@ -152,49 +148,13 @@ export function ChatResultDelivery({ proposal, projectId, arrival, onDiscuss, on
     {error && <p className="inline-error" role="alert">{error}</p>}
   </div>;
   const partial = preview.has_more || preview.preview_truncated;
-  const numericColumns = preview.columns.filter(column => isNumeric(column.data_type));
   return <section className="chat-result-delivery" data-arrival={arrival ? 'result' : undefined} aria-label="Analytical result">
     <div className="chat-result-heading"><span>Result preview</span><span className="text-muted-foreground">
       {preview.rows.length} shown{proposal.result_row_count != null ? ` · ${proposal.result_row_count} recorded` : ''}
     </span>{partial && <span className="chat-result-partial">Partial preview</span>}</div>
-    <Tabs value={view} onValueChange={next => {
-      if (next === 'table') setView('table');
-      else if (next === 'chart' && chartConfig) void saveChart(chartConfig);
-    }}>
-    <div className="chat-result-view-row">
-      <TabsList variant="line" aria-label="Result view">
-        <TabsTrigger value="table" aria-label="Table view">Table</TabsTrigger>
-        <TabsTrigger value="chart" aria-label="Chart view" disabled={!chartReady || !chartConfig || chartBusy}>Chart</TabsTrigger>
-      </TabsList>
-      {view === 'chart' && chartConfig && <Popover>
-        <PopoverTrigger render={<Button variant="icon" aria-label="Chart settings" title="Chart settings" disabled={chartBusy} />}>
-          <Settings2 aria-hidden="true"/>
-        </PopoverTrigger>
-        <PopoverContent className="chat-chart-settings-popover"><div className="chat-chart-settings"><PopoverTitle>Chart settings</PopoverTitle>
-          <div className="chat-chart-controls">
-        <ChoiceSelect aria-label="Chart type" size="small" items={chartKinds.map(item => ({ ...item,
-          disabled: !!validateChart(preview, { ...chartConfig, kind: item.value }) }))} value={chartConfig.kind}
-          disabled={chartBusy} onValueChange={kind => void saveChart({ ...chartConfig, kind: kind as AnalyticalChartSpec['kind'] })}/>
-        <ChoiceSelect aria-label="Category column" size="small" items={preview.columns.map(column => ({ value: column.name, label: column.name,
-          disabled: !!validateChart(preview, { ...chartConfig, category: column.name }) }))} value={chartConfig.category}
-          disabled={chartBusy} onValueChange={category => void saveChart({ ...chartConfig, category, x_label: category })}/>
-        <ChoiceSelect aria-label="Value column" size="small" items={numericColumns.map(column => ({ value: column.name, label: column.name,
-          disabled: !!validateChart(preview, { ...chartConfig, value: column.name }) }))} value={chartConfig.value}
-          disabled={chartBusy} onValueChange={value => void saveChart({ ...chartConfig, value, y_label: value })}/>
-        <label className="chat-chart-legend-toggle"><input type="checkbox" checked={chartConfig.show_legend} disabled={chartBusy}
-          onChange={event => void saveChart({ ...chartConfig, show_legend: event.target.checked })}/> Legend</label>
-          </div>
-      {chartConfig.kind !== 'donut' && <div className="chat-chart-axis-controls">
-        <label>X label <Input value={draftXLabel} maxLength={80} disabled={chartBusy} onChange={event => setDraftXLabel(event.target.value)}
-          onBlur={() => { if (draftXLabel !== chartConfig.x_label) void saveChart({ ...chartConfig, x_label: draftXLabel }); }}/></label>
-        <label>Y label <Input value={draftYLabel} maxLength={80} disabled={chartBusy} onChange={event => setDraftYLabel(event.target.value)}
-          onBlur={() => { if (draftYLabel !== chartConfig.y_label) void saveChart({ ...chartConfig, y_label: draftYLabel }); }}/></label>
-      </div>}</div></PopoverContent>
-      </Popover>}
-    </div>
-    <TabsContent value="table"><ResultTable columns={preview.columns} rows={preview.rows}/></TabsContent>
-    <TabsContent value="chart">{chartConfig && <AnalyticalChart preview={preview} config={chartConfig}/>}</TabsContent>
-    </Tabs>
+    <ChatResultView preview={preview} view={view} chartConfig={chartConfig} chartReady={chartReady}
+      chartBusy={chartBusy} onTable={() => setView('table')} onChart={() => { if (chartConfig) void saveChart(chartConfig); }}
+      onSave={next => void saveChart(next)}/>
     {chartError && <p className="inline-error" role="alert">{chartError}</p>}
     {preview.has_more && <p className="chat-result-notice">The approved operation reached its row limit. More matching rows may exist.</p>}
     {preview.preview_truncated && <p className="chat-result-notice">The saved preview omits rows, columns, or long cell values. Open the result to inspect the approved output.</p>}
@@ -233,4 +193,59 @@ export function ChatResultDelivery({ proposal, projectId, arrival, onDiscuss, on
         <Button onClick={() => setOpen(false)}>Close</Button></DialogFooter>
     </DialogContent></Dialog>
   </section>;
+}
+
+export function ChatResultView({ preview, view, chartConfig, chartReady, chartBusy, onTable, onChart, onSave,
+  validate = validateChart }: {
+  preview: ResultPreview; view: 'table' | 'chart'; chartConfig: AnalyticalChartSpec | null;
+  chartReady: boolean; chartBusy: boolean; onTable: () => void; onChart: () => void;
+  validate?: typeof validateChart;
+  onSave: (config: AnalyticalChartSpec) => void;
+}) {
+  const xLabel = chartConfig?.x_label ?? '';
+  const yLabel = chartConfig?.y_label ?? '';
+  const [draftXLabel, setDraftXLabel] = useState(xLabel);
+  const [draftYLabel, setDraftYLabel] = useState(yLabel);
+  useEffect(() => { setDraftXLabel(xLabel); setDraftYLabel(yLabel); }, [xLabel, yLabel]);
+  const numericColumns = preview.columns.filter(column => isNumeric(column.data_type));
+  return (
+    <Tabs value={view} onValueChange={next => {
+      if (next === 'table') onTable();
+      else if (next === 'chart' && chartConfig) onChart();
+    }}>
+    <div className="chat-result-view-row">
+      <TabsList variant="line" aria-label="Result view">
+        <TabsTrigger value="table" aria-label="Table view">Table</TabsTrigger>
+        <TabsTrigger value="chart" aria-label="Chart view" disabled={!chartReady || !chartConfig || chartBusy}>Chart</TabsTrigger>
+      </TabsList>
+      {view === 'chart' && chartConfig && <Popover>
+        <PopoverTrigger render={<Button variant="icon" aria-label="Chart settings" title="Chart settings" disabled={chartBusy} />}>
+          <Settings2 aria-hidden="true"/>
+        </PopoverTrigger>
+        <PopoverContent className="chat-chart-settings-popover"><div className="chat-chart-settings"><PopoverTitle>Chart settings</PopoverTitle>
+          <div className="chat-chart-controls">
+        <ChoiceSelect aria-label="Chart type" size="small" items={chartKinds.map(item => ({ ...item,
+          disabled: !!validate(preview, { ...chartConfig, kind: item.value }) }))} value={chartConfig.kind}
+          disabled={chartBusy} onValueChange={kind => onSave({ ...chartConfig, kind: kind as AnalyticalChartSpec['kind'] })}/>
+        <ChoiceSelect aria-label="Category column" size="small" items={preview.columns.map(column => ({ value: column.name, label: column.name,
+          disabled: !!validate(preview, { ...chartConfig, category: column.name }) }))} value={chartConfig.category}
+          disabled={chartBusy} onValueChange={category => onSave({ ...chartConfig, category, x_label: category })}/>
+        <ChoiceSelect aria-label="Value column" size="small" items={numericColumns.map(column => ({ value: column.name, label: column.name,
+          disabled: !!validate(preview, { ...chartConfig, value: column.name }) }))} value={chartConfig.value}
+          disabled={chartBusy} onValueChange={value => onSave({ ...chartConfig, value, y_label: value })}/>
+        <label className="chat-chart-legend-toggle"><input type="checkbox" checked={chartConfig.show_legend} disabled={chartBusy}
+          onChange={event => onSave({ ...chartConfig, show_legend: event.target.checked })}/> Legend</label>
+          </div>
+      {chartConfig.kind !== 'donut' && <div className="chat-chart-axis-controls">
+        <label>X label <Input value={draftXLabel} maxLength={80} disabled={chartBusy} onChange={event => setDraftXLabel(event.target.value)}
+          onBlur={() => { if (draftXLabel !== chartConfig.x_label) onSave({ ...chartConfig, x_label: draftXLabel }); }}/></label>
+        <label>Y label <Input value={draftYLabel} maxLength={80} disabled={chartBusy} onChange={event => setDraftYLabel(event.target.value)}
+          onBlur={() => { if (draftYLabel !== chartConfig.y_label) onSave({ ...chartConfig, y_label: draftYLabel }); }}/></label>
+      </div>}</div></PopoverContent>
+      </Popover>}
+    </div>
+    <TabsContent value="table"><ResultTable columns={preview.columns} rows={preview.rows}/></TabsContent>
+    <TabsContent value="chart">{chartConfig && <AnalyticalChart preview={preview} config={chartConfig}/>}</TabsContent>
+    </Tabs>
+  );
 }

@@ -7,12 +7,16 @@ import App from '../src/App';
 import AIProvidersSettings from '../src/AIProvidersSettings';
 import { ChatSidebar, ChatWorkspace, useChatInvestigation } from '../src/ChatWorkspace';
 import type { AnalyticalProposal } from '../src/ChatProposal';
+import type { NativeResult } from '../src/NativeChatResult';
 import type { PlanHeader, PlanState } from '../src/InvestigationPlan';
 import { contextKey, type ContextOption, type ContextSelection } from '../src/chatContext';
 import { datasetMentions, reconcileMentionDraft, visibleMentionText } from '../src/chatMentions';
 import { useConversations, type ConversationMessage, type ConversationTurn, type TraceActivity, type TraceCheckpoint } from '../src/conversations';
 
 const fixtureMode = new URLSearchParams(location.search);
+const nativeCharts = fixtureMode.has('native-charts');
+const nativeArtifacts: NativeResult[] = [];
+let finishNativeChart: (() => void) | undefined;
 const modelSelectionMode = fixtureMode.has('model-selection');
 const namingMode = fixtureMode.has('chat-naming');
 const handoffMode = fixtureMode.has('analysis-handoff');
@@ -425,7 +429,7 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
           ? [{ model: 'synthetic-alternate', display_name: 'Synthetic alternate', is_default: false,
             default_effort: 'high', supported_efforts: ['high'], guarded_efforts: ['high'] }] : [])],
       };
-      case 'list_conversations_v1': return scopedMode || namingMode || handoffMode || fixtureMode.has('mentions') || fixtureMode.has('attachments') || fixtureMode.has('result-delivery') || fixtureMode.has('chart-result') || fixtureMode.has('chart-time') || planSwitchMode ? [summary, other] : [summary];
+      case 'list_conversations_v1': return nativeCharts || scopedMode || namingMode || handoffMode || fixtureMode.has('mentions') || fixtureMode.has('attachments') || fixtureMode.has('result-delivery') || fixtureMode.has('chart-result') || fixtureMode.has('chart-time') || planSwitchMode ? [summary, other] : [summary];
       case 'rename_conversation_v1': {
         if (!namingMode || args?.id !== id) throw Error('Wrong conversation');
         namingPending = false;
@@ -440,6 +444,13 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
         return { question: handoffQuestion, ...(fixtureMode.has('handoff-unavailable') ? { notice: 'Reselect the current dataset revision in Sources.' } : {}) };
       }
       case 'list_conversation_proposals_v1': return args?.id === id ? [...proposals] : [];
+      case 'list_native_conversation_results_v1': return args?.id === id ? [...nativeArtifacts] : [];
+      case 'save_native_conversation_chart_v1': {
+        const index = nativeArtifacts.findIndex(result => result.id === args?.resultId);
+        if (args?.id !== id || index < 0 || !nativeArtifacts[index].chart) throw Error('Wrong native chart result binding');
+        nativeArtifacts[index] = { ...nativeArtifacts[index], chart: args?.config as NativeResult['chart'] };
+        return nativeArtifacts[index];
+      }
       case 'get_analytical_chart_v1': {
         if (planStepMode && (args?.proposalId === 'proposal-2' || args?.proposalId === 'proposal-3')) return null;
         if (args?.id !== id || args?.proposalId !== 'proposal-1' || args?.executionId !== 'execution-1' || args?.evidenceId !== 'evidence-1') throw Error('Wrong chart result binding');
@@ -682,7 +693,7 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
       }
       case 'start_native_conversation_turn_v1': {
         if (!fixtureMode.has('native-agent') || args?.disclosureKey !== 'fixture-cloud-key'
-          || args.effort !== 'low' || args.planMode !== true || args.automaticReloadDisabled !== undefined) {
+          || args.effort !== 'low' || args.planMode !== !nativeCharts || args.automaticReloadDisabled !== undefined) {
           throw Error('Invalid native fixture dispatch');
         }
         nativeToken = String(args.token);
@@ -693,6 +704,32 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
         emit({ kind: 'waiting' });
         emit({ kind: 'stage', stage: 'context_saved' });
         emit({ kind: 'activity', activity: { kind: 'provider_started' } });
+        if (nativeCharts) {
+          const prior = nativeArtifacts[0];
+          const expected = prior ? 'Show the same result as a donut' : 'Chart BigMart revenue by city tier';
+          if (args.text !== expected) throw Error('Unexpected native chart question');
+          const source: NativeResult = prior ?? {
+            id: 'native-query', turn_id: nativeToken, title: 'Revenue by city tier', execution_id: 'city-tier-execution',
+            dataset_id: 'dataset', dataset_name: 'BigMart_Sales.csv', source_fingerprint: 'city-tier-source-revision',
+            preview: { schema_version: 1, columns: [{ name: 'Outlet_Location_Type', data_type: 'VARCHAR' },
+              { name: 'Revenue', data_type: 'DOUBLE' }], rows: [['Tier 1', '15'], ['Tier 2', '12'], ['Tier 3', '4']],
+              preview_truncated: false, has_more: false }, chart: null,
+          };
+          if (!prior) nativeArtifacts.push(source);
+          const kind = prior ? 'donut' : 'bar';
+          nativeArtifacts.push({ ...source, id: `city-tier-${kind}`, turn_id: nativeToken,
+            title: `Revenue by city tier · ${kind}`, chart: { schema_version: 1, kind,
+              category: 'Outlet_Location_Type', value: 'Revenue', x_label: 'City tier', y_label: 'Revenue', show_legend: false } });
+          emit({ kind: 'native_results_changed' });
+          await new Promise<void>(resolve => { finishNativeChart = resolve; });
+          finishNativeChart = undefined;
+          turns = turns.map(turn => turn.id === nativeToken ? { ...turn, status: 'completed' } : turn);
+          messages.push({ id: `reply-${nativeToken}`, turn_id: nativeToken, conversation_id: id, role: 'assistant',
+            status: 'saved', sequence: messages.length + 1, schema_version: 1, created_at: now, citations: [],
+            text: 'Here is the saved BigMart result.' });
+          callback?.({ index, end: true });
+          return detail();
+        }
         if (fixtureMode.has('native-failure')) {
           const message = 'Codex stopped before confirming this turn. Check the project before sending again.';
           turns = turns.map(turn => turn.id === nativeToken ? { ...turn, status: 'outcome_unknown',
@@ -896,7 +933,7 @@ function Preview() {
     {namingMode && <ChatSidebar chat={chat} enabled visible search="" onOpen={conversations.open} errorMessage={String}/>}
     {modelSelectionMode && <button type="button" onClick={() => setProvidersOpen(true)}>Open AI Providers</button>}
     {providersOpen && <AIProvidersSettings onClose={() => setProvidersOpen(false)}/>}
-    {(scopedMode || handoffMode || lifecycleMode || planCreateMode || fixtureMode.has('mentions') || fixtureMode.has('attachments') || fixtureMode.has('persistent-context') || fixtureMode.has('persistent-race') || fixtureMode.has('result-delivery') || fixtureMode.has('chart-result') || fixtureMode.has('chart-time') || planSwitchMode) && <div>
+    {(nativeCharts || scopedMode || handoffMode || lifecycleMode || planCreateMode || fixtureMode.has('mentions') || fixtureMode.has('attachments') || fixtureMode.has('persistent-context') || fixtureMode.has('persistent-race') || fixtureMode.has('result-delivery') || fixtureMode.has('chart-result') || fixtureMode.has('chart-time') || planSwitchMode) && <div>
       <button type="button" onClick={() => conversations.open(id)}>Open first</button>
       <button type="button" onClick={() => conversations.open(other.id)}>Open second</button>
     </div>}
@@ -1096,6 +1133,38 @@ if (fixtureMode.has('verify')) {
       await waitFor('cloud disclosure control', () => button('Cloud disclosure'));
       check(!document.querySelector('[aria-label^="Conversation authorization"]'), 'Native Chat has the guarded consent controls');
       check(!button('Message mode') && !button('Sources'), 'Native Chat rendered a legacy mode or Sources control');
+      if (nativeCharts) {
+        const chart = (kind: string) => document.querySelector(`.analytical-chart[aria-label^="${kind} chart"] svg.recharts-surface`);
+        type(composer, 'Chart BigMart revenue by city tier');
+        (await waitFor('native query send', () => !button('Send to Codex')?.disabled && button('Send to Codex'))).click();
+        (await waitFor('cloud consent', () => button('Agree and send'))).click();
+        await waitFor('streamed BigMart bar chart', () => chart('bar'));
+        check(document.querySelector('[aria-label="Native analytical result"] table')?.textContent?.includes('Tier 3'),
+          'The native query table lost its city tier rows');
+        check(!document.querySelector('[data-slot="chat-analytical-proposal"]'), 'Native result required a legacy proposal');
+        finishNativeChart?.();
+        await waitFor('first turn settled', () => button('Send to Codex'));
+        type(composer, 'Show the same result as a donut');
+        (await waitFor('follow-up send', () => !button('Send to Codex')?.disabled && button('Send to Codex'))).click();
+        await waitFor('follow-up inline chart', () => chart('donut') && finishNativeChart);
+        check(!!chart('bar') && nativeArtifacts.every(result => result.execution_id === 'city-tier-execution'),
+          'The follow-up replaced or re-executed the original result');
+        finishNativeChart?.();
+        await waitFor('follow-up settled', () => button('Send to Codex'));
+        const donutCard = chart('donut')?.closest('[aria-label="Native analytical result"]');
+        (await waitFor('inline chart settings', () => donutCard?.querySelector<HTMLButtonElement>('[aria-label="Chart settings"]'))).click();
+        const legend = await waitFor('inline legend setting', () => document.querySelector<HTMLInputElement>('.chat-chart-legend-toggle input'));
+        legend.click();
+        await waitFor('saved chart edit', () => nativeArtifacts.find(result => result.chart?.kind === 'donut')?.chart?.show_legend);
+        legend.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        button('Open second')?.click();
+        await waitFor('different conversation', () => document.querySelector('#chat-title')?.textContent === other.title);
+        check(!document.querySelector('[aria-label="Native analytical result"]'), 'Native results leaked across conversations');
+        button('Open first')?.click();
+        await waitFor('saved charts reopened', () => chart('bar') && chart('donut'));
+        await waitFor('saved legend restored', () => chart('donut')?.closest('.analytical-chart')?.querySelector('.analytical-chart-legend'));
+        return;
+      }
       (await waitFor('native permissions', () => button('Default permissions'))).click();
       (await waitFor('native Plan option', () => document.querySelector<HTMLElement>('[role="menuitem"]:last-child')?.textContent?.includes('Use Plan mode')
         ? document.querySelector<HTMLElement>('[role="menuitem"]:last-child') : undefined)).click();
@@ -1115,7 +1184,8 @@ if (fixtureMode.has('verify')) {
       check(!nativeToken, 'A request was sent before acknowledging cloud inference');
       const disclosure = document.querySelector('[role="dialog"]')?.textContent;
       check(disclosure?.includes('reads elsewhere on your computer') && disclosure.includes('NTFS hardlinks') &&
-        disclosure.includes('File contents and command output'), 'Native disclosure omits tool or filesystem scope');
+        disclosure.includes('File contents, command output') && disclosure.includes('rows and summaries'),
+        'Native disclosure omits tool or filesystem scope');
       button('Agree and send')?.click();
       if (fixtureMode.has('markdown')) {
         const stream = await waitFor('streamed Markdown', () => document.querySelector('[aria-label="Streaming Codex reply"] .notebook-markdown'));
@@ -1211,7 +1281,8 @@ if (fixtureMode.has('verify')) {
         document.querySelector('[aria-label="Conversations"] button[aria-current="true"]')?.textContent?.trim() === title;
       await waitFor('untitled chat and sidebar', () => titleIs('New conversation'));
       const send = async (request: string, count: number) => {
-        const composer = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]')!;
+        const composer = await waitFor('Chat composer after transport resolution', () =>
+          document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]'));
         type(composer, request);
         (await waitFor('send', () => !button('Send to Codex')?.disabled && button('Send to Codex'))).click();
         await waitFor('review', () => document.querySelector('pre[aria-label="Message to send"]'));
