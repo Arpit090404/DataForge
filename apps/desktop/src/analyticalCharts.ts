@@ -24,7 +24,7 @@ function isOrdered(type: string) {
   return isNumeric(type) || /DATE|TIME/i.test(type);
 }
 
-export function validateChart(preview: ResultPreview, spec: AnalyticalChartSpec): string | null {
+export function validateChart(preview: ResultPreview, spec: AnalyticalChartSpec, donutLimit = 12): string | null {
   if (spec.schema_version !== 1) return 'Unsupported chart configuration.';
   if (spec.category === spec.value) return 'Choose different category and value columns.';
   if ([spec.x_label, spec.y_label].some(label => label.length > 80 || /[\u0000-\u001f]/.test(label))) {
@@ -38,10 +38,11 @@ export function validateChart(preview: ResultPreview, spec: AnalyticalChartSpec)
     return 'Line and area charts require a date, time, or numeric category.';
   }
   if (spec.kind === 'donut' && isOrdered(preview.columns[x].data_type)) return 'Donut charts require category labels.';
-  const maximum = spec.kind === 'donut' ? 12 : 80;
+  const maximum = spec.kind === 'donut' ? donutLimit : 80;
   if (!preview.rows.length || preview.rows.length > maximum ||
       ((spec.kind === 'line' || spec.kind === 'area') && preview.rows.length < 2)) {
-    return `This chart needs ${spec.kind === 'donut' ? '1–12' : spec.kind === 'line' || spec.kind === 'area' ? '2–80' : '1–80'} saved rows.`;
+    const minimum = spec.kind === 'line' || spec.kind === 'area' ? 2 : 1;
+    return `This chart needs ${minimum}–${maximum} saved rows.`;
   }
   const labels = new Set<string>();
   let positive = false;

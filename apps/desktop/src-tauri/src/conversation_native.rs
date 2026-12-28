@@ -10,7 +10,7 @@ use std::{
 };
 
 // App Server 0.177.3 registers dynamic tools only at thread creation.
-const PROFILE: &str = "native-workspace-write/on-request/3";
+const PROFILE: &str = "native-workspace-write/on-request/4";
 static IDLE: Mutex<VecDeque<Session>> = Mutex::new(VecDeque::new());
 static APPROVAL: Mutex<Option<Pending>> = Mutex::new(None);
 
@@ -112,6 +112,33 @@ fn disclosure(project: &str, identity: &ConversationIdentity) -> String {
     key.update(identity.account);
     key.update(identity.harness.as_bytes());
     format!("{:x}", key.finalize())
+}
+
+fn replacement_thread_input(conn: &Connection, id: &str, identity: &ConversationIdentity, text: &str) -> Result<String> {
+    // Only recover previously sent user text in the same conversation and account.
+    // Stored assistant output and stale local paths are never sent as recovery context.
+    let mut stmt = conn.prepare("SELECT m.body FROM conversation_messages m
+        JOIN conversation_turns t ON t.id=m.turn_id AND t.conversation_id=m.conversation_id
+        JOIN conversation_native_turns n ON n.turn_id=t.id
+        WHERE m.conversation_id=?1 AND m.role='user' AND t.status='completed'
+          AND n.native_turn_id IS NOT NULL AND n.account_digest=?2
+          AND EXISTS(SELECT 1 FROM conversation_agent_threads a
+                     WHERE a.conversation_id=?1 AND a.account_digest=?2)
+        ORDER BY m.sequence DESC LIMIT 4").map_err(|_| storage_error())?;
+    let messages = stmt.query_map(params![id, &identity.account[..]], |row| row.get::<_, String>(0))
+        .map_err(|_| storage_error())?;
+    let mut recent = Vec::new();
+    let mut bytes = 0;
+    for message in messages {
+        let display = mentions::display_history(&message.map_err(|_| storage_error())?);
+        let quoted = serde_json::to_string(&display).map_err(|_| storage_error())?;
+        bytes += quoted.len() + 1;
+        if bytes > 4096 { break; }
+        recent.push(quoted);
+    }
+    if recent.is_empty() { return Ok(text.into()); }
+    recent.reverse();
+    Ok(format!("Earlier user messages for continuity (oldest first):\n[{}]\n\nCurrent request:\n{text}", recent.join(",")))
 }
 
 pub(super) fn status(session: &super::super::grants::ProjectSession) -> AgentStatus {
@@ -368,7 +395,7 @@ pub(super) fn start(
     let conn = connected(owner.path(), owner.project_id())?;
     summary(&conn, owner.project_id(), id)?;
     ensure_capacity(&conn, id)?;
-    let wire_text = mentions::native_text(&conn, &input.text)?;
+    let mut wire_text = mentions::native_text(&conn, &input.text)?;
     if wire_text.len() > MAX_MESSAGE_BYTES {
         return Err(error(
             "conversation_message_invalid",
@@ -426,6 +453,9 @@ pub(super) fn start(
                 return Err(cloud_review_required());
             }
             let binding = anchor(&conn, id, &identity)?;
+            if binding.is_none() {
+                wire_text = replacement_thread_input(&conn, id, &identity, &wire_text)?;
+            }
             let resume = binding.as_ref().map(|item| {
                 (
                     item.thread_id.as_str(),
@@ -755,6 +785,40 @@ mod tests {
         drop(conn);
         assert_eq!(fixture.canonicalize().unwrap().parent(), Some(temp.as_path()));
         fs::remove_dir_all(&fixture).unwrap();
+    }
+
+    #[test]
+    fn conversation_agent_replacement_keeps_recent_user_intent_only_for_the_same_account() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE conversations(id TEXT PRIMARY KEY);
+            INSERT INTO conversations VALUES ('chat'),('other');
+            CREATE TABLE conversation_turns(id TEXT PRIMARY KEY,conversation_id TEXT,status TEXT);
+            CREATE TABLE conversation_messages(conversation_id TEXT,turn_id TEXT,role TEXT,sequence INTEGER,body TEXT);
+            INSERT INTO conversation_turns VALUES
+                ('city','chat','completed'),('bar','chat','completed'),('uncertain','chat','outcome_unknown'),
+                ('foreign','chat','completed'),('sibling','other','completed');
+            INSERT INTO conversation_messages VALUES
+                ('chat','city','user',1,'What are the trends based on city tier as per revenue?'),
+                ('chat','city','assistant',2,'Assistant result'),
+                ('chat','bar','user',3,'Plot a bar chart for this'),
+                ('chat','uncertain','user',4,'Uncertain request'),
+                ('chat','foreign','user',5,'Foreign account request'),
+                ('other','sibling','user',6,'Other conversation');").unwrap();
+        create_native_tables(&conn).unwrap();
+        create_agent_tables(&conn).unwrap();
+        let identity = ConversationIdentity { harness: "fixture".into(), account: [1; 32] };
+        conn.execute("INSERT INTO conversation_agent_threads VALUES ('chat','old','fixture',?1,
+            'native-workspace-write/on-request/3',1,'bar',zeroblob(32))", [&identity.account[..]]).unwrap();
+        for (id, account) in [("city", [1_u8; 32]), ("bar", [1; 32]), ("uncertain", [1; 32]),
+            ("foreign", [2; 32]), ("sibling", [1; 32])] {
+            conn.execute("INSERT INTO conversation_native_turns(turn_id,thread_id,native_turn_id,harness,account_digest,wire_digest)
+                VALUES (?1,'old',?1,'fixture',?2,zeroblob(32))", params![id, &account[..]]).unwrap();
+        }
+        assert!(anchor(&conn, "chat", &identity).unwrap().is_none());
+        let wire = replacement_thread_input(&conn, "chat", &identity, "Plot the graph").unwrap();
+        assert_eq!(wire, "Earlier user messages for continuity (oldest first):\n[\"What are the trends based on city tier as per revenue?\",\"Plot a bar chart for this\"]\n\nCurrent request:\nPlot the graph");
+        let other_account = ConversationIdentity { harness: "fixture".into(), account: [2; 32] };
+        assert_eq!(replacement_thread_input(&conn, "chat", &other_account, "Plot the graph").unwrap(), "Plot the graph");
     }
 
     #[test]

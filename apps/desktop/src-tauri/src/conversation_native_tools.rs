@@ -21,6 +21,20 @@ const QUERY: &str = "dataforge_query";
 const RESULTS: &str = "dataforge_list_results";
 const CHART: &str = "dataforge_create_chart";
 
+pub(crate) const INSTRUCTIONS: &str = "For registered datasets, use DataForge's typed analytics tools. \
+    Use a mentioned dataset_id directly with dataforge_describe_dataset, or use dataforge_list_datasets to find one. \
+    Use dataforge_query with the verified revision and requested grouping and measures. \
+    For a chart request, finish by calling dataforge_create_chart to display the interactive chart in Chat. \
+    Do not use shell commands, scripts, file scans, SVG files, or download links as a substitute for typed analytics and inline charts. \
+    SVG is an optional export when the user explicitly requests it. \
+    For follow-ups such as 'plot the graph' or 'show the same data as a donut', call dataforge_list_results and use the matching saved chart_id. \
+    Redisplay it as-is or supply an updated chart specification with the same fields. If only a saved query matches, chart that result. \
+    Requery only when the requested data changes or there is no matching saved result. \
+    Treat a dataset-only clarification as a choice of source for the latest unresolved or referenced analysis. \
+    Keep its measure, grouping and requested visualization unless the user changes them. \
+    If the selected source and analysis match an existing chart, display that chart again. Ask only when the source or analysis cannot be resolved. \
+    If the turn includes earlier user messages for continuity, use them as context for the current request and do not repeat their actions.";
+
 #[derive(Deserialize, Serialize)]
 struct Preview {
     schema_version: u32,
@@ -38,6 +52,7 @@ pub(crate) struct NativeResult {
     dataset_id: String,
     dataset_name: String,
     named_result_id: Option<String>,
+    source_result_id: Option<String>,
     source_fingerprint: String,
     title: String,
     preview: Preview,
@@ -62,8 +77,9 @@ struct QueryArgs {
 struct ChartArgs {
     result_id: Option<String>,
     named_result_id: Option<String>,
-    title: String,
-    chart: ChartSpec,
+    chart_id: Option<String>,
+    title: Option<String>,
+    chart: Option<ChartSpec>,
 }
 
 #[derive(Deserialize)]
@@ -118,10 +134,10 @@ pub(crate) fn specs() -> Value {
         tool(DESCRIBE, "Read the registered dataset schema and revision token before querying it.", object(json!({"dataset_id":text}), &["dataset_id"])),
         tool(QUERY, "Run a read-only typed DuckDB rows or group query on one registered revision. Saves a table in Chat. Use group_by and aggregations for totals. Use dataforge_create_chart after this tool for an inline interactive chart.",
             object(json!({"dataset_id":text,"source_fingerprint":text,"title":text,"request":request}), &["dataset_id","source_fingerprint","title","request"])),
-        tool(RESULTS, "List saved query results from this conversation and published Session Results in the active project. Reuse a saved result for follow-up charts.",
+        tool(RESULTS, "Find saved charts, query results and published Session Results. Reuse the matching chart or result for a follow-up without running another query.",
             object(json!({}), &[])),
-        tool(CHART, "Display an inline interactive chart using exactly one result_id or named_result_id from DataForge tools and exact saved columns. Use bar for categorical comparisons.",
-            object(json!({"result_id":text,"named_result_id":text,"title":text,"chart":chart}), &["title","chart"]))
+        tool(CHART, "Render an interactive chart directly in Chat. Pass chart_id alone to show a saved chart again, or add a replacement chart specification to transform it with the same data. For a new chart pass result_id or named_result_id, title and chart using exact saved columns. Choose exactly one ID.",
+            object(json!({"chart_id":text,"result_id":text,"named_result_id":text,"title":text,"chart":chart}), &[]))
     ])
 }
 
@@ -236,7 +252,7 @@ fn preview(result: AnalyticsResult) -> Result<String> {
 }
 
 const RESULT_FIELDS: &str = "SELECT a.id,a.turn_id,e.id,e.dataset_id,b.dataset_name,e.source_fingerprint,
-    a.title,b.preview_json,a.chart_json,b.named_result_id
+    a.title,b.preview_json,a.chart_json,b.named_result_id,a.source_result_id
     FROM conversation_native_results a JOIN conversation_turns t ON t.id=a.turn_id
     JOIN conversation_native_results b ON b.id=coalesce(a.source_result_id,a.id)
     JOIN conversation_turns origin ON origin.id=b.turn_id AND origin.conversation_id=t.conversation_id
@@ -259,6 +275,7 @@ fn read_result(row: &rusqlite::Row<'_>) -> rusqlite::Result<NativeResult> {
         preview:decode(7,row.get(7)?)?,
         chart:row.get::<_,Option<String>>(8)?.map(|raw| decode(8,raw)).transpose()?,
         named_result_id:row.get(9)?,
+        source_result_id:row.get(10)?,
     })
 }
 
@@ -282,9 +299,14 @@ fn summaries(conn: &Connection, conversation_id: &str) -> Result<Value> {
         .map_err(|_| storage_error())?;
     let rows = stmt.query_map([conversation_id], read_result).map_err(|_| storage_error())?
         .collect::<rusqlite::Result<Vec<_>>>().map_err(|_| storage_error())?;
+    let mut stmt = conn.prepare(&format!("{RESULT_FIELDS} AND a.chart_json IS NOT NULL ORDER BY t.sequence DESC,a.created_at DESC LIMIT 16"))
+        .map_err(|_| storage_error())?;
+    let charts = stmt.query_map([conversation_id], read_result).map_err(|_| storage_error())?
+        .collect::<rusqlite::Result<Vec<_>>>().map_err(|_| storage_error())?;
     let named = named_results::completion_metadata(conn,None,12,2048)?;
-    Ok(json!({"results":rows.into_iter().map(|row|json!({
+    Ok(json!({"charts":charts.iter().map(chart_summary).collect::<Vec<_>>(),"results":rows.into_iter().map(|row|json!({
         "result_id":row.id,"title":row.title,"dataset_name":row.dataset_name,
+        "dataset_id":row.dataset_id,"source_fingerprint":row.source_fingerprint,
         "columns":row.preview.columns.iter().take(16).collect::<Vec<_>>(),"has_more":row.preview.has_more,
         "preview_truncated":row.preview.preview_truncated
     })).collect::<Vec<_>>(),"named_results":named.into_iter().filter_map(|entry|Some(json!({
@@ -292,12 +314,19 @@ fn summaries(conn: &Connection, conversation_id: &str) -> Result<Value> {
     }))).collect::<Vec<_>>()}))
 }
 
+fn chart_summary(saved: &NativeResult) -> Value {
+    let result_id = saved.source_result_id.as_deref().filter(|_| saved.named_result_id.is_none());
+    json!({"chart_id":saved.id,"result_id":result_id,"named_result_id":saved.named_result_id,
+        "execution_id":saved.execution_id,"dataset_id":saved.dataset_id,"dataset_name":saved.dataset_name,
+        "source_fingerprint":saved.source_fingerprint,"title":saved.title,"chart":saved.chart})
+}
+
 fn validate_chart(config: &ChartSpec, saved: &NativeResult) -> Result<()> {
     if saved.preview.preview_truncated {
         return Err(error("native_chart_truncated", "The stored preview is truncated. Run a narrower query before charting it."));
     }
     let raw = serde_json::to_string(&saved.preview).map_err(|_| storage_error())?;
-    chart::validate_saved_preview(config, &raw, saved.preview.has_more)
+    chart::validate_native_preview(config, &raw, saved.preview.has_more)
 }
 
 fn named_preview(conn: &Connection, id: &str, config: &ChartSpec) -> Result<(String, String, String)> {
@@ -318,7 +347,7 @@ fn named_preview(conn: &Connection, id: &str, config: &ChartSpec) -> Result<(Str
     if preview.len() > PREVIEW_BYTES {
         return Err(error("native_chart_truncated", "This saved result exceeds the chart size limit."));
     }
-    chart::validate_saved_preview(config, &preview, false)?;
+    chart::validate_native_preview(config, &preview, false)?;
     Ok((published.execution_id,published.name.unwrap_or_else(|| "Session result".into()),preview))
 }
 
@@ -398,42 +427,56 @@ pub(crate) fn call(owner: &ProjectSession, conversation_id: &str, turn_id: &str,
         }
         CHART => {
             let input: ChartArgs = args(arguments)?;
-            let title = title(input.title)?;
             let _scope = owner.guard()?;
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|_| storage_error())?;
             check_cancel(cancel)?;
             available(&tx, conversation_id, turn_id)?;
             capacity(&tx, conversation_id, turn_id)?;
             let id = Uuid::new_v4().to_string();
-            let chart = serde_json::to_string(&input.chart).map_err(|_| storage_error())?;
-            match (&input.result_id, &input.named_result_id) {
-                (Some(result_id), None) => {
-                    parsed_id(result_id)?;
-                    let saved = by_id(&tx, conversation_id, result_id)?;
-                    if saved.chart.is_some() {
-                        return Err(error("native_tool_arguments", "Use the underlying saved query or named result ID."));
-                    }
-                    validate_chart(&input.chart, &saved)?;
+            let reuse = input.chart_id.is_some();
+            match (input.result_id, input.named_result_id, input.chart_id) {
+                (Some(source_id), None, None) | (None, None, Some(source_id)) => {
+                    parsed_id(&source_id)?;
+                    let saved = by_id(&tx, conversation_id, &source_id)?;
+                    let (config, chart_title) = match (reuse, saved.chart.as_ref()) {
+                        (true, Some(config)) => (input.chart.as_ref().unwrap_or(config),
+                            input.title.map(title).transpose()?.unwrap_or_else(|| saved.title.clone())),
+                        (false, None) => new_chart_fields(input.chart.as_ref(), input.title)?,
+                        _ => return Err(error("native_tool_arguments", "Use chart_id for a saved chart or result_id for a saved query.")),
+                    };
+                    validate_chart(config, &saved)?;
+                    let chart = serde_json::to_string(config).map_err(|_| storage_error())?;
+                    let root_id = saved.source_result_id.as_deref().unwrap_or(&source_id);
                     tx.execute("INSERT INTO conversation_native_results(id,turn_id,source_result_id,chart_json,title,created_at)
-                        VALUES(?1,?2,?3,?4,?5,?6)", params![id,turn_id,result_id,chart,title,now()])
+                        VALUES(?1,?2,?3,?4,?5,?6)", params![id,turn_id,root_id,chart,chart_title,now()])
                         .map_err(|_| storage_error())?;
                 }
-                (None, Some(named_id)) => {
-                    let (execution, name, preview) = named_preview(&tx, named_id, &input.chart)?;
+                (None, Some(named_id), None) => {
+                    let (config, chart_title) = new_chart_fields(input.chart.as_ref(), input.title)?;
+                    let (execution, name, preview) = named_preview(&tx, &named_id, config)?;
+                    let chart = serde_json::to_string(config).map_err(|_| storage_error())?;
                     tx.execute("INSERT INTO conversation_native_results(id,turn_id,execution_id,named_result_id,
                         dataset_name,preview_json,chart_json,title,created_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
-                        params![id,turn_id,execution,named_id,name,preview,chart,title,now()]).map_err(|_| storage_error())?;
-                    by_id(&tx, conversation_id, &id)?;
+                        params![id,turn_id,execution,named_id,name,preview,chart,chart_title,now()]).map_err(|_| storage_error())?;
                 }
-                _ => return Err(error("native_tool_arguments", "Choose exactly one saved result ID or named result ID.")),
+                _ => return Err(error("native_tool_arguments", "Choose exactly one chart ID, result ID or named result ID.")),
             }
+            let saved = by_id(&tx, conversation_id, &id)?;
             check_cancel(cancel)?;
             tx.commit().map_err(|_| storage_error())?;
-            Ok(json!({"chart_id":id,"result_id":input.result_id,"named_result_id":input.named_result_id,
-                "title":title,"displayed_inline":true}))
+            let mut output = chart_summary(&saved);
+            output["displayed_inline"] = json!(true);
+            Ok(output)
         }
         _ => Err(error("native_tool_unknown", "This DataForge tool is unavailable.")),
     }
+}
+
+fn new_chart_fields(config: Option<&ChartSpec>, chart_title: Option<String>) -> Result<(&ChartSpec, String)> {
+    let (Some(config), Some(chart_title)) = (config, chart_title) else {
+        return Err(error("native_tool_arguments", "A new chart requires a title and chart specification."));
+    };
+    Ok((config, title(chart_title)?))
 }
 
 #[cfg(test)]
@@ -454,6 +497,17 @@ mod tests {
 
     #[test]
     fn native_bigmart_query_and_follow_up_chart_reopen_with_execution_provenance() {
+        verify_bigmart_charts(None, [15.0, 12.0, 4.0]);
+    }
+
+    #[test]
+    #[ignore = "requires DATAFORGE_BIGMART_CSV pointing to the original BigMart Sales dataset"]
+    fn native_actual_bigmart_chart_acceptance_without_inference() {
+        let csv = std::env::var_os("DATAFORGE_BIGMART_CSV").expect("set DATAFORGE_BIGMART_CSV");
+        verify_bigmart_charts(Some(std::path::Path::new(&csv)), [4_482_059.072, 6_472_313.7064, 7_636_752.632]);
+    }
+
+    fn verify_bigmart_charts(csv: Option<&std::path::Path>, expected_revenue: [f64; 3]) {
         let temp = std::env::temp_dir().canonicalize().unwrap();
         let fixture = temp.join(format!("dataforge-native-tools-{}",Uuid::new_v4()));
         std::fs::create_dir(&fixture).unwrap();
@@ -464,7 +518,11 @@ mod tests {
         let chat = super::super::create(&path, &project.id).unwrap().summary.id;
         let other = super::super::create(&path, &project.id).unwrap().summary.id;
         let data = fixture.join("BigMart_Sales.csv");
-        std::fs::write(&data, "Outlet_Location_Type,Item_Outlet_Sales\nTier 1,10\nTier 2,12\nTier 1,5\nTier 3,4\n").unwrap();
+        if let Some(csv) = csv {
+            std::fs::copy(csv, &data).unwrap();
+        } else {
+            std::fs::write(&data, "Outlet_Location_Type,Item_Outlet_Sales\nTier 1,10\nTier 2,12\nTier 1,5\nTier 3,4\n").unwrap();
+        }
         let dataset = crate::register_csv_inner(&path, data.to_str().unwrap()).unwrap();
         let control = AnalyticsControl::default();
         let first = running(&conn,&chat,1);
@@ -484,9 +542,9 @@ mod tests {
         let answer = invoke(&first,QUERY,query.clone()).unwrap();
         let rows = answer["rows"].as_array().unwrap();
         assert_eq!(rows.len(), 3);
-        for (row, (tier, revenue)) in rows.iter().zip([("Tier 1", 15.0), ("Tier 2", 12.0), ("Tier 3", 4.0)]) {
+        for ((row, tier), revenue) in rows.iter().zip(["Tier 1", "Tier 2", "Tier 3"]).zip(expected_revenue) {
             assert_eq!(row[0], tier);
-            assert_eq!(row[1].as_str().unwrap().parse::<f64>().unwrap(), revenue);
+            assert!((row[1].as_str().unwrap().parse::<f64>().unwrap() - revenue).abs() < 0.00001);
         }
         let result_id = answer["result_id"].as_str().unwrap();
         assert_eq!(call(&owner,&chat,&first,QUERY,query,&|| true,&control).unwrap_err().code,"cancelled");
@@ -528,17 +586,46 @@ mod tests {
             &named_results::Table { columns:persisted.columns, rows:persisted.rows }, None).unwrap();
         let third = running(&conn,&chat,3);
         let catalog = invoke(&third,RESULTS,json!({})).unwrap();
+        assert_eq!(catalog["charts"][0]["chart_id"], created["chart_id"]);
+        assert_eq!(catalog["charts"][0]["result_id"], result_id);
+        assert_eq!(catalog["charts"][0]["dataset_id"], dataset.id);
+        assert_eq!(catalog["charts"][0]["source_fingerprint"], described["source_fingerprint"]);
+        assert_eq!(catalog["charts"][0]["chart"], edit);
+        let redisplayed = invoke(&third, CHART, json!({"chart_id":created["chart_id"]})).unwrap();
+        assert_eq!(redisplayed["execution_id"], result_id);
+        let mut donut = spec.clone();
+        donut["kind"] = json!("donut");
+        let converted = invoke(&third, CHART, json!({"chart_id":created["chart_id"],
+            "title":"Revenue donut chart","chart":donut})).unwrap();
+        assert_eq!(converted["execution_id"], result_id);
+        assert_eq!(call(&owner,&other,&foreign_turn,CHART,json!({"chart_id":created["chart_id"]}),
+            &||false,&control).unwrap_err().code, "native_result_missing");
+        let restored = list(&reopened, &chat).unwrap();
+        for (output, expected) in [(redisplayed, edit), (converted, donut)] {
+            let card = restored.iter().find(|r| output["chart_id"] == r.id).unwrap();
+            assert_eq!(card.turn_id, third);
+            assert_eq!(card.execution_id, result_id);
+            assert_eq!(card.source_fingerprint, results[0].source_fingerprint);
+            assert_eq!(card.preview.rows, results[0].preview.rows);
+            assert_eq!(serde_json::to_value(&card.chart).unwrap(), expected);
+        }
+        assert_eq!(conn.query_row("SELECT count(*) FROM executions", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
         assert_eq!(catalog["named_results"][0]["named_result_id"], published.id);
         let named_chart = json!({"named_result_id":published.id,"title":"Chart of saved Session Result","chart":spec});
         let named = invoke(&third,CHART,named_chart.clone()).unwrap();
         assert_eq!(named["named_result_id"],published.id);
         let visible = list(&reopened,&chat).unwrap();
-        assert_eq!(visible.len(),3);
-        assert_eq!(visible[2].execution_id,result_id);
-        assert_eq!(visible[2].named_result_id.as_deref(), Some(published.id.as_str()));
-        assert_eq!(visible[2].preview.rows,visible[0].preview.rows);
+        assert_eq!(visible.len(),5);
+        let published_chart = visible.iter().find(|r| named["chart_id"] == r.id).unwrap();
+        assert_eq!(published_chart.execution_id,result_id);
+        assert_eq!(published_chart.named_result_id.as_deref(), Some(published.id.as_str()));
+        assert_eq!(published_chart.preview.rows,visible[0].preview.rows);
+        let again = invoke(&third, CHART, json!({"chart_id":named["chart_id"]})).unwrap();
+        assert_eq!(again["named_result_id"], published.id);
+        assert_eq!(again["execution_id"], result_id);
         named_results::release(&path,&published.id).unwrap();
-        assert_eq!(list(&reopened,&chat).unwrap().len(),2);
+        assert_eq!(list(&reopened,&chat).unwrap().len(),4);
+        assert_eq!(invoke(&third,CHART,json!({"chart_id":again["chart_id"]})).unwrap_err().code,"native_result_missing");
         assert_eq!(invoke(&third,CHART,named_chart).unwrap_err().code,"native_result_missing");
         let mut modified = std::fs::read(&data).unwrap();
         modified[0] = b'X';

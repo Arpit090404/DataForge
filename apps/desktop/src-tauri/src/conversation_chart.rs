@@ -45,7 +45,10 @@ fn ordered(data_type: &str) -> bool {
 
 fn invalid(message: &'static str) -> crate::AppError { error("invalid_chart_config", message) }
 
-fn validate(config: &ChartSpec, preview: &Preview) -> Result<()> {
+const DONUT_ROWS: usize = 12;
+const MAX_CHART_ROWS: usize = 80;
+
+fn validate_with_donut_limit(config: &ChartSpec, preview: &Preview, donut_limit: usize) -> Result<()> {
     if config.schema_version != 1 { return Err(invalid("This chart configuration version is unsupported.")); }
     if config.category == config.value { return Err(invalid("Choose different category and value columns.")); }
     if [config.x_label.as_str(), config.y_label.as_str()].iter().any(|label|
@@ -65,7 +68,7 @@ fn validate(config: &ChartSpec, preview: &Preview) -> Result<()> {
     if matches!(config.kind, ChartKind::Donut) && ordered(&preview.columns[category].data_type) {
         return Err(invalid("Donut charts require a categorical label column."));
     }
-    let max_rows = if config.kind == ChartKind::Donut { 12 } else { 80 };
+    let max_rows = if config.kind == ChartKind::Donut { donut_limit } else { MAX_CHART_ROWS };
     if !crate::chart_validation::bounded_rows(preview.rows.len(), max_rows) ||
         (matches!(config.kind, ChartKind::Line | ChartKind::Area) && preview.rows.len() < 2) {
         return Err(invalid("The pinned result has an incompatible number of chart rows."));
@@ -92,12 +95,16 @@ fn validate(config: &ChartSpec, preview: &Preview) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn validate_saved_preview(config: &ChartSpec, preview: &str, has_more: bool) -> Result<()> {
+fn validate(config: &ChartSpec, preview: &Preview) -> Result<()> {
+    validate_with_donut_limit(config, preview, DONUT_ROWS)
+}
+
+pub(super) fn validate_native_preview(config: &ChartSpec, preview: &str, has_more: bool) -> Result<()> {
     if has_more && config.kind == ChartKind::Donut {
         return Err(invalid("Donut charts require the complete result."));
     }
     let preview = serde_json::from_str(preview).map_err(|_| storage_error())?;
-    validate(config, &preview)
+    validate_with_donut_limit(config, &preview, MAX_CHART_ROWS)
 }
 
 pub(crate) fn create_tables(conn: &rusqlite::Connection) -> Result<()> {
@@ -171,6 +178,23 @@ mod tests {
     fn spec(kind: ChartKind) -> ChartSpec {
         ChartSpec { schema_version: 1, kind, category: "Item_Type".into(), value: "total_revenue".into(),
             x_label: "Item type".into(), y_label: "Revenue".into(), show_legend: true }
+    }
+
+    #[test]
+    fn native_donut_accepts_complete_item_type_groups_within_the_saved_row_bound() {
+        let mut preview = serde_json::json!({
+            "columns":[{"name":"Item_Type","data_type":"VARCHAR"},{"name":"total_revenue","data_type":"DOUBLE"}],
+            "rows":(1..=16).map(|i| [format!("Item {i}"), i.to_string()]).collect::<Vec<_>>(),
+        });
+        let donut = spec(ChartKind::Donut);
+        let raw = preview.to_string();
+        assert!(validate_native_preview(&donut, &raw, false).is_ok());
+        assert!(validate_native_preview(&donut, &raw, true).is_err());
+        assert!(validate_native_preview(&spec(ChartKind::Line), &raw, false).is_err());
+        assert!(validate_native_preview(&spec(ChartKind::Area), &raw, false).is_err());
+        assert!(validate(&donut, &serde_json::from_str(&raw).unwrap()).is_err());
+        preview["rows"] = serde_json::json!((1..=81).map(|i| [format!("Item {i}"), i.to_string()]).collect::<Vec<_>>());
+        assert!(validate_native_preview(&donut, &preview.to_string(), false).is_err());
     }
 
     #[test]

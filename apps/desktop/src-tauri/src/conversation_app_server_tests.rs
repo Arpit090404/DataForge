@@ -31,8 +31,10 @@ readline.createInterface({input:process.stdin}).on('line', line => {
     if (method === 'thread/turns/list') return reply({data:[turn('turn-1')],nextCursor:null});
     if (method === 'thread/start' || method === 'thread/resume') {
         if (params.approvalPolicy !== 'on-request' || params.approvalsReviewer !== 'user') process.exit(3);
-        if (method === 'thread/start' && !params.dynamicTools?.some(tool => tool.name === 'dataforge_create_chart')) process.exit(7);
+        if (method === 'thread/start' && !params.dynamicTools?.some(tool => tool.name === 'dataforge_create_chart' && tool.inputSchema.properties.chart_id?.type === 'string')) process.exit(7);
         if (method === 'thread/resume' && 'dynamicTools' in params) process.exit(8);
+        if (!params.developerInstructions?.includes('finish by calling dataforge_create_chart') ||
+            !params.developerInstructions.includes('Keep its measure, grouping')) process.exit(9);
         return reply({thread:{id:threadId,cwd,ephemeral:false,modelProvider:'openai',status:{type:'idle'},turns:[]},
             model:params.model,modelProvider:'openai',reasoningEffort:'low',serviceTier:'default',
             approvalPolicy:'on-request',approvalsReviewer:'user',sandbox,cwd,instructionSources:[],runtimeWorkspaceRoots:[cwd]});

@@ -15,7 +15,12 @@ import { useConversations, type ConversationMessage, type ConversationTurn, type
 
 const fixtureMode = new URLSearchParams(location.search);
 const nativeCharts = fixtureMode.has('native-charts');
+const denseNativeChart = fixtureMode.has('dense-native-chart');
+const denseCategories = ['Fruits and Vegetables', 'Snack Foods', 'Household', 'Frozen Foods', 'Dairy', 'Canned',
+  'Baking Goods', 'Health and Hygiene', 'Meat', 'Soft Drinks', 'Breads', 'Hard Drinks', 'Starchy Foods',
+  'Others', 'Breakfast', 'Seafood'];
 const nativeArtifacts: NativeResult[] = [];
+let publishNativeChart: (() => void) | undefined;
 let finishNativeChart: (() => void) | undefined;
 const modelSelectionMode = fixtureMode.has('model-selection');
 const namingMode = fixtureMode.has('chat-naming');
@@ -706,20 +711,33 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
         emit({ kind: 'activity', activity: { kind: 'provider_started' } });
         if (nativeCharts) {
           const prior = nativeArtifacts[0];
-          const expected = prior ? 'Show the same result as a donut' : 'Chart BigMart revenue by city tier';
-          if (args.text !== expected) throw Error('Unexpected native chart question');
-          const source: NativeResult = prior ?? {
+          const transform = args.text === 'Show the same result as a donut';
+          const repeat = args.text === 'Run the same query again';
+          if ((!prior && args.text !== 'Chart BigMart revenue by city tier') || (prior && !transform && !repeat)) {
+            throw Error('Unexpected native chart question');
+          }
+          const source: NativeResult = transform ? prior : {
             id: 'native-query', turn_id: nativeToken, title: 'Revenue by city tier', execution_id: 'city-tier-execution',
             dataset_id: 'dataset', dataset_name: 'BigMart_Sales.csv', source_fingerprint: 'city-tier-source-revision',
             preview: { schema_version: 1, columns: [{ name: 'Outlet_Location_Type', data_type: 'VARCHAR' },
-              { name: 'Revenue', data_type: 'DOUBLE' }], rows: [['Tier 1', '15'], ['Tier 2', '12'], ['Tier 3', '4']],
+              { name: 'Revenue', data_type: 'DOUBLE' }], rows: denseNativeChart
+                ? denseCategories.map((category, index) => [category, String(2_820_059.82 - 100_000 * index)])
+                : [['Tier 1', '15'], ['Tier 2', '12'], ['Tier 3', '4']],
               preview_truncated: false, has_more: false }, chart: null,
           };
-          if (!prior) nativeArtifacts.push(source);
-          const kind = prior ? 'donut' : 'bar';
-          nativeArtifacts.push({ ...source, id: `city-tier-${kind}`, turn_id: nativeToken,
-            title: `Revenue by city tier · ${kind}`, chart: { schema_version: 1, kind,
-              category: 'Outlet_Location_Type', value: 'Revenue', x_label: 'City tier', y_label: 'Revenue', show_legend: false } });
+          if (!transform) {
+            nativeArtifacts.push(repeat ? { ...source, id: 'native-query-repeat', execution_id: 'city-tier-repeat' } : source);
+            emit({ kind: 'native_results_changed' });
+          }
+          if (!repeat) {
+            if (!transform) await new Promise<void>(resolve => { publishNativeChart = resolve; });
+            publishNativeChart = undefined;
+            const kind = transform ? 'donut' : 'bar';
+            nativeArtifacts.push({ ...source, id: `city-tier-${kind}`, turn_id: nativeToken,
+              chart: { schema_version: 1, kind, category: 'Outlet_Location_Type', value: 'Revenue',
+                x_label: denseNativeChart ? 'Item type' : 'City tier',
+                y_label: denseNativeChart ? 'Revenue (Item_Outlet_Sales)' : 'Revenue', show_legend: false } });
+          }
           emit({ kind: 'native_results_changed' });
           await new Promise<void>(resolve => { finishNativeChart = resolve; });
           finishNativeChart = undefined;
@@ -1134,35 +1152,132 @@ if (fixtureMode.has('verify')) {
       check(!document.querySelector('[aria-label^="Conversation authorization"]'), 'Native Chat has the guarded consent controls');
       check(!button('Message mode') && !button('Sources'), 'Native Chat rendered a legacy mode or Sources control');
       if (nativeCharts) {
+        const resultSelector = '[aria-label="Native analytical result"]';
+        const results = () => [...document.querySelectorAll<HTMLElement>(resultSelector)];
         const chart = (kind: string) => document.querySelector(`.analytical-chart[aria-label^="${kind} chart"] svg.recharts-surface`);
+        const selectedView = (card: HTMLElement, view: 'Table' | 'Chart') =>
+          card.querySelector<HTMLButtonElement>(`[aria-label="${view} view"][aria-selected="true"]`);
         type(composer, 'Chart BigMart revenue by city tier');
         (await waitFor('native query send', () => !button('Send to Codex')?.disabled && button('Send to Codex'))).click();
         (await waitFor('cloud consent', () => button('Agree and send'))).click();
+        await waitFor('streamed query table', () => results()[0]?.querySelector('table') && publishNativeChart);
+        const originalCard = results()[0];
+        check(results().length === 1 && !!selectedView(originalCard, 'Table'), 'The query should render one table result');
+        let maxCards = 1;
+        const observer = new MutationObserver(() => { maxCards = Math.max(maxCards, results().length); });
+        observer.observe(document.body, { subtree: true, childList: true });
+        publishNativeChart?.();
         await waitFor('streamed BigMart bar chart', () => chart('bar'));
-        check(document.querySelector('[aria-label="Native analytical result"] table')?.textContent?.includes('Tier 3'),
-          'The native query table lost its city tier rows');
+        check(results().length === 1 && results()[0] === originalCard, 'The streamed chart appended a second result card');
+        await waitFor('chart replaces the streamed table', () => selectedView(originalCard, 'Chart') && !originalCard.querySelector('table'));
+        if (denseNativeChart) {
+          const ticks = await waitFor('BigMart axis ticks', () => {
+            const nodes = [...originalCard.querySelectorAll('.recharts-cartesian-axis-tick-value')];
+            return nodes.length > 0 && nodes;
+          });
+          const xTicks = ticks.filter(tick => denseCategories.some(category => tick.textContent === category));
+          const yTicks = ticks.filter(tick => /^[\d,.]+$/.test(tick.textContent ?? ''));
+          const yTitle = [...originalCard.querySelectorAll('text, p')].find(node => node.textContent === 'Revenue (Item_Outlet_Sales)');
+          const failures = [];
+          if (xTicks.length !== denseCategories.length || xTicks.some((tick, index) => tick.textContent !== denseCategories[index])) {
+            failures.push(`Expected 16 category labels; found ${xTicks.length}`);
+          }
+          const surface = chart('bar')!.getBoundingClientRect();
+          if (xTicks.some(tick => {
+            const bounds = tick.getBoundingClientRect();
+            return bounds.left < surface.left || bounds.right > surface.right || bounds.bottom > surface.bottom;
+          })) failures.push('A category label is clipped by the chart canvas');
+          if (!yTitle || !yTicks.length || yTicks.some(tick => {
+            const a = tick.getBoundingClientRect(), b = yTitle.getBoundingClientRect();
+            return a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+          })) failures.push('Y-axis title shares the tick labels’ space');
+          (await waitFor('dense chart settings', () => button('Chart settings'))).click();
+          (await waitFor('chart type control', () => button('Chart type'))).click();
+          const option = (label: string) => [...document.querySelectorAll<HTMLElement>('[role="option"]')]
+            .find(item => item.textContent?.trim() === label);
+          const donut = await waitFor('donut chart option', () => option('Donut'));
+          if (donut.getAttribute('aria-disabled') === 'true') failures.push('Donut is disabled for the complete 16-row result');
+          check(!failures.length, failures.join('. '));
+          check(['Line', 'Area'].every(label => option(label)?.getAttribute('aria-disabled') === 'true'),
+            'Line and Area should require an ordered category');
+          donut.click();
+          await waitFor('persisted donut of the same result', () => chart('donut') && nativeArtifacts[1]?.chart?.kind === 'donut');
+          check(results().length === 1 && results()[0] === originalCard &&
+            originalCard.querySelectorAll('.recharts-pie-sector').length === denseCategories.length,
+          'Changing chart type should preserve the result card and all categories');
+          observer.disconnect();
+          finishNativeChart?.();
+          await waitFor('dense chart turn settled', () => button('Send to Codex'));
+          button('Open second')?.click();
+          await waitFor('other conversation', () => document.querySelector('#chat-title')?.textContent === other.title);
+          button('Open first')?.click();
+          await waitFor('saved dense donut reopened', () => results().length === 1 && chart('donut'));
+          (await waitFor('restored chart settings', () => button('Chart settings'))).click();
+          (await waitFor('restored chart type control', () => button('Chart type'))).click();
+          (await waitFor('Bar chart option', () => option('Bar'))).click();
+          await waitFor('bar chart restored with all rows', () => chart('bar') && nativeArtifacts[1]?.chart?.kind === 'bar');
+          const settings = button('Chart settings');
+          settings?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+          results()[0].scrollIntoView({ block: 'start' });
+          return;
+        }
+        check(originalCard.querySelector('.chat-result-heading')?.textContent === 'Revenue by city tier3 shown',
+          'Table and chart should share one title and row count');
+        originalCard.querySelector<HTMLButtonElement>('[aria-label="Table view"]')?.click();
+        await waitFor('original table restored', () => selectedView(originalCard, 'Table') && originalCard.querySelector('table') && !chart('bar'));
+        check(originalCard.querySelector('table')?.textContent?.includes('Tier 3') && !chart('bar'),
+          'The table should replace the chart and retain the original rows');
+        originalCard.querySelector<HTMLButtonElement>('[aria-label="Chart view"]')?.click();
+        await waitFor('original chart restored', () => chart('bar'));
+        check(results().length === 1 && nativeArtifacts.filter(result => !result.chart).length === 1,
+          'Tab switching should preserve one card and one execution');
+        (await waitFor('bar chart settings', () => button('Chart settings'))).click();
+        const barLegend = await waitFor('bar legend setting', () => document.querySelector<HTMLInputElement>('.chat-chart-legend-toggle input'));
+        barLegend.click();
+        await waitFor('saved bar edit', () => nativeArtifacts.find(result => result.chart?.kind === 'bar')?.chart?.show_legend);
+        barLegend.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
         check(!document.querySelector('[data-slot="chat-analytical-proposal"]'), 'Native result required a legacy proposal');
+        originalCard.querySelector<HTMLButtonElement>('[aria-label="Table view"]')?.click();
+        await waitFor('selected table before turn completion', () => selectedView(originalCard, 'Table'));
         finishNativeChart?.();
         await waitFor('first turn settled', () => button('Send to Codex'));
+        check(results()[0] === originalCard && !!selectedView(originalCard, 'Table'),
+          'Publishing the completed turn should preserve the chosen tab');
         type(composer, 'Show the same result as a donut');
         (await waitFor('follow-up send', () => !button('Send to Codex')?.disabled && button('Send to Codex'))).click();
         await waitFor('follow-up inline chart', () => chart('donut') && finishNativeChart);
-        check(!!chart('bar') && nativeArtifacts.every(result => result.execution_id === 'city-tier-execution'),
-          'The follow-up replaced or re-executed the original result');
+        check(!chart('bar') && results()[0] === originalCard && maxCards === 1 &&
+          nativeArtifacts.every(result => result.execution_id === 'city-tier-execution'),
+          'The follow-up should update the original card without another execution');
+        observer.disconnect();
         finishNativeChart?.();
         await waitFor('follow-up settled', () => button('Send to Codex'));
         const donutCard = chart('donut')?.closest('[aria-label="Native analytical result"]');
         (await waitFor('inline chart settings', () => donutCard?.querySelector<HTMLButtonElement>('[aria-label="Chart settings"]'))).click();
         const legend = await waitFor('inline legend setting', () => document.querySelector<HTMLInputElement>('.chat-chart-legend-toggle input'));
+        check(!legend.checked, 'The new chart inherited an edit scoped to the earlier chart');
         legend.click();
         await waitFor('saved chart edit', () => nativeArtifacts.find(result => result.chart?.kind === 'donut')?.chart?.show_legend);
         legend.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        type(composer, 'Run the same query again');
+        (await waitFor('second query send', () => !button('Send to Codex')?.disabled && button('Send to Codex'))).click();
+        await waitFor('separate result with the same title', () => results().length === 2 && finishNativeChart);
+        check(results().every(card => card.querySelector('.chat-result-heading')?.textContent === 'Revenue by city tier3 shown') &&
+          !!selectedView(results()[1], 'Table'), 'Distinct executions with the same title should stay separate');
+        finishNativeChart?.();
+        await waitFor('second query settled', () => button('Send to Codex'));
         button('Open second')?.click();
         await waitFor('different conversation', () => document.querySelector('#chat-title')?.textContent === other.title);
         check(!document.querySelector('[aria-label="Native analytical result"]'), 'Native results leaked across conversations');
         button('Open first')?.click();
-        await waitFor('saved charts reopened', () => chart('bar') && chart('donut'));
+        await waitFor('saved results reopened', () => results().length === 2 && !chart('bar') && chart('donut'));
         await waitFor('saved legend restored', () => chart('donut')?.closest('.analytical-chart')?.querySelector('.analytical-chart-legend'));
+        results()[0].querySelector<HTMLButtonElement>('[aria-label="Result details"]')?.click();
+        await waitFor('shared execution and revision details', () => {
+          const details = document.querySelector('.chat-result-details')?.textContent;
+          return details?.includes('city-tier-execution') && details.includes('city-tier-source-revision');
+        });
+        button('Result details')?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
         return;
       }
       (await waitFor('native permissions', () => button('Default permissions'))).click();

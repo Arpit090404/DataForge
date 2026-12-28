@@ -33,7 +33,7 @@ export function SelectContent({ children }: { children: React.ReactNode }) {
 type Choice = { value: string; label: string; disabled?: boolean };
 
 export function ChoiceSelect({ items, value, onValueChange, disabled, placeholder, ...trigger }:
-  Pick<ComponentProps<typeof SelectTrigger>, 'id' | 'aria-label' | 'className' | 'size'> & {
+  Pick<ComponentProps<typeof SelectTrigger>, 'id' | 'aria-label' | 'aria-describedby' | 'className' | 'size'> & {
     items: Choice[]; value: string; onValueChange: (value: string) => void; disabled?: boolean; placeholder?: string;
   }) {
   return <SelectRoot items={items} value={value || null} disabled={disabled} onValueChange={next => { if (next !== null) onValueChange(next); }}>
