@@ -31,6 +31,8 @@ readline.createInterface({input:process.stdin}).on('line', line => {
     if (method === 'thread/turns/list') return reply({data:[turn('turn-1')],nextCursor:null});
     if (method === 'thread/start' || method === 'thread/resume') {
         if (params.approvalPolicy !== 'on-request' || params.approvalsReviewer !== 'user') process.exit(3);
+        if (method === 'thread/start' && !params.dynamicTools?.some(tool => tool.name === 'dataforge_create_chart')) process.exit(7);
+        if (method === 'thread/resume' && 'dynamicTools' in params) process.exit(8);
         return reply({thread:{id:threadId,cwd,ephemeral:false,modelProvider:'openai',status:{type:'idle'},turns:[]},
             model:params.model,modelProvider:'openai',reasoningEffort:'low',serviceTier:'default',
             approvalPolicy:'on-request',approvalsReviewer:'user',sandbox,cwd,instructionSources:[],runtimeWorkspaceRoots:[cwd]});
@@ -42,7 +44,7 @@ readline.createInterface({input:process.stdin}).on('line', line => {
         return reply({});
     }
     if (method === 'turn/start') {
-        active = 'turn-' + (++turns + (mode === 'resume' ? 1 : 0));
+        active = 'turn-' + (++turns + (mode === 'resume' || mode === 'analytics-resume' ? 1 : 0));
         notify('turn/started',{threadId,turn:turn(active,'inProgress')});
         reply({turn:turn(active,'inProgress')});
         if (mode === 'stop') return;
@@ -58,7 +60,14 @@ readline.createInterface({input:process.stdin}).on('line', line => {
             return done();
         }
         if (mode === 'unknown-request') {
-            return send({id:22,method:'item/tool/call',params:{...scope(),itemId:'unknown-tool'}});
+            return send({id:22,method:'item/tool/future',params:{...scope(),itemId:'unknown-tool'}});
+        }
+        if (['analytics', 'analytics-resume', 'analytics-plan', 'analytics-foreign', 'analytics-stop'].includes(mode)) {
+            return send({id:'tool-request',method:'item/tool/call',params:{
+                ...scope(),threadId:mode === 'analytics-foreign' ? 'foreign-thread' : threadId,
+                callId:'call-1',tool:'dataforge_create_chart',arguments:{result_id:'fixture-result'},
+                ...(mode === 'analytics-resume' ? {} : {supportedResultFormat:'structuredContent'})
+            }});
         }
         if (mode === 'foreign') {
             return notify('turn/completed',{threadId:'other-project',turn:turn(active)});
@@ -79,6 +88,14 @@ readline.createInterface({input:process.stdin}).on('line', line => {
     }
     if (id === 22 && error?.code === -32601 && result === undefined) {
         writeItem('answer','declined unsupported callback');
+        return done();
+    }
+    if (id === 'tool-request') {
+        if (mode === 'analytics' && (!result.success || result.structuredContent?.chart_id !== 'fixture-chart')) process.exit(9);
+        if (mode === 'analytics-resume' && (!result.success || JSON.parse(result.contentItems?.[0]?.text).chart_id !== 'fixture-chart')) process.exit(10);
+        if (mode === 'analytics-plan' && (result.success || !result.errorMessage?.includes('Plan mode'))) process.exit(11);
+        if (!['analytics','analytics-resume','analytics-plan'].includes(mode)) process.exit(12);
+        writeItem('answer','analytics fixture completed');
         return done();
     }
     if (mode === 'permission-decisions' && method === undefined && error === undefined) {
@@ -113,6 +130,7 @@ fn run(server: &mut AppServer) -> Result<TurnOutcome> {
         &AtomicBool::new(false),
         false,
         |_| {},
+        |_| None,
         |_| None,
     )
 }
@@ -159,6 +177,7 @@ fn conversation_app_server_routes_opaque_metadata_and_canonical_moderation() {
                 }
             },
             |_| None,
+            |_| None,
         )
         .unwrap();
     assert_eq!(snapshots, [""]);
@@ -204,6 +223,7 @@ fn conversation_app_server_clears_resolved_approval_without_blocking_the_reader(
             assert!(request.can_allow_once);
             wait.take()
         },
+        |_| None,
     );
     assert!(cleared);
     assert!(matches!(result, Ok(TurnOutcome::Completed{text,..}) if text == "continued"));
@@ -236,6 +256,7 @@ fn conversation_app_server_sends_only_the_current_native_permission_decision() {
             sender.send(decision).unwrap();
             Some(PendingPermission { id: id.into(), receiver })
         },
+        |_| None,
     ).unwrap();
     assert_eq!(closed, ["allow-request", "deny-request", "wider-request"]);
     assert!(matches!(outcome, TurnOutcome::Completed{text,..} if text == "permission choices verified"));
@@ -257,9 +278,62 @@ fn conversation_app_server_interrupt_settles_from_terminal_before_ack() {
                     stop.store(true, Ordering::Release);
                 }
             },
-            |_| None
+            |_| None,
+            |_| None,
         ),
         Ok(TurnOutcome::Cancelled)
     );
     assert!(stopping.input.is_none());
+}
+
+#[test]
+fn conversation_app_server_routes_native_tools_on_start_and_resume() {
+    for mode in ["analytics", "analytics-resume", "analytics-plan", "analytics-foreign"] {
+        let mut server = server(mode);
+        let resume = (mode == "analytics-resume")
+            .then(|| ("thread-fixture", "turn-1", checkpoint(base_digest(), "turn-1")));
+        server.agent_thread("fixture-model", "low", resume).unwrap();
+        let mut called = 0;
+        let outcome = server.agent_turn(
+            "thread-fixture", "synthetic", &AtomicBool::new(false), mode == "analytics-plan",
+            |_| {}, |_| None, |call| {
+                called += 1;
+                assert_eq!(call.name, "dataforge_create_chart");
+                assert_eq!(call.arguments, json!({"result_id":"fixture-result"}));
+                PendingTool::spawn(|_| Ok(json!({"chart_id":"fixture-chart"})))
+            },
+        );
+        if mode == "analytics-foreign" {
+            assert_eq!(outcome, Err(RpcError::Protocol));
+        } else {
+            assert!(matches!(outcome, Ok(TurnOutcome::Completed { text, .. }) if text == "analytics fixture completed"));
+        }
+        assert_eq!(called, usize::from(matches!(mode, "analytics" | "analytics-resume")));
+    }
+}
+
+#[test]
+fn conversation_app_server_interrupt_cancels_pending_analytics_tool() {
+    let mut server = server("analytics-stop");
+    server.agent_thread("fixture-model", "low", None).unwrap();
+    let stop = AtomicBool::new(false);
+    let (finished, receive) = mpsc::channel();
+    let outcome = server.agent_turn(
+        "thread-fixture", "synthetic", &stop, false, |_| {}, |_| None,
+        |_| {
+            let finished = finished.clone();
+            let pending = PendingTool::spawn(move |abort| {
+                let deadline = Instant::now() + Duration::from_secs(2);
+                while !abort.load(Ordering::Acquire) && Instant::now() < deadline {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                finished.send(abort.load(Ordering::Acquire)).unwrap();
+                Err("fixture stopped".into())
+            });
+            stop.store(true, Ordering::Release);
+            pending
+        },
+    );
+    assert_eq!(outcome, Ok(TurnOutcome::Cancelled));
+    assert!(receive.recv_timeout(Duration::from_secs(3)).unwrap());
 }

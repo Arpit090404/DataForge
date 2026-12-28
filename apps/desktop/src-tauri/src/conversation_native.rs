@@ -1,6 +1,6 @@
 use super::*;
 use crate::conversation_rpc::{
-    AppServer, NativePermission, NativeProviderFailure, PendingPermission, PermissionDecision,
+    AppServer, NativePermission, NativeProviderFailure, PendingPermission, PendingTool, PermissionDecision,
     ProviderRestriction, RenderEvent, RpcError, TurnOutcome,
 };
 use std::{
@@ -9,7 +9,8 @@ use std::{
     sync::{mpsc, OnceLock},
 };
 
-const PROFILE: &str = "native-workspace-write/on-request/2";
+// App Server 0.177.3 registers dynamic tools only at thread creation.
+const PROFILE: &str = "native-workspace-write/on-request/3";
 static IDLE: Mutex<VecDeque<Session>> = Mutex::new(VecDeque::new());
 static APPROVAL: Mutex<Option<Pending>> = Mutex::new(None);
 
@@ -331,6 +332,7 @@ pub(super) fn start(
     owner: &super::super::grants::ProjectSession,
     id: &str,
     input: AgentInput,
+    control: &crate::analytics::AnalyticsControl,
     mut emit: impl FnMut(Progress),
 ) -> Result<ConversationDetail> {
     production_gate()?;
@@ -486,6 +488,7 @@ pub(super) fn start(
                     emit(Progress::NativePlan { explanation, steps })
                 }
                 RenderEvent::PermissionClosed { id } => close_permission(id, &mut **emit),
+                RenderEvent::ToolFinished => emit(Progress::NativeResultsChanged),
             }
         },
         |permission| {
@@ -497,6 +500,18 @@ pub(super) fn start(
                 &cancel,
                 &mut **out.borrow_mut(),
             )
+        },
+        |call| {
+            let owner = owner.clone();
+            let conversation = id.to_owned();
+            let turn = input.token.clone();
+            let stop = cancel.clone();
+            let control = control.clone();
+            PendingTool::spawn(move |abort| {
+                let cancelled = || stop.load(Ordering::Acquire) || abort.load(Ordering::Acquire);
+                super::super::native_tools::call(&owner, &conversation, &turn, &call.name, call.arguments, &cancelled, &control)
+                    .map_err(|failure| failure.message)
+            })
         },
     );
     let remaining_approval = APPROVAL.lock().ok().and_then(|pending| {

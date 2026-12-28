@@ -102,7 +102,14 @@ fn evidence_owner(conn: &Connection, id: &str) -> Result<String> {
 pub(super) fn record(project: &Path, investigation_id: &str, execution_id: &str, result_id: Option<&str>) -> Result<Evidence> {
     let mut conn = db(project)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|_| storage_error())?;
-    editable_investigation(&tx, investigation_id)?;
+    let id = record_in_tx(&tx, project, investigation_id, execution_id, result_id)?;
+    tx.commit().map_err(|_| storage_error())?;
+    get(project, &id)
+}
+
+pub(super) fn record_in_tx(tx: &rusqlite::Transaction<'_>, project: &Path, investigation_id: &str,
+    execution_id: &str, result_id: Option<&str>) -> Result<String> {
+    editable_investigation(tx, investigation_id)?;
     let execution: Option<(Option<String>,String)> = tx.query_row("SELECT e.investigation_id,e.status FROM executions e
         JOIN project p ON p.id=e.project_id WHERE e.id=?1", [execution_id],
         |r| Ok((r.get(0)?,r.get(1)?))).optional().map_err(|_| storage_error())?;
@@ -126,7 +133,7 @@ pub(super) fn record(project: &Path, investigation_id: &str, execution_id: &str,
             .optional().map_err(|_| storage_error())?;
         if valid.is_none() { return Err(error("result_missing", "This named result does not come from the selected execution.")); }
         let handle = format!("result_{}", result_id.replace('-', ""));
-        crate::named_results::resolve(&tx, &handle)?;
+        crate::named_results::resolve(tx, &handle)?;
     }
     let count: i64 = tx.query_row("SELECT COUNT(*) FROM investigation_evidence WHERE investigation_id=?1",
         [investigation_id], |r| r.get(0)).map_err(|_| storage_error())?;
@@ -139,8 +146,7 @@ pub(super) fn record(project: &Path, investigation_id: &str, execution_id: &str,
     tx.execute("INSERT INTO investigation_evidence(id,investigation_id,execution_id,result_id,created_at)
         VALUES(?1,?2,?3,?4,?5)", params![id,investigation_id,execution_id,result_id,now()])
         .map_err(|_| storage_error())?;
-    tx.commit().map_err(|_| storage_error())?;
-    get(project, &id)
+    Ok(id)
 }
 
 pub(super) fn source_status(parameters: &serde_json::Value, dataset_id: &str, fingerprint: &str,

@@ -10,6 +10,8 @@ use crate::{db, error, investigation, now, storage_error, Result};
 pub(super) mod context;
 #[path = "conversation_provider.rs"]
 pub(super) mod provider;
+#[path = "conversation_native_tools.rs"]
+pub(crate) mod native_tools;
 #[path = "conversation_proposal.rs"]
 pub(super) mod proposal;
 #[path = "conversation_chart.rs"]
