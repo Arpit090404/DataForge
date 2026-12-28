@@ -23,7 +23,21 @@ export type NativeResult = {
 function validateNativeChart(preview: ResultPreview, config: AnalyticalChartSpec) {
   if (preview.preview_truncated) return 'Run a narrower query before charting this truncated preview.';
   if (preview.has_more && config.kind === 'donut') return 'Donut charts require the complete result.';
-  return validateChart(preview, config);
+  return validateChart(preview, config, 80);
+}
+
+function combineNativeResults(results: NativeResult[]): NativeResult[] {
+  const executions = new Map<string, NativeResult>();
+  // The host lists artifacts in turn order. Keep the first card's position and title,
+  // and use the latest chart's saved rows, provenance, and artifact ID together.
+  for (const result of results) {
+    const first = executions.get(result.execution_id);
+    if (!first) executions.set(result.execution_id, result);
+    else if (result.chart) executions.set(result.execution_id, {
+      ...result, turn_id: first.turn_id, title: first.title ?? first.dataset_name,
+    });
+  }
+  return [...executions.values()];
 }
 
 export function useNativeResults(projectId: string | undefined, id: string | undefined,
@@ -34,7 +48,7 @@ export function useNativeResults(projectId: string | undefined, id: string | und
     let current = true;
     void invoke<NativeResult[]>('list_native_conversation_results_v1', { projectId, id })
       .then(results => {
-        if (current) setState({ projectId, id, results });
+        if (current) setState({ projectId, id, results: combineNativeResults(results) });
       }, cause => {
         if (current) setState(previous => ({ projectId, id,
           results: previous?.projectId === projectId && previous.id === id ? previous.results : [],
@@ -46,25 +60,28 @@ export function useNativeResults(projectId: string | undefined, id: string | und
 }
 
 export function NativeChatResult({ result, projectId, id }: { result: NativeResult; projectId: string; id: string }) {
-  const [view, setView] = useState<'table' | 'chart'>(result.chart ? 'chart' : 'table');
-  const [edited, setEdited] = useState<AnalyticalChartSpec | null>(null);
+  const chartId = result.chart ? result.id : null;
+  const [selection, setSelection] = useState<{ chartId: string | null; view: 'table' | 'chart' }>();
+  const [edited, setEdited] = useState<{ chartId: string; chart: AnalyticalChartSpec | null }>();
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState('');
-  const chart = edited ?? result.chart;
+  const [issue, setIssue] = useState<{ chartId: string; message: string }>();
+  const chart = edited?.chartId === chartId ? edited.chart : result.chart;
+  const view = selection?.chartId === chartId ? selection.view : chart ? 'chart' : 'table';
+  const error = issue?.chartId === chartId ? issue.message : undefined;
   const partial = result.preview.has_more || result.preview.preview_truncated;
 
   async function saveChart(config: AnalyticalChartSpec) {
-    if (saving) return;
+    if (saving || !chartId) return;
     const problem = validateNativeChart(result.preview, config);
-    if (problem) { setError(problem); return; }
+    if (problem) { setIssue({ chartId, message: problem }); return; }
     setSaving(true);
-    setError('');
+    setIssue(undefined);
     try {
       const saved = await invoke<NativeResult>('save_native_conversation_chart_v1', {
-        projectId, id, resultId: result.id, config,
+        projectId, id, resultId: chartId, config,
       });
-      setEdited(saved.chart);
-    } catch (cause) { setError(conversationError(cause)); }
+      setEdited({ chartId, chart: saved.chart });
+    } catch (cause) { setIssue({ chartId, message: conversationError(cause) }); }
     finally { setSaving(false); }
   }
 
@@ -75,7 +92,8 @@ export function NativeChatResult({ result, projectId, id }: { result: NativeResu
       {partial && <span className="chat-result-partial">Partial preview</span>}
     </div>
     <ChatResultView preview={result.preview} view={view} chartConfig={chart} chartReady={!result.preview.preview_truncated} chartBusy={saving}
-      validate={validateNativeChart} onTable={() => setView('table')} onChart={() => setView('chart')} onSave={next => void saveChart(next)}/>
+      validate={validateNativeChart} onTable={() => setSelection({ chartId, view: 'table' })}
+      onChart={() => setSelection({ chartId, view: 'chart' })} onSave={next => void saveChart(next)}/>
     {error && <p className="inline-error" role="alert">{error}</p>}
     {result.preview.has_more && <p className="chat-result-notice">The query returned a partial result.</p>}
     {result.preview.preview_truncated && <p className="chat-result-notice">The saved preview omits rows, columns, or long cell values.</p>}

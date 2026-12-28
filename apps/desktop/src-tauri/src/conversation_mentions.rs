@@ -28,7 +28,7 @@ pub(super) fn resolve(conn: &Connection, project_id: &str, text: &str) -> Result
     Ok((display, resources))
 }
 
-/// Render paths only for explicit mentions in the active project's registry.
+/// Send a registered tool ID and local path for explicit dataset mentions.
 /// Keep the original tokens in the saved message for historical display.
 pub(super) fn native_text(conn: &Connection, text: &str) -> Result<String> {
     render_mentions(text, |display, id, _| {
@@ -42,7 +42,7 @@ pub(super) fn native_text(conn: &Connection, text: &str) -> Result<String> {
         if !path.is_absolute() || !path.is_file() {
             return Err(missing());
         }
-        let reference = serde_json::json!({"dataset": name, "local_path": crate::shown(path)});
+        let reference = serde_json::json!({"dataset": name, "dataset_id": id, "local_path": crate::shown(path)});
         display.push_str(&reference.to_string());
         Ok(())
     })
@@ -139,13 +139,16 @@ mod tests {
         let message = format!("Compare {} and {}", f.token(0), f.token(1));
         let wire = native_text(&conn, &message).unwrap();
         let (first, second) = wire.strip_prefix("Compare ").unwrap().split_once(" and ").unwrap();
-        for (reference, folder) in [(first, "one"), (second, "two")] {
+        for (index, (reference, folder)) in [(first, "one"), (second, "two")].into_iter().enumerate() {
             let reference: serde_json::Value = serde_json::from_str(reference).unwrap();
             assert_eq!(reference["dataset"], "Sales.csv");
+            assert_eq!(reference["dataset_id"], f.datasets[index]);
             let path = PathBuf::from(reference["local_path"].as_str().unwrap());
             assert_eq!(path, f.root.join(folder).join("Sales.csv"));
         }
         assert!(!wire.contains("west,5"));
+        let follow_up = native_text(&conn, &format!("{} for this.", f.token(1))).unwrap();
+        assert!(follow_up.ends_with(" for this."));
         assert_eq!(display_history(&message), "Compare @Sales.csv and @Sales.csv");
         assert_eq!(native_text(&conn, "Just text").unwrap(), "Just text");
 

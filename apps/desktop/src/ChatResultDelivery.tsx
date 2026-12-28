@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { Ellipsis, ExternalLink, Info, NotebookPen, Settings2 } from 'lucide-react';
 import type { AnalyticalProposal } from './ChatProposal';
@@ -208,6 +208,10 @@ export function ChatResultView({ preview, view, chartConfig, chartReady, chartBu
   const [draftYLabel, setDraftYLabel] = useState(yLabel);
   useEffect(() => { setDraftXLabel(xLabel); setDraftYLabel(yLabel); }, [xLabel, yLabel]);
   const numericColumns = preview.columns.filter(column => isNumeric(column.data_type));
+  const typeHintId = useId();
+  const typeChoices = chartConfig ? chartKinds.map(item => ({ ...item,
+    reason: validate(preview, { ...chartConfig, kind: item.value }) })) : [];
+  const typeHints = [...new Set(typeChoices.flatMap(item => item.reason ? [item.reason] : []))];
   return (
     <Tabs value={view} onValueChange={next => {
       if (next === 'table') onTable();
@@ -224,9 +228,10 @@ export function ChatResultView({ preview, view, chartConfig, chartReady, chartBu
         </PopoverTrigger>
         <PopoverContent className="chat-chart-settings-popover"><div className="chat-chart-settings"><PopoverTitle>Chart settings</PopoverTitle>
           <div className="chat-chart-controls">
-        <ChoiceSelect aria-label="Chart type" size="small" items={chartKinds.map(item => ({ ...item,
-          disabled: !!validate(preview, { ...chartConfig, kind: item.value }) }))} value={chartConfig.kind}
+        <ChoiceSelect aria-label="Chart type" aria-describedby={typeHints.length ? typeHintId : undefined}
+          size="small" items={typeChoices.map(item => ({ ...item, disabled: !!item.reason }))} value={chartConfig.kind}
           disabled={chartBusy} onValueChange={kind => onSave({ ...chartConfig, kind: kind as AnalyticalChartSpec['kind'] })}/>
+        {typeHints.length > 0 && <p id={typeHintId} className="chat-result-notice">{typeHints.join(' ')}</p>}
         <ChoiceSelect aria-label="Category column" size="small" items={preview.columns.map(column => ({ value: column.name, label: column.name,
           disabled: !!validate(preview, { ...chartConfig, category: column.name }) }))} value={chartConfig.category}
           disabled={chartBusy} onValueChange={category => onSave({ ...chartConfig, category, x_label: category })}/>
@@ -245,7 +250,7 @@ export function ChatResultView({ preview, view, chartConfig, chartReady, chartBu
       </Popover>}
     </div>
     <TabsContent value="table"><ResultTable columns={preview.columns} rows={preview.rows}/></TabsContent>
-    <TabsContent value="chart">{chartConfig && <AnalyticalChart preview={preview} config={chartConfig}/>}</TabsContent>
+    <TabsContent value="chart">{chartConfig && <AnalyticalChart preview={preview} config={chartConfig} validate={validate}/>}</TabsContent>
     </Tabs>
   );
 }

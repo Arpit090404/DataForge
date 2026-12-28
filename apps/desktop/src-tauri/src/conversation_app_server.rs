@@ -552,7 +552,8 @@ impl AppServer {
         }
         let mut params = json!({
             "cwd":crate::shown(&self.cwd),"model":model,"modelProvider":"openai","serviceTier":"default",
-            "approvalPolicy":"on-request","approvalsReviewer":"user","sandbox":"workspace-write"
+            "approvalPolicy":"on-request","approvalsReviewer":"user","sandbox":"workspace-write",
+            "developerInstructions":crate::conversation::native_tools::INSTRUCTIONS
         });
         let (method, completed, digest) = if let Some((id, last, expected)) = resume {
             let stored =

@@ -7,7 +7,7 @@ import { ChartContainer, ChartLegend, ChartLegendContent, ChartTooltip, ChartToo
 const seriesColors = ['var(--color-chart-1)', 'var(--color-chart-2)', 'var(--color-chart-3)',
   'var(--color-chart-4)', 'var(--color-chart-5)'];
 
-type ChartProps = { preview: ResultPreview; config: AnalyticalChartSpec } |
+type ChartProps = { preview: ResultPreview; config: AnalyticalChartSpec; validate?: typeof validateChart } |
   { preview: VisualizationPreview; config: NotebookVisualizationSpec };
 type PlotRow = {
   category: number | string;
@@ -38,7 +38,8 @@ export function AnalyticalChart(props: ChartProps) {
       showLegend={config.show_legend} exactTooltipValues/>;
   }
   const selected = preview as ResultPreview;
-  const problem = validateChart(selected, config);
+  const validate = ('validate' in props && props.validate) || validateChart;
+  const problem = validate(selected, config);
   if (problem) return <p className="inline-error" role="alert">{problem}</p>;
   const rows = chartRows(selected, config).map(row => ({
     category: row.category, rawCategory: row.category, rawValues: [String(row.value)], values: [row.value],
@@ -62,15 +63,19 @@ function ChartPlot({ kind, rows, numericAxis, xLabel, yLabel, seriesNames, showL
     </span>;
   }}/>}/>;
   const axis = { tickLine: false, axisLine: false, tickMargin: 8 };
+  const categoricalBars = kind === 'bar' && !numericAxis;
+  const denseCategories = categoricalBars && (rows.length > 5 || rows.some(row => row.rawCategory.length > 10));
+  const categorySlot = denseCategories ? 'var(--control-height-small)' : 'calc(2 * var(--space-8))';
   const xAxis = numericAxis
     ? <XAxis dataKey="category" type="number" domain={['dataMin', 'dataMax']} tickFormatter={formatChartNumber} {...axis}/>
-    : <XAxis dataKey="category" {...axis}/>;
-  const yAxis = <YAxis {...axis} width={48} tickFormatter={formatChartNumber}
-    label={yLabel ? { value: yLabel, angle: -90, position: 'insideLeft' } : undefined}/>;
+    : <XAxis dataKey="category" interval={categoricalBars ? 0 : undefined} {...axis}
+      height={denseCategories ? 144 : undefined} angle={denseCategories ? -60 : undefined}
+      textAnchor={denseCategories ? 'end' : undefined} tickFormatter={denseCategories ? categoryTick : undefined}/>;
+  const yAxis = <YAxis {...axis} width="auto" tickFormatter={formatChartNumber}/>;
   const grid = <CartesianGrid vertical={false}/>;
   const cartesianParts = <>{grid}{xAxis}{yAxis}{tooltip}
     {!exactTooltipValues && showLegend && <ChartLegend content={<ChartLegendContent/>}/>}</>;
-  const margin = { left: 4, right: 12, top: 8 };
+  const margin = { left: denseCategories ? 48 : 4, right: 12, top: 8 };
   const plot = kind === 'bar' ? <BarChart accessibilityLayer data={data} margin={margin}>
     {cartesianParts}{series.map(item => <Bar key={item.key} name={item.name} dataKey={item.key} fill={item.color} radius={3}/>)}
   </BarChart> : kind === 'line' ? <LineChart accessibilityLayer data={data} margin={margin}>
@@ -80,8 +85,7 @@ function ChartPlot({ kind, rows, numericAxis, xLabel, yLabel, seriesNames, showL
     {cartesianParts}{series.map(item => <Area key={item.key} name={item.name} dataKey={item.key} stroke={item.color}
       fill={item.color} fillOpacity={0.18} isAnimationActive={false}/>)}
   </AreaChart> : kind === 'scatter' ? <ScatterChart accessibilityLayer margin={margin}>
-    {grid}{xAxis}<YAxis {...axis} type="number" dataKey="point" width={48} tickFormatter={formatChartNumber}
-      label={yLabel ? { value: yLabel, angle: -90, position: 'insideLeft' } : undefined}/>
+    {grid}{xAxis}<YAxis {...axis} type="number" dataKey="point" width="auto" tickFormatter={formatChartNumber}/>
     <ChartTooltip content={<ChartTooltipContent hideLabel formatter={(value, _name, item) => {
       const row = item.payload as PlotRow & { seriesName: string; rawPoint: string } | undefined;
       return <span className="tabular-nums">{item.dataKey === 'category' ? xLabel : row?.seriesName}{' '}
@@ -98,7 +102,15 @@ function ChartPlot({ kind, rows, numericAxis, xLabel, yLabel, seriesNames, showL
     </Pie>
   </PieChart>;
   return <div className="analytical-chart" role="group" aria-label={kind + ' chart of ' + seriesNames.join(', ') + ' by ' + xLabel}>
-    <ChartContainer config={chartConfig} className="analytical-chart-canvas">{plot}</ChartContainer>
+    {kind !== 'donut' && yLabel && <p className="analytical-chart-axes analytical-chart-y-title">{yLabel}</p>}
+    <div className={categoricalBars ? 'analytical-chart-scroll' : undefined} tabIndex={categoricalBars ? 0 : undefined}
+      role={categoricalBars ? 'region' : undefined} aria-label={categoricalBars ? 'Chart plot' : undefined}>
+      <ChartContainer config={chartConfig} className="analytical-chart-canvas"
+        data-dense-categories={denseCategories || undefined}
+        style={categoricalBars ? { minWidth: `calc(${rows.length} * ${categorySlot} + 8rem)` } : undefined}>
+        {plot}
+      </ChartContainer>
+    </div>
     {kind === 'donut' && showLegend && <ul className="analytical-chart-legend">{rows.map((row, index) =>
       <li key={row.category}><span className="analytical-chart-swatch" style={{ backgroundColor: seriesColors[index % seriesColors.length] }}/>
         <span>{row.category}</span><strong>{exactTooltipValues ? row.rawValues[0] : formatChartNumber(row.values[0])}</strong></li>)}</ul>}
@@ -106,4 +118,9 @@ function ChartPlot({ kind, rows, numericAxis, xLabel, yLabel, seriesNames, showL
       <li key={item.key}><span className="analytical-chart-swatch" style={{ backgroundColor: item.color }}/>{item.name}</li>)}</ul>}
     {kind !== 'donut' && <p className="analytical-chart-axes">{xLabel}</p>}
   </div>;
+}
+
+function categoryTick(label: string) {
+  const characters = Array.from(label);
+  return characters.length > 24 ? `${characters.slice(0, 23).join('')}…` : label;
 }

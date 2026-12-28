@@ -1059,8 +1059,8 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
           <MessageScrollerViewport ref={viewport} className="chat-transcript scroll-fade-t" tabIndex={0} aria-label="Conversation messages">
             <MessageScrollerContent ref={thread} className="chat-thread">
               {timeline.map(node => {
-                if (node.kind === 'native_result') return <MessageScrollerItem key={`native-result-${node.result.id}`}
-                  messageId={`native-result-${node.result.id}`}>
+                if (node.kind === 'native_result') return <MessageScrollerItem key={`native-result-${node.result.execution_id}`}
+                  messageId={`native-result-${node.result.execution_id}`}>
                   <Message align="start" className="chat-message"><MessageContent>
                     <NativeChatResult result={node.result} projectId={active.project_id} id={active.id}/>
                   </MessageContent></Message>
@@ -1401,7 +1401,7 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
       <DialogContent>
         <DialogHeader><DialogTitle>Cloud inference with Codex</DialogTitle></DialogHeader>
         <DialogBody>
-          <p>OpenAI receives your messages and retained thread context. File contents, command output, and the rows and summaries returned by DataForge tools can also be sent to OpenAI. Your provider account manages usage and charges.</p>
+          <p>OpenAI receives your messages and retained thread context. When DataForge replaces a thread, it can include recent messages you sent from the same account. File contents, command output, and the rows and summaries returned by DataForge tools can also be sent to OpenAI. Your provider account manages usage and charges.</p>
           <p>{[native?.provider, native?.account, native?.permission_scope].filter(Boolean).join(' · ')}</p>
           {(nativeStatusError || native?.blocker) && <p className="inline-error" role="alert">{nativeStatusError || native?.blocker}</p>}
           <p>Codex starts in this project folder. Windows workspace permissions normally allow writes in the workspace and may allow reads elsewhere on your computer. NTFS hardlinks can expose another file through a workspace path. Review approval requests before allowing actions that need more access.</p>
