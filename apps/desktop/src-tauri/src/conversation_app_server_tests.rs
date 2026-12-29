@@ -21,6 +21,55 @@ const ask = (id, availableDecisions, additional = {}) => send({
         ...scope(),itemId:id,kind:'command',cwd,command:'synthetic',availableDecisions,...additional
     }
 });
+// A scripted provider exercises tool routing and thread continuity. It does not infer intent.
+const saved = {};
+const query = (groups, title, measures = [{op:'sum',column:'Item_Outlet_Sales',alias:'revenue'}]) => ({
+    tool:'dataforge_query', arguments:{dataset_id:'bigmart',source_fingerprint:'verified',title,
+        request:{kind:'group',group_by:groups,aggregations:measures,limit:80}},
+});
+const reuse = (tool, key, additional = {}) => ({tool, get arguments() {
+    if (!saved[key]) process.exit(13);
+    return {result_id:saved[key], ...additional};
+}});
+const read = key => reuse('dataforge_list_results', key, {offset:0});
+const present = key => reuse('dataforge_present_result', key);
+const tiers = ['Outlet_Location_Type'];
+const intentCases = [
+    ['What can I do to improve this revenue realistically for every tier?',
+        [{...query([...tiers,'Outlet_Type'], 'Revenue and outlet mix', [
+            {op:'sum',column:'Item_Outlet_Sales',alias:'revenue'},
+            {op:'distinct_count',column:'Outlet_Identifier',alias:'outlets'},
+        ]), save:'mix'}],
+        'Prioritize format-specific pilots. Type 1 sales per outlet are similar across tiers, so the totals reflect outlet mix and count.\n\n' +
+        '| Tier | Pilot |\n| --- | --- |\n| Tier 1 | Test grocery essentials availability |\n' +
+        '| Tier 2 | Test replenishment across comparable Type 1 outlets |\n| Tier 3 | Protect availability in the largest format |\n\n' +
+        'Compare weekly sales and in-stock rates against comparable outlet-weeks. Costs, margins and transaction periods are unavailable.'],
+    ['Which tier has the highest revenue?', [read('mix')], 'Tier 3, at 7.64M in the dataset’s units.'],
+    ['Compare all tiers.', [read('mix')],
+        '| Tier | Revenue | Outlets |\n| --- | ---: | ---: |\n| Tier 1 | 4.48M | 3 |\n| Tier 2 | 6.47M | 3 |\n| Tier 3 | 7.64M | 4 |'],
+    ['Plot revenue by tier.', [{...query(tiers, 'Revenue by tier'), save:'tiers'},
+        reuse('dataforge_create_chart', 'tiers', {title:'Revenue by tier',chart:{schema_version:1,kind:'bar',
+            category:'Outlet_Location_Type',value:'revenue',x_label:'Tier',y_label:'Revenue',show_legend:false}})],
+        'Tier 3 leads in total revenue.'],
+    ['What should we improve?', [read('mix')],
+        'Test grocery stock availability first. Compare matched outlet-weeks and collect dates and costs before assessing margin.'],
+    ['Give me a complete breakdown.', [{...query([...tiers,'Item_Type'], 'Revenue by category'), save:'category'},
+        present('mix'), present('category')], 'The two breakdowns cover outlet mix and product categories.'],
+    ['What about grocery stores?', [read('mix')],
+        'The saved outlet-format comparison includes one grocery store each in Tiers 1 and 3. Test essentials availability there before generalizing.'],
+];
+let intentStep = 0;
+function nextIntentStep() {
+    const [,steps,answer] = intentCases[turns-1];
+    const step = steps[intentStep];
+    if (!step) {
+        writeItem('answer', answer);
+        return done();
+    }
+    const id = `intent-${turns}-${intentStep}`;
+    send({id,method:'item/tool/call',params:{...scope(),callId:id,tool:step.tool,
+        arguments:step.arguments,supportedResultFormat:'structuredContent'}});
+}
 readline.createInterface({input:process.stdin}).on('line', line => {
     const {id,method,params,result,error} = JSON.parse(line);
     const reply = result => send({id,result});
@@ -35,9 +84,16 @@ readline.createInterface({input:process.stdin}).on('line', line => {
         if (method === 'thread/start' && !params.dynamicTools?.some(tool => tool.name === 'dataforge_query' &&
             tool.inputSchema.properties.presentation?.enum.includes('supporting') &&
             !tool.inputSchema.required.includes('presentation'))) process.exit(7);
+        if (method === 'thread/start' && !params.dynamicTools?.some(tool => tool.name === 'dataforge_present_result' &&
+            tool.inputSchema.required.includes('result_id'))) process.exit(7);
+        if (method === 'thread/start' && !params.dynamicTools?.some(tool => tool.name === 'dataforge_list_results' &&
+            tool.inputSchema.properties.result_id?.type === 'string' &&
+            tool.inputSchema.properties.offset?.type === 'integer' &&
+            !tool.inputSchema.required.includes('result_id'))) process.exit(7);
         if (method === 'thread/resume' && 'dynamicTools' in params) process.exit(8);
-        if (!['dataforge_create_chart', 'retain its measure, grouping', 'Answer simple questions directly',
-              'separate mix and scale from performance', 'Use currency only when established', 'intermediate evidence']
+        if (!['dataforge_create_chart', 'dataforge_present_result', 'Explicit user requests take precedence',
+              'retain its measure, grouping and objective', 'Answer simple questions directly',
+              'separate mix and scale from performance', 'Use currency only when established']
             .every(clause => params.developerInstructions?.includes(clause))) process.exit(9);
         return reply({thread:{id:threadId,cwd,ephemeral:false,modelProvider:'openai',status:{type:'idle'},turns:[]},
             model:params.model,modelProvider:'openai',reasoningEffort:'low',serviceTier:'default',
@@ -53,6 +109,12 @@ readline.createInterface({input:process.stdin}).on('line', line => {
         active = 'turn-' + (++turns + (mode === 'resume' || mode === 'analytics-resume' ? 1 : 0));
         notify('turn/started',{threadId,turn:turn(active,'inProgress')});
         reply({turn:turn(active,'inProgress')});
+        if (mode === 'intent-sequence') {
+            if (params.threadId !== threadId || params.input?.length !== 1 ||
+                params.input[0].text !== intentCases[turns-1]?.[0]) process.exit(14);
+            intentStep = 0;
+            return nextIntentStep();
+        }
         if (mode === 'stop') return;
         if (mode === 'permission-decisions') {
             return ask('allow-request', ['accept','acceptForSession','decline']);
@@ -103,6 +165,15 @@ readline.createInterface({input:process.stdin}).on('line', line => {
         if (!['analytics','analytics-resume','analytics-plan'].includes(mode)) process.exit(12);
         writeItem('answer','analytics fixture completed');
         return done();
+    }
+    if (mode === 'intent-sequence' && id === `intent-${turns}-${intentStep}`) {
+        const step = intentCases[turns-1][1][intentStep++];
+        if (!result?.success) process.exit(15);
+        if (step.save) {
+            if (!result.structuredContent?.result_id) process.exit(16);
+            saved[step.save] = result.structuredContent.result_id;
+        }
+        return nextIntentStep();
     }
     if (mode === 'permission-decisions' && method === undefined && error === undefined) {
         const decision = (expected) => result?.decision === expected && Object.keys(result).length === 1;
@@ -315,6 +386,101 @@ fn conversation_app_server_routes_native_tools_on_start_and_resume() {
             assert!(matches!(outcome, Ok(TurnOutcome::Completed { text, .. }) if text == "analytics fixture completed"));
         }
         assert_eq!(called, usize::from(matches!(mode, "analytics" | "analytics-resume")));
+    }
+}
+
+#[test]
+fn conversation_app_server_replays_bigmart_intents_without_inference() {
+    const QUERY: &str = "dataforge_query";
+    const READ: &str = "dataforge_list_results";
+    const CHART: &str = "dataforge_create_chart";
+    const PRESENT: &str = "dataforge_present_result";
+    let cases: [(&str, &[&str]); 7] = [
+        ("What can I do to improve this revenue realistically for every tier?", &[QUERY]),
+        ("Which tier has the highest revenue?", &[READ]),
+        ("Compare all tiers.", &[READ]),
+        ("Plot revenue by tier.", &[QUERY, CHART]),
+        ("What should we improve?", &[READ]),
+        ("Give me a complete breakdown.", &[QUERY, PRESENT, PRESENT]),
+        ("What about grocery stores?", &[READ]),
+    ];
+    let mut server = server("intent-sequence");
+    server.agent_thread("fixture-model", "low", None).unwrap();
+    let mix_rows = json!([
+        ["Tier 1", "Grocery Store", "180000", "1"],
+        ["Tier 1", "Supermarket Type1", "4300000", "2"],
+        ["Tier 2", "Supermarket Type1", "6470000", "3"],
+        ["Tier 3", "Grocery Store", "190000", "1"],
+        ["Tier 3", "Supermarket Type1", "2140000", "1"],
+        ["Tier 3", "Supermarket Type2", "1860000", "1"],
+        ["Tier 3", "Supermarket Type3", "3450000", "1"],
+    ]);
+
+    for (index, (question, expected_tools)) in cases.into_iter().enumerate() {
+        let mut called = Vec::new();
+        let outcome = server.agent_turn(
+            "thread-fixture", question, &AtomicBool::new(false), false,
+            |_| {}, |_| None, |call| {
+                let position = called.len();
+                let response = match call.name.as_str() {
+                    QUERY => {
+                        assert!(call.arguments.get("presentation").is_none());
+                        let request = &call.arguments["request"];
+                        let (id, grouping) = match index {
+                            0 => {
+                                assert_eq!(request["aggregations"][1]["op"], "distinct_count");
+                                assert_eq!(request["aggregations"][1]["column"], "Outlet_Identifier");
+                                ("saved-mix", json!(["Outlet_Location_Type", "Outlet_Type"]))
+                            }
+                            3 => ("saved-tiers", json!(["Outlet_Location_Type"])),
+                            5 => ("saved-categories", json!(["Outlet_Location_Type", "Item_Type"])),
+                            _ => panic!("unexpected new query for {question}"),
+                        };
+                        assert_eq!(request["group_by"], grouping);
+                        assert_eq!(request["aggregations"][0]["column"], "Item_Outlet_Sales");
+                        let mut response = json!({"result_id":id,"presentation":"supporting"});
+                        if id == "saved-mix" { response["rows"] = mix_rows.clone(); }
+                        response
+                    }
+                    READ => {
+                        assert_eq!(call.arguments, json!({"result_id":"saved-mix","offset":0}));
+                        json!({"result_id":"saved-mix","rows":mix_rows})
+                    }
+                    CHART => {
+                        assert_eq!(call.arguments["result_id"], "saved-tiers");
+                        assert_eq!(call.arguments["chart"]["category"], "Outlet_Location_Type");
+                        json!({"chart_id":"saved-bar"})
+                    }
+                    PRESENT => {
+                        let id = if position == 1 { "saved-mix" } else { "saved-categories" };
+                        assert_eq!(call.arguments, json!({"result_id":id}));
+                        json!({"result_id":id,"presentation":"inline"})
+                    }
+                    _ => panic!("unexpected tool: {}", call.name),
+                };
+                called.push(call.name);
+                PendingTool::spawn(move |_| Ok(response))
+            },
+        );
+        let TurnOutcome::Completed { turn_id, text, .. } = outcome.unwrap() else {
+            panic!("scripted turn did not complete: {question}");
+        };
+        assert_eq!(turn_id, format!("turn-{}", index + 1));
+        assert_eq!(called, expected_tools, "{question}");
+        match index {
+            0 => {
+                assert!(text.starts_with("Prioritize format-specific pilots") && text.contains("outlet mix and count"));
+                assert!(text.contains("weekly sales and in-stock rates") && text.contains("Costs, margins and transaction periods"));
+                assert_eq!(text.lines().filter(|line| line.starts_with('|')).count(), 5);
+            }
+            1 => assert!(text.contains("Tier 3") && text.lines().count() == 1 && !text.contains('|')),
+            2 => assert_eq!(text.lines().filter(|line| line.starts_with('|')).count(), 5),
+            3 => assert!(!text.contains('|')),
+            4 => assert!(text.contains("matched outlet-weeks")),
+            5 => assert!(text.contains("outlet mix and product categories")),
+            6 => assert!(text.contains("Tiers 1 and 3")),
+            _ => unreachable!(),
+        }
     }
 }
 

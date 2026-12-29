@@ -753,7 +753,7 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
               { name: 'Revenue', data_type: 'DOUBLE' }], rows: denseNativeChart
                 ? denseCategories.map((category, index) => [category, String(2_820_059.82 - 100_000 * index)])
                 : [['Tier 1', '15'], ['Tier 2', '12'], ['Tier 3', '4']],
-              preview_truncated: false, has_more: false }, chart: null,
+              preview_truncated: false, has_more: false, presentation: denseNativeChart ? 'supporting' : undefined }, chart: null,
           };
           if (!transform) {
             nativeArtifacts.push(repeat ? { ...source, id: 'native-query-repeat', execution_id: 'city-tier-repeat' } : source);
@@ -1230,15 +1230,24 @@ if (fixtureMode.has('verify')) {
         type(composer, 'Chart BigMart revenue by city tier');
         (await waitFor('native query send', () => !button('Send to Codex')?.disabled && button('Send to Codex'))).click();
         (await waitFor('cloud consent', () => button('Agree and send'))).click();
-        await waitFor('streamed query table', () => results()[0]?.querySelector('table') && publishNativeChart);
-        const originalCard = results()[0];
-        check(results().length === 1 && !!selectedView(originalCard, 'Table'), 'The query should render one table result');
+        const supportingResults = () => [...document.querySelectorAll('button')].find(item => item.textContent?.trim() === 'Supporting results (1)');
+        let streamedCard: HTMLElement | undefined;
+        if (denseNativeChart) {
+          await waitFor('saved supporting query before chart', () => supportingResults() && publishNativeChart);
+          check(results().length === 0, 'The chart query should not add an inline table before the chart arrives');
+        } else {
+          await waitFor('streamed query table', () => results()[0]?.querySelector('table') && publishNativeChart);
+          streamedCard = results()[0];
+          check(results().length === 1 && !!selectedView(streamedCard, 'Table'), 'An explicit inline query should render one table result');
+        }
         let maxCards = 1;
         const observer = new MutationObserver(() => { maxCards = Math.max(maxCards, results().length); });
         observer.observe(document.body, { subtree: true, childList: true });
         publishNativeChart?.();
         await waitFor('streamed BigMart bar chart', () => chart('bar'));
-        check(results().length === 1 && results()[0] === originalCard, 'The streamed chart appended a second result card');
+        const originalCard = results()[0];
+        check(results().length === 1 && (!streamedCard || originalCard === streamedCard) && !supportingResults(),
+          'The chart should replace the query presentation without another card');
         await waitFor('chart replaces the streamed table', () => selectedView(originalCard, 'Chart') && !originalCard.querySelector('table'));
         if (denseNativeChart) {
           const ticks = await waitFor('BigMart axis ticks', () => {

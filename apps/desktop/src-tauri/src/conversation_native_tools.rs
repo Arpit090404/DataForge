@@ -20,23 +20,30 @@ const DATASETS: &str = "dataforge_list_datasets";
 const DESCRIBE: &str = "dataforge_describe_dataset";
 const QUERY: &str = "dataforge_query";
 const RESULTS: &str = "dataforge_list_results";
+const PRESENT: &str = "dataforge_present_result";
 const CHART: &str = "dataforge_create_chart";
 
-pub(crate) const INSTRUCTIONS: &str = "Use DataForge's typed analytics for registered data. Describe a mentioned dataset_id directly, or list datasets to find one. \
-    Query its verified revision. For requested charts, use dataforge_create_chart for inline interactive output. \
-    Keep registered analysis on that typed path. Use SVG and file links only for an explicitly requested export.\n\n\
-    For follow-ups, find and reuse matching saved executions and charts through dataforge_list_results. Redisplay the chart or change its specification against the same data. \
-    A dataset-only clarification changes the source for the referenced analysis; retain its measure, grouping and visualization unless the user changes them. \
-    Treat earlier user messages supplied for continuity as context without repeating their actions. Clarify genuine ambiguity.\n\n\
-    Use the fewest queries that answer the question. Combine measures and compatible grouping dimensions in one query. \
-    Publish results inline when they add distinct value; when the query tool offers supporting presentation, use it for intermediate evidence. \
-    Treat tool_rows_omitted as a limit on what you received, separate from has_more or preview_truncated on the saved result.\n\n\
-    Lead with the business takeaway and why it matters. Answer simple questions directly. For interpretation or advice, highlight the strongest findings, \
-    use one concise comparison table when useful, and use charts for meaningful comparisons or trends. Avoid repeating the same figures in several displays. \
-    Give practical, prioritized actions and how to measure them against a baseline. Separate observed facts from interpretation and recommendations, and label proposed tests as hypotheses. \
+pub(crate) const INSTRUCTIONS: &str = "Infer the deliverable from the current request and earlier turns. Explicit user requests take precedence. \
+    A dataset mention identifies the source; retain its measure, grouping and objective unless the user changes them. \
+    Use earlier messages supplied for continuity as context without repeating their actions. Clarify only gaps that materially change the answer; otherwise state any consequential assumption.\n\n\
+    Use DataForge's typed tools for registered data. Describe the mentioned dataset_id or find one in the dataset list. Query its verified revision. \
+    Reuse matching saved results and charts through dataforge_list_results, including saved rows when available, before querying again. \
+    Combine compatible measures and groups. Keep working queries as supporting evidence and synthesize before deciding what to display. \
+    tool_rows_omitted describes the tool reply; has_more and preview_truncated describe the saved result.\n\n\
+    Answer simple questions directly in prose. For comparisons, use one compact table when it helps; a chart should reveal an additional meaningful pattern. \
+    For a visualization request, show the requested inline chart through dataforge_create_chart and add a short interpretation. \
+    Reuse the saved chart or change its specification against the same data. Export SVG or files only on request. \
+    For recommendations, lead with the takeaway and prioritize practical actions, measurement against a baseline, and material limitations. \
+    Include a comparison only when it helps the decision. In exploration, investigate as needed and surface the strongest findings. \
+    Detailed reports can use several displays when requested or independently useful.\n\n\
+    Default to at most one primary analytical artifact, and use none when prose suffices. \
+    Before showing a saved table with dataforge_present_result when available, check whether it is needed, adds information, is the clearest form, or could be consolidated or reused. \
+    Use either a Markdown table or a structured result for the same data. Keep the chart's built-in Table tab as its companion view. \
+    Saved supporting results remain available with provenance.\n\n\
     Compare like with like: separate mix and scale from performance, and keep claims at the level measured. \
-    Limit causal, growth, and profit claims to the evidence. Use currency only when established. \
-    Identify missing costs, margins, time periods, or other gaps that affect conclusions, and say which metrics would need to be collected.";
+    Distinguish observations, interpretations, hypotheses and recommendations. Round to useful precision and omit redundant metrics. \
+    Tie actions to evidence and describe experiments without inventing causal effects or promising gains. \
+    Use currency only when established. Mention missing costs, margins, time periods or other gaps that affect the decision.";
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -48,6 +55,7 @@ enum Presentation {
 
 impl Presentation {
     fn is_inline(&self) -> bool { *self == Self::Inline }
+    fn supporting() -> Self { Self::Supporting }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -89,9 +97,17 @@ struct QueryArgs {
     source_fingerprint: String,
     title: String,
     request: AnalyticsRequest,
-    #[serde(default)]
+    #[serde(default = "Presentation::supporting")]
     presentation: Presentation,
 }
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SavedResultArgs { result_id: String }
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ResultsArgs { result_id: Option<String>, offset: Option<usize> }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -153,12 +169,14 @@ pub(crate) fn specs() -> Value {
     json!([
         tool(DATASETS, "List the active project's registered datasets. Use DataForge tools for analytical results and inline charts.", object(json!({}), &[])),
         tool(DESCRIBE, "Read the registered dataset schema and revision token before querying it.", object(json!({"dataset_id":text}), &["dataset_id"])),
-        tool(QUERY, "Run read-only typed DuckDB rows or grouped summaries on one registered revision. Combine totals, distinct counts, and other measures in one grouped query when useful. Every result is saved with provenance. Set presentation to 'supporting' for expandable intermediate evidence; inline is the default for useful results. Use dataforge_create_chart for an interactive chart.",
+        tool(QUERY, "Run bounded DuckDB rows or grouped summaries on one registered revision. Combine compatible measures. Saves the result and provenance as expandable supporting evidence by default. Decide what to display after analysis. Request inline here only when a structured table is already the intended deliverable.",
             object(json!({"dataset_id":text,"source_fingerprint":text,"title":text,"request":request,
                 "presentation":{"enum":["inline","supporting"]}}), &["dataset_id","source_fingerprint","title","request"])),
-        tool(RESULTS, "Find saved charts, query results and published Session Results. Reuse the matching chart or result for a follow-up without running another query.",
-            object(json!({}), &[])),
-        tool(CHART, "Render an interactive chart directly in Chat. Pass chart_id alone to show a saved chart again, or add a replacement chart specification to transform it with the same data. For a new chart pass result_id or named_result_id, title and chart using exact saved columns. Choose exactly one ID.",
+        tool(RESULTS, "With no arguments, find saved query results, charts and published Session Results. Pass a conversation result_id to read a bounded page of saved rows. Follow next_offset when present. oversized_row_omitted identifies a row that remains in the saved result but could not fit the tool reply. Reads do not query DuckDB or publish a card.",
+            object(json!({"result_id":text,"offset":{"type":"integer","minimum":0,"maximum":80}}), &[])),
+        tool(PRESENT, "Show an existing saved query as an inline table when it adds distinct value. Reuses its card, exact saved rows and provenance. If the result already has an inline chart, its Table tab shows the rows.",
+            object(json!({"result_id":text}), &["result_id"])),
+        tool(CHART, "Show an inline interactive chart when requested or independently useful. The chart's Table tab already shows its data. Pass chart_id alone to redisplay or add a replacement chart specification to transform it. For a new chart, pass result_id or named_result_id with title and chart using exact saved columns. Choose exactly one ID.",
             object(json!({"chart_id":text,"result_id":text,"named_result_id":text,"title":text,"chart":chart}), &[]))
     ])
 }
@@ -316,6 +334,34 @@ fn by_id(conn: &Connection, conversation_id: &str, id: &str) -> Result<NativeRes
         .optional().map_err(|_| storage_error())?.ok_or_else(|| error("native_result_missing", "That saved result is unavailable in this conversation."))
 }
 
+fn saved_query(conn: &Connection, conversation_id: &str, id: &str) -> Result<NativeResult> {
+    parsed_id(id)?;
+    let saved = by_id(conn, conversation_id, id)?;
+    if saved.chart.is_some() {
+        return Err(error("native_tool_arguments", "Use the saved query result_id from the result catalog."));
+    }
+    Ok(saved)
+}
+
+fn result_page(result: &NativeResult, offset: usize) -> Value {
+    let mut bytes = 0;
+    let rows = result.preview.rows.iter().skip(offset).take(8).take_while(|row| {
+        bytes += serde_json::to_string(row).map_or(6145, |raw| raw.len());
+        bytes <= 6144
+    }).collect::<Vec<_>>();
+    let saved_row_count = result.preview.rows.len();
+    let oversized = rows.is_empty() && offset < saved_row_count;
+    let end = offset + if oversized { 1 } else { rows.len() };
+    let next_offset = (end < saved_row_count).then_some(end);
+    json!({"result_id":result.id,"execution_id":result.execution_id,"title":result.title,
+        "dataset_id":result.dataset_id,"source_fingerprint":result.source_fingerprint,
+        "columns":result.preview.columns,"rows":rows,"offset":offset,"next_offset":next_offset,
+        "oversized_row_omitted":oversized.then_some(offset),
+        "has_more":result.preview.has_more,"preview_truncated":result.preview.preview_truncated,
+        "presentation":result.preview.presentation,"saved_row_count":saved_row_count,
+        "tool_rows_omitted":saved_row_count-rows.len()})
+}
+
 pub(crate) fn list(owner: &ProjectSession, conversation_id: &str) -> Result<Vec<NativeResult>> {
     let _scope = owner.guard()?;
     let conn = owner_conn(owner, conversation_id)?;
@@ -337,7 +383,7 @@ fn summaries(conn: &Connection, conversation_id: &str) -> Result<Value> {
         .collect::<rusqlite::Result<Vec<_>>>().map_err(|_| storage_error())?;
     let named = named_results::completion_metadata(conn,None,12,2048)?;
     Ok(json!({"charts":charts.iter().map(chart_summary).collect::<Vec<_>>(),"results":rows.into_iter().map(|row|json!({
-        "result_id":row.id,"title":row.title,"dataset_name":row.dataset_name,
+        "result_id":row.id,"execution_id":row.execution_id,"title":row.title,"dataset_name":row.dataset_name,
         "dataset_id":row.dataset_id,"source_fingerprint":row.source_fingerprint,
         "columns":row.preview.columns.iter().take(16).collect::<Vec<_>>(),"has_more":row.preview.has_more,
         "preview_truncated":row.preview.preview_truncated,"presentation":row.preview.presentation
@@ -414,7 +460,17 @@ pub(crate) fn call(owner: &ProjectSession, conversation_id: &str, turn_id: &str,
         let output = match tool {
             DATASETS => { let _: EmptyArgs = args(arguments)?; datasets(&conn)? }
             DESCRIBE => { let input: DatasetArgs = args(arguments)?; describe(&conn, &input.dataset_id, cancel)? }
-            RESULTS => { let _: EmptyArgs = args(arguments)?; summaries(&conn, conversation_id)? }
+            RESULTS => {
+                let input: ResultsArgs = args(arguments)?;
+                match (input.result_id, input.offset) {
+                    (None, None) => summaries(&conn, conversation_id)?,
+                    (Some(id), offset) if offset.unwrap_or_default() <= 80 => {
+                        let result = saved_query(&conn, conversation_id, &id)?;
+                        result_page(&result, offset.unwrap_or_default())
+                    }
+                    _ => return Err(error("native_tool_arguments", "A page offset requires a saved result ID and must be between 0 and 80.")),
+                }
+            }
             _ => unreachable!(),
         };
         let _scope = owner.guard()?;
@@ -447,16 +503,26 @@ pub(crate) fn call(owner: &ProjectSession, conversation_id: &str, turn_id: &str,
                 .map_err(|_| storage_error())?;
             let result = by_id(&tx, conversation_id, &execution_id)?;
             tx.commit().map_err(|_| storage_error())?;
-            let mut bytes = 0;
-            let rows = result.preview.rows.iter().take(8).take_while(|row| {
-                bytes += serde_json::to_string(row).map_or(6145, |raw| raw.len());
-                bytes <= 6144
-            }).collect::<Vec<_>>();
-            Ok(json!({"result_id":result.id,"execution_id":result.execution_id,"evidence_id":evidence_id,"title":result.title,
-                "columns":result.preview.columns,"rows":rows,
-                "has_more":result.preview.has_more,"preview_truncated":result.preview.preview_truncated,
-                "presentation":result.preview.presentation,"saved_row_count":result.preview.rows.len(),
-                "tool_rows_omitted":result.preview.rows.len()-rows.len()}))
+            let mut output = result_page(&result, 0);
+            output["evidence_id"] = json!(evidence_id);
+            Ok(output)
+        }
+        PRESENT => {
+            let input: SavedResultArgs = args(arguments)?;
+            let _scope = owner.guard()?;
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|_| storage_error())?;
+            check_cancel(cancel)?;
+            available(&tx, conversation_id, turn_id)?;
+            let mut saved = saved_query(&tx, conversation_id, &input.result_id)?;
+            if !saved.preview.presentation.is_inline() {
+                saved.preview.presentation = Presentation::Inline;
+                let preview = serde_json::to_string(&saved.preview).map_err(|_| storage_error())?;
+                tx.execute("UPDATE conversation_native_results SET preview_json=?1 WHERE id=?2", params![preview,saved.id])
+                    .map_err(|_| storage_error())?;
+            }
+            check_cancel(cancel)?;
+            tx.commit().map_err(|_| storage_error())?;
+            Ok(json!({"result_id":saved.id,"execution_id":saved.execution_id,"turn_id":saved.turn_id,"presentation":"inline"}))
         }
         CHART => {
             let input: ChartArgs = args(arguments)?;
@@ -573,7 +639,7 @@ mod tests {
         let turn = running(&conn, &chat, 1);
         let response = call(&owner, &chat, &turn, QUERY, json!({
             "dataset_id":dataset.id, "source_fingerprint":dataset.fingerprint,
-            "title":"Revenue and outlet mix by tier", "presentation":"supporting",
+            "title":"Revenue and outlet mix by tier",
             "request":{"kind":"group","group_by":["Outlet_Location_Type","Outlet_Type"],"aggregations":[
                 {"op":"sum","column":"Item_Outlet_Sales","alias":"revenue_count"},
                 {"op":"distinct_count","column":"Outlet_Identifier","alias":"outlets"}],
@@ -585,6 +651,7 @@ mod tests {
         assert_eq!(response["preview_truncated"], false);
         assert_eq!(response["saved_row_count"], if csv.is_some() { 7 } else { 9 });
         assert_eq!(response["tool_rows_omitted"], if csv.is_some() { 0 } else { 1 });
+        assert_eq!(response["next_offset"], if csv.is_some() { Value::Null } else { json!(8) });
         assert_eq!(response["rows"].as_array().unwrap().len(), if csv.is_some() { 7 } else { 8 });
         let reopened = ProjectSession::new(path, project.id);
         let saved = list(&reopened, &chat).unwrap();
@@ -598,6 +665,38 @@ mod tests {
         let catalog = call(&reopened, &chat, &turn, RESULTS, json!({}), &|| false, &control).unwrap();
         assert_eq!(catalog["results"][0]["result_id"], response["result_id"]);
         assert_eq!(catalog["results"][0]["presentation"], "supporting");
+        let result_id = &response["result_id"];
+        let page = call(&reopened, &chat, &turn, RESULTS, json!({"result_id": result_id, "offset": 6}),
+            &|| false, &control).unwrap();
+        assert_eq!(page["execution_id"], response["execution_id"]);
+        assert_eq!(page["rows"], json!(&saved[0].preview.rows[6..]));
+        assert_eq!(page["presentation"], "supporting");
+        assert!(page["next_offset"].is_null());
+        let mut wide = by_id(&conn, &chat, result_id.as_str().unwrap()).unwrap();
+        wide.preview.rows[0][0] = Some("x".repeat(6145));
+        let limited = result_page(&wide, 0);
+        assert_eq!(limited["rows"], json!([]));
+        assert_eq!(limited["oversized_row_omitted"], 0);
+        assert_eq!(limited["next_offset"], 1);
+        assert_eq!(call(&reopened, &chat, &turn, RESULTS, json!({"offset": 1}), &|| false, &control).unwrap_err().code,
+            "native_tool_arguments");
+        let other = super::super::create(reopened.path(), reopened.project_id()).unwrap().summary.id;
+        let other_turn = running(&conn, &other, 1);
+        for tool in [RESULTS, PRESENT] {
+            assert_eq!(call(&reopened, &other, &other_turn, tool, json!({"result_id": result_id}),
+                &|| false, &control).unwrap_err().code, "native_result_missing");
+        }
+        let follow_up = running(&conn, &chat, 2);
+        for _ in 0..2 {
+            let shown = call(&reopened, &chat, &follow_up, PRESENT, json!({"result_id": result_id}), &|| false, &control).unwrap();
+            assert_eq!(shown["result_id"], *result_id);
+            assert_eq!(shown["execution_id"], response["execution_id"]);
+            assert_eq!(shown["turn_id"], turn);
+        }
+        let promoted = list(&reopened, &chat).unwrap();
+        assert_eq!(promoted.len(), 1);
+        assert_eq!(promoted[0].preview.presentation, Presentation::Inline);
+        assert_eq!(promoted[0].preview.rows, saved[0].preview.rows);
         let evidence: String = conn.query_row("SELECT id FROM investigation_evidence WHERE execution_id=?1",
             [&saved[0].execution_id], |row| row.get(0)).unwrap();
         assert_eq!(response["evidence_id"], evidence);
@@ -649,7 +748,7 @@ mod tests {
         assert!(described.to_string().contains("Outlet_Location_Type"));
         assert!(described.get("path").is_none());
         let mut query = json!({"dataset_id":dataset.id,
-            "source_fingerprint":"stale","title":"BigMart revenue by city tier",
+            "source_fingerprint":"stale","title":"BigMart revenue by city tier","presentation":"inline",
             "request":{"kind":"group","group_by":["Outlet_Location_Type"],"aggregations":[
                 {"op":"sum","column":"Item_Outlet_Sales","alias":"revenue"}],
                 "sort":[{"column":"Outlet_Location_Type","direction":"asc","nulls":"last"}],"limit":20}});

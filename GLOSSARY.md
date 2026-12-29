@@ -28,6 +28,9 @@ One recorded attempt to run an authorized analytical operation. A rerun is a new
 **Named result**:
 A stable snapshot of a complete bounded table produced by a successful **Execution**. Its readable name may move to a newer snapshot; its stable identity does not.
 
+**Supporting result**:
+A saved native Chat query result shown in the turn's expandable evidence disclosure. It retains the same execution, rows, and provenance when presented in Chat or used to make a chart.
+
 **Evidence**:
 Inspectable material supporting or qualifying a **Finding**, such as a reviewed revision, recorded **Execution**, **Named result**, or validation observation.
 
