@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{BufReader, Read};
 
@@ -7,7 +8,7 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use super::{chart::{self, ChartSpec}, connected, grants::ProjectSession, summary};
-use crate::{analytics::{self, AnalyticsControl, AnalyticsRequest, AnalyticsResult, ResultColumn},
+use crate::{analytics::{self, AnalyticsControl, AnalyticsRequest, AnalyticsResult, ResultColumn, ResultColumnRole},
     error, named_results, now, source_schema, storage_error, Result};
 
 const PREVIEW_BYTES: usize = 48 * 1024;
@@ -21,19 +22,33 @@ const QUERY: &str = "dataforge_query";
 const RESULTS: &str = "dataforge_list_results";
 const CHART: &str = "dataforge_create_chart";
 
-pub(crate) const INSTRUCTIONS: &str = "For registered datasets, use DataForge's typed analytics tools. \
-    Use a mentioned dataset_id directly with dataforge_describe_dataset, or use dataforge_list_datasets to find one. \
-    Use dataforge_query with the verified revision and requested grouping and measures. \
-    For a chart request, finish by calling dataforge_create_chart to display the interactive chart in Chat. \
-    Do not use shell commands, scripts, file scans, SVG files, or download links as a substitute for typed analytics and inline charts. \
-    SVG is an optional export when the user explicitly requests it. \
-    For follow-ups such as 'plot the graph' or 'show the same data as a donut', call dataforge_list_results and use the matching saved chart_id. \
-    Redisplay it as-is or supply an updated chart specification with the same fields. If only a saved query matches, chart that result. \
-    Requery only when the requested data changes or there is no matching saved result. \
-    Treat a dataset-only clarification as a choice of source for the latest unresolved or referenced analysis. \
-    Keep its measure, grouping and requested visualization unless the user changes them. \
-    If the selected source and analysis match an existing chart, display that chart again. Ask only when the source or analysis cannot be resolved. \
-    If the turn includes earlier user messages for continuity, use them as context for the current request and do not repeat their actions.";
+pub(crate) const INSTRUCTIONS: &str = "Use DataForge's typed analytics for registered data. Describe a mentioned dataset_id directly, or list datasets to find one. \
+    Query its verified revision. For requested charts, use dataforge_create_chart for inline interactive output. \
+    Keep registered analysis on that typed path. Use SVG and file links only for an explicitly requested export.\n\n\
+    For follow-ups, find and reuse matching saved executions and charts through dataforge_list_results. Redisplay the chart or change its specification against the same data. \
+    A dataset-only clarification changes the source for the referenced analysis; retain its measure, grouping and visualization unless the user changes them. \
+    Treat earlier user messages supplied for continuity as context without repeating their actions. Clarify genuine ambiguity.\n\n\
+    Use the fewest queries that answer the question. Combine measures and compatible grouping dimensions in one query. \
+    Publish results inline when they add distinct value; when the query tool offers supporting presentation, use it for intermediate evidence. \
+    Treat tool_rows_omitted as a limit on what you received, separate from has_more or preview_truncated on the saved result.\n\n\
+    Lead with the business takeaway and why it matters. Answer simple questions directly. For interpretation or advice, highlight the strongest findings, \
+    use one concise comparison table when useful, and use charts for meaningful comparisons or trends. Avoid repeating the same figures in several displays. \
+    Give practical, prioritized actions and how to measure them against a baseline. Separate observed facts from interpretation and recommendations, and label proposed tests as hypotheses. \
+    Compare like with like: separate mix and scale from performance, and keep claims at the level measured. \
+    Limit causal, growth, and profit claims to the evidence. Use currency only when established. \
+    Identify missing costs, margins, time periods, or other gaps that affect conclusions, and say which metrics would need to be collected.";
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Presentation {
+    #[default]
+    Inline,
+    Supporting,
+}
+
+impl Presentation {
+    fn is_inline(&self) -> bool { *self == Self::Inline }
+}
 
 #[derive(Deserialize, Serialize)]
 struct Preview {
@@ -42,6 +57,8 @@ struct Preview {
     rows: Vec<Vec<Option<String>>>,
     has_more: bool,
     preview_truncated: bool,
+    #[serde(default, skip_serializing_if = "Presentation::is_inline")]
+    presentation: Presentation,
 }
 
 #[derive(Serialize)]
@@ -56,6 +73,8 @@ pub(crate) struct NativeResult {
     source_fingerprint: String,
     title: String,
     preview: Preview,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    column_roles: BTreeMap<String, ResultColumnRole>,
     chart: Option<ChartSpec>,
 }
 
@@ -70,6 +89,8 @@ struct QueryArgs {
     source_fingerprint: String,
     title: String,
     request: AnalyticsRequest,
+    #[serde(default)]
+    presentation: Presentation,
 }
 
 #[derive(Deserialize)]
@@ -132,8 +153,9 @@ pub(crate) fn specs() -> Value {
     json!([
         tool(DATASETS, "List the active project's registered datasets. Use DataForge tools for analytical results and inline charts.", object(json!({}), &[])),
         tool(DESCRIBE, "Read the registered dataset schema and revision token before querying it.", object(json!({"dataset_id":text}), &["dataset_id"])),
-        tool(QUERY, "Run a read-only typed DuckDB rows or group query on one registered revision. Saves a table in Chat. Use group_by and aggregations for totals. Use dataforge_create_chart after this tool for an inline interactive chart.",
-            object(json!({"dataset_id":text,"source_fingerprint":text,"title":text,"request":request}), &["dataset_id","source_fingerprint","title","request"])),
+        tool(QUERY, "Run read-only typed DuckDB rows or grouped summaries on one registered revision. Combine totals, distinct counts, and other measures in one grouped query when useful. Every result is saved with provenance. Set presentation to 'supporting' for expandable intermediate evidence; inline is the default for useful results. Use dataforge_create_chart for an interactive chart.",
+            object(json!({"dataset_id":text,"source_fingerprint":text,"title":text,"request":request,
+                "presentation":{"enum":["inline","supporting"]}}), &["dataset_id","source_fingerprint","title","request"])),
         tool(RESULTS, "Find saved charts, query results and published Session Results. Reuse the matching chart or result for a follow-up without running another query.",
             object(json!({}), &[])),
         tool(CHART, "Render an interactive chart directly in Chat. Pass chart_id alone to show a saved chart again, or add a replacement chart specification to transform it with the same data. For a new chart pass result_id or named_result_id, title and chart using exact saved columns. Choose exactly one ID.",
@@ -235,13 +257,14 @@ fn describe(conn: &Connection, id: &str, cancel: &impl Fn() -> bool) -> Result<V
     Ok(json!({"dataset_id":id,"name":name,"source_fingerprint":fingerprint,"columns":columns}))
 }
 
-fn preview(result: AnalyticsResult) -> Result<String> {
+fn preview(result: AnalyticsResult, presentation: Presentation) -> Result<String> {
     let mut preview = Preview {
         schema_version: 1,
         preview_truncated: result.rows.len() > 80,
         columns: result.columns,
         rows: result.rows.into_iter().take(80).collect(),
         has_more: result.has_more,
+        presentation,
     };
     loop {
         let text = serde_json::to_string(&preview).map_err(|_| storage_error())?;
@@ -252,7 +275,8 @@ fn preview(result: AnalyticsResult) -> Result<String> {
 }
 
 const RESULT_FIELDS: &str = "SELECT a.id,a.turn_id,e.id,e.dataset_id,b.dataset_name,e.source_fingerprint,
-    a.title,b.preview_json,a.chart_json,b.named_result_id,a.source_result_id
+    a.title,b.preview_json,a.chart_json,b.named_result_id,a.source_result_id,
+    CASE WHEN e.operation_type='group' THEN e.parameters END
     FROM conversation_native_results a JOIN conversation_turns t ON t.id=a.turn_id
     JOIN conversation_native_results b ON b.id=coalesce(a.source_result_id,a.id)
     JOIN conversation_turns origin ON origin.id=b.turn_id AND origin.conversation_id=t.conversation_id
@@ -269,10 +293,18 @@ fn read_result(row: &rusqlite::Row<'_>) -> rusqlite::Result<NativeResult> {
         serde_json::from_str(&text).map_err(|cause| rusqlite::Error::FromSqlConversionFailure(index,
             rusqlite::types::Type::Text, Box::new(cause)))
     }
+    let preview: Preview = decode(7,row.get(7)?)?;
+    // Historical previews are still usable when optional presentation metadata cannot be recovered.
+    let request = row.get::<_,Option<String>>(11)?
+        .and_then(|raw| serde_json::from_str::<AnalyticsRequest>(&raw).ok());
+    let column_roles = request.into_iter().flat_map(|request| preview.columns.iter().filter_map(move |column|
+        request.group_column_role(&column.name).map(|role| (column.name.clone(), role))
+    )).collect();
     Ok(NativeResult {
         id:row.get(0)?, turn_id:row.get(1)?, execution_id:row.get(2)?, dataset_id:row.get(3)?,
         dataset_name:row.get(4)?, source_fingerprint:row.get(5)?, title:row.get(6)?,
-        preview:decode(7,row.get(7)?)?,
+        preview,
+        column_roles,
         chart:row.get::<_,Option<String>>(8)?.map(|raw| decode(8,raw)).transpose()?,
         named_result_id:row.get(9)?,
         source_result_id:row.get(10)?,
@@ -308,7 +340,7 @@ fn summaries(conn: &Connection, conversation_id: &str) -> Result<Value> {
         "result_id":row.id,"title":row.title,"dataset_name":row.dataset_name,
         "dataset_id":row.dataset_id,"source_fingerprint":row.source_fingerprint,
         "columns":row.preview.columns.iter().take(16).collect::<Vec<_>>(),"has_more":row.preview.has_more,
-        "preview_truncated":row.preview.preview_truncated
+        "preview_truncated":row.preview.preview_truncated,"presentation":row.preview.presentation
     })).collect::<Vec<_>>(),"named_results":named.into_iter().filter_map(|entry|Some(json!({
         "named_result_id":entry.id,"name":entry.name,"columns":entry.columns?
     }))).collect::<Vec<_>>()}))
@@ -339,7 +371,7 @@ fn named_preview(conn: &Connection, id: &str, config: &ChartSpec) -> Result<(Str
     // The existing reader accepts names and generated aliases. Enforce the exact requested ID.
     if published.id != id { return Err(error("native_result_missing", "That published result is unavailable.")); }
     let preview = Preview { schema_version:1, columns:table.columns, rows:table.rows,
-        has_more:false, preview_truncated:false };
+        has_more:false, preview_truncated:false, presentation:Presentation::Inline };
     if preview.rows.len() > 80 {
         return Err(error("native_chart_truncated", "This saved result exceeds the chart row limit."));
     }
@@ -402,7 +434,7 @@ pub(crate) fn call(owner: &ProjectSession, conversation_id: &str, turn_id: &str,
             let execution_id = Uuid::new_v4().to_string();
             let result = analytics::run_native_analytics(owner.path(), &input.dataset_id, &input.source_fingerprint,
                 input.request, control, execution_id.clone(), cancel)?;
-            let raw = preview(result)?;
+            let raw = preview(result, input.presentation)?;
             let _scope = owner.guard()?;
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|_| storage_error())?;
             check_cancel(cancel)?;
@@ -423,7 +455,8 @@ pub(crate) fn call(owner: &ProjectSession, conversation_id: &str, turn_id: &str,
             Ok(json!({"result_id":result.id,"execution_id":result.execution_id,"evidence_id":evidence_id,"title":result.title,
                 "columns":result.preview.columns,"rows":rows,
                 "has_more":result.preview.has_more,"preview_truncated":result.preview.preview_truncated,
-                "sampled":result.preview.rows.len()>rows.len()}))
+                "presentation":result.preview.presentation,"saved_row_count":result.preview.rows.len(),
+                "tool_rows_omitted":result.preview.rows.len()-rows.len()}))
         }
         CHART => {
             let input: ChartArgs = args(arguments)?;
@@ -504,7 +537,90 @@ mod tests {
     #[ignore = "requires DATAFORGE_BIGMART_CSV pointing to the original BigMart Sales dataset"]
     fn native_actual_bigmart_chart_acceptance_without_inference() {
         let csv = std::env::var_os("DATAFORGE_BIGMART_CSV").expect("set DATAFORGE_BIGMART_CSV");
-        verify_bigmart_charts(Some(std::path::Path::new(&csv)), [4_482_059.072, 6_472_313.7064, 7_636_752.632]);
+        let path = std::path::Path::new(&csv);
+        verify_bigmart_charts(Some(path), [4_482_059.072, 6_472_313.7064, 7_636_752.632]);
+        verify_supporting_query(Some(path));
+    }
+
+    #[test]
+    fn native_supporting_query_retains_rows_roles_and_execution_provenance() {
+        verify_supporting_query(None);
+    }
+
+    fn verify_supporting_query(csv: Option<&std::path::Path>) {
+        let temp = std::env::temp_dir().canonicalize().unwrap();
+        let fixture = temp.join(format!("dataforge-native-supporting-{}", Uuid::new_v4()));
+        std::fs::create_dir(&fixture).unwrap();
+        let project = crate::create_project_inner("Supporting results", fixture.to_str().unwrap()).unwrap().project;
+        let path = std::path::PathBuf::from(&project.path);
+        let owner = ProjectSession::new(path.clone(), project.id.clone());
+        let conn = connected(&path, &project.id).unwrap();
+        let chat = super::super::create(&path, &project.id).unwrap().summary.id;
+        let data = fixture.join("BigMart_Sales.csv");
+        if let Some(csv) = csv {
+            std::fs::copy(csv, &data).unwrap();
+        } else {
+            let mut rows = "Outlet_Location_Type,Outlet_Type,Outlet_Identifier,Item_Outlet_Sales\n".to_owned();
+            for tier in 1..=3 {
+                for format in 1..=3 {
+                    rows.push_str(&format!("Tier {tier},Format {format},Store {tier}-{format},100\n"));
+                }
+            }
+            std::fs::write(&data, rows).unwrap();
+        }
+        let dataset = crate::register_csv_inner(&path, data.to_str().unwrap()).unwrap();
+        let control = AnalyticsControl::default();
+        let turn = running(&conn, &chat, 1);
+        let response = call(&owner, &chat, &turn, QUERY, json!({
+            "dataset_id":dataset.id, "source_fingerprint":dataset.fingerprint,
+            "title":"Revenue and outlet mix by tier", "presentation":"supporting",
+            "request":{"kind":"group","group_by":["Outlet_Location_Type","Outlet_Type"],"aggregations":[
+                {"op":"sum","column":"Item_Outlet_Sales","alias":"revenue_count"},
+                {"op":"distinct_count","column":"Outlet_Identifier","alias":"outlets"}],
+                "sort":[{"column":"Outlet_Location_Type","direction":"asc","nulls":"last"},
+                        {"column":"Outlet_Type","direction":"asc","nulls":"last"}],"limit":20}
+        }), &|| false, &control).unwrap();
+        assert_eq!(response["presentation"], "supporting");
+        assert_eq!(response["has_more"], false);
+        assert_eq!(response["preview_truncated"], false);
+        assert_eq!(response["saved_row_count"], if csv.is_some() { 7 } else { 9 });
+        assert_eq!(response["tool_rows_omitted"], if csv.is_some() { 0 } else { 1 });
+        assert_eq!(response["rows"].as_array().unwrap().len(), if csv.is_some() { 7 } else { 8 });
+        let reopened = ProjectSession::new(path, project.id);
+        let saved = list(&reopened, &chat).unwrap();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].preview.presentation, Presentation::Supporting);
+        assert_eq!(saved[0].preview.rows.len(), if csv.is_some() { 7 } else { 9 });
+        assert_eq!(response["execution_id"], saved[0].execution_id);
+        assert_eq!(serde_json::to_value(&saved[0].column_roles).unwrap(), json!({
+            "Outlet_Location_Type":"dimension","Outlet_Type":"dimension","revenue_count":"aggregate","outlets":"count"
+        }));
+        let catalog = call(&reopened, &chat, &turn, RESULTS, json!({}), &|| false, &control).unwrap();
+        assert_eq!(catalog["results"][0]["result_id"], response["result_id"]);
+        assert_eq!(catalog["results"][0]["presentation"], "supporting");
+        let evidence: String = conn.query_row("SELECT id FROM investigation_evidence WHERE execution_id=?1",
+            [&saved[0].execution_id], |row| row.get(0)).unwrap();
+        assert_eq!(response["evidence_id"], evidence);
+        assert_eq!(conn.query_row("SELECT count(*) FROM executions", [], |row| row.get::<_,i64>(0)).unwrap(), 1);
+        if csv.is_some() {
+            let expected = [("Tier 1", "Grocery Store", 179_694.0936, "1"),
+                ("Tier 1", "Supermarket Type1", 4_302_364.9784, "2"),
+                ("Tier 2", "Supermarket Type1", 6_472_313.7064, "3"),
+                ("Tier 3", "Grocery Store", 188_340.1724, "1"),
+                ("Tier 3", "Supermarket Type1", 2_142_663.5782, "1"),
+                ("Tier 3", "Supermarket Type2", 1_851_822.8300, "1"),
+                ("Tier 3", "Supermarket Type3", 3_453_926.0514, "1")];
+            for (row, (tier, format, revenue, outlets)) in saved[0].preview.rows.iter().zip(expected) {
+                assert_eq!(row[0].as_deref(), Some(tier));
+                assert_eq!(row[1].as_deref(), Some(format));
+                assert!((row[2].as_deref().unwrap().parse::<f64>().unwrap() - revenue).abs() < 0.00001);
+                assert_eq!(row[3].as_deref(), Some(outlets));
+            }
+        }
+        drop(conn);
+        let resolved = fixture.canonicalize().unwrap();
+        assert_eq!(resolved, fixture);
+        std::fs::remove_dir_all(resolved).unwrap();
     }
 
     fn verify_bigmart_charts(csv: Option<&std::path::Path>, expected_revenue: [f64; 3]) {
@@ -565,6 +681,9 @@ mod tests {
         let results = list(&reopened,&chat).unwrap();
         assert_eq!(results.len(),2);
         assert_eq!(results[0].id,result_id);
+        assert_eq!(results[0].preview.presentation, Presentation::Inline);
+        assert_eq!(serde_json::to_value(&results[0].column_roles).unwrap(),
+            json!({"Outlet_Location_Type":"dimension","revenue":"aggregate"}));
         let recorded: String = conn.query_row("SELECT id FROM investigation_evidence WHERE execution_id=?1",
             [result_id], |row| row.get(0)).unwrap();
         assert_eq!(answer["evidence_id"], recorded);

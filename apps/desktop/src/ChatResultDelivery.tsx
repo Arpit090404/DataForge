@@ -12,7 +12,7 @@ import { Input } from './components/ui/input';
 import { ChoiceSelect } from './components/ui/select';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from './components/ui/tabs';
 import { AnalyticalChart } from './AnalyticalChart';
-import { chartKinds, isNumeric, recommendChart, validateChart, type AnalyticalChartSpec } from './analyticalCharts';
+import { chartKinds, isNumeric, isVisualizationSeries, recommendChart, validateChart, type AnalyticalChartSpec } from './analyticalCharts';
 
 export type ResultPreview = {
   schema_version: 1;
@@ -20,16 +20,58 @@ export type ResultPreview = {
   rows: (string | null)[][];
   has_more: boolean;
   preview_truncated: boolean;
+  presentation?: 'inline' | 'supporting';
 };
+export type ResultColumnRoles = Record<string, 'dimension' | 'count' | 'aggregate'>;
+type ResultTablePresentation = { roles?: ResultColumnRoles; exact: boolean };
 type ResultPage = { columns: ResultPreview['columns']; rows: ResultPreview['rows']; has_more: boolean };
 type Evidence = { result_id: string | null; notebooks: { notebook_id: string; block_id: string }[] };
 
-function ResultTable({ columns, rows }: Pick<ResultPreview, 'columns' | 'rows'>) {
+const groupedInteger = new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 });
+const aggregateDecimal = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
+const compactDecimal = new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 2 });
+const schemaDecimal = new Intl.NumberFormat(undefined, { maximumSignificantDigits: 6 });
+
+function resultColumnLabel(name: string) {
+  if (!/^[a-z][a-z0-9]*(?:_[a-z][a-z0-9]*)+$/i.test(name)) return name;
+  const words = name.split('_').join(' ');
+  return words[0].toUpperCase() + words.slice(1);
+}
+
+function displayResultValue(value: string, role: ResultColumnRoles[string] | undefined) {
+  if (role === 'dimension') return value;
+  if (/^[+-]?\d+$/.test(value)) {
+    const integer = BigInt(value);
+    if (role === 'aggregate' && Math.abs(Number(integer)) >= 1_000_000) return compactDecimal.format(integer);
+    return groupedInteger.format(integer);
+  }
+  if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(value)) return value;
+  const number = Number(value);
+  if (!Number.isFinite(number) || (number === 0 && /[1-9]/.test(value.split(/e/i)[0]))) return value;
+  if (role !== 'aggregate' || Math.abs(number) < 0.01) return schemaDecimal.format(number);
+  return (Math.abs(number) >= 1_000_000 ? compactDecimal : aggregateDecimal).format(number);
+}
+
+function ResultTable({ columns, rows, presentation }: Pick<ResultPreview, 'columns' | 'rows'> & {
+  presentation?: ResultTablePresentation;
+}) {
+  const formattedColumns = columns.map(column => ({ ...column,
+    numeric: !!presentation && isVisualizationSeries({ ...column, id: column.name }),
+    label: presentation && !presentation.exact ? resultColumnLabel(column.name) : column.name,
+    role: presentation?.roles?.[column.name],
+  }));
   return <div className="chat-result-table-scroll" role="region" aria-label="Analytical result table" tabIndex={0}>
-    <Table><TableHeader><TableRow>{columns.map((column, index) => <TableHead key={`${column.name}-${index}`}>
-      <span>{column.name}</span><small>{column.data_type}</small>
+    <Table className={presentation ? 'chat-native-result-table' : undefined}><TableHeader><TableRow>{formattedColumns.map((column, index) =>
+      <TableHead key={`${column.name}-${index}`} scope="col" title={column.name} data-numeric={column.numeric || undefined}>
+      <span>{column.label}</span><small>{column.data_type}</small>
     </TableHead>)}</TableRow></TableHeader><TableBody>{rows.map((row, index) => <TableRow key={index}>
-      {row.map((value, column) => <TableCell key={column} title={value ?? 'Null'}>{value ?? <span className="text-muted-foreground">null</span>}</TableCell>)}
+      {row.map((value, index) => {
+        const column = formattedColumns[index];
+        const display = value != null && column?.numeric && !presentation?.exact ? displayResultValue(value, column.role) : value;
+        return <TableCell key={index} title={value ?? 'Null'} data-numeric={column?.numeric || undefined}>
+          {display ?? <span className="text-muted-foreground">null</span>}
+        </TableCell>;
+      })}
     </TableRow>)}</TableBody></Table>
     {!rows.length && <p className="chat-result-empty">No rows in this result.</p>}
   </div>;
@@ -195,11 +237,12 @@ export function ChatResultDelivery({ proposal, projectId, arrival, onDiscuss, on
   </section>;
 }
 
-export function ChatResultView({ preview, view, chartConfig, chartReady, chartBusy, onTable, onChart, onSave,
+export function ChatResultView({ preview, view, chartConfig, chartReady, chartBusy, onTable, onChart, onSave, tablePresentation,
   validate = validateChart }: {
   preview: ResultPreview; view: 'table' | 'chart'; chartConfig: AnalyticalChartSpec | null;
   chartReady: boolean; chartBusy: boolean; onTable: () => void; onChart: () => void;
   validate?: typeof validateChart;
+  tablePresentation?: ResultTablePresentation;
   onSave: (config: AnalyticalChartSpec) => void;
 }) {
   const xLabel = chartConfig?.x_label ?? '';
@@ -249,7 +292,7 @@ export function ChatResultView({ preview, view, chartConfig, chartReady, chartBu
       </div>}</div></PopoverContent>
       </Popover>}
     </div>
-    <TabsContent value="table"><ResultTable columns={preview.columns} rows={preview.rows}/></TabsContent>
+    <TabsContent value="table"><ResultTable columns={preview.columns} rows={preview.rows} presentation={tablePresentation}/></TabsContent>
     <TabsContent value="chart">{chartConfig && <AnalyticalChart preview={preview} config={chartConfig} validate={validate}/>}</TabsContent>
     </Tabs>
   );

@@ -107,6 +107,20 @@ pub(super) struct AnalyticsRequest {
     #[serde(default)] aggregations: Vec<Aggregation>,
     limit: Option<usize>, offset: Option<usize>,
 }
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum ResultColumnRole { Dimension, Count, Aggregate }
+
+impl AnalyticsRequest {
+    pub(super) fn group_column_role(&self, name: &str) -> Option<ResultColumnRole> {
+        if self.kind != "group" { return None; }
+        if self.group_by.iter().any(|column| column == name) { return Some(ResultColumnRole::Dimension); }
+        self.aggregations.iter().find(|aggregate| aggregate.alias == name).map(|aggregate| match aggregate.op.as_str() {
+            "count" | "distinct_count" => ResultColumnRole::Count,
+            _ => ResultColumnRole::Aggregate,
+        })
+    }
+}
 #[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ResultPage { offset: usize, limit: usize }
