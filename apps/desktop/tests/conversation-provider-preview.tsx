@@ -15,6 +15,7 @@ import { useConversations, type ConversationMessage, type ConversationTurn, type
 
 const fixtureMode = new URLSearchParams(location.search);
 const nativeCharts = fixtureMode.has('native-charts');
+const nativeAnalyticalTable = fixtureMode.has('analytical-table');
 const denseNativeChart = fixtureMode.has('dense-native-chart');
 const denseCategories = ['Fruits and Vegetables', 'Snack Foods', 'Household', 'Frozen Foods', 'Dairy', 'Canned',
   'Baking Goods', 'Health and Hygiene', 'Meat', 'Soft Drinks', 'Breads', 'Hard Drinks', 'Starchy Foods',
@@ -29,12 +30,16 @@ const handoffScoped = handoffMode && fixtureMode.has('scope-chat');
 let nativeDecision: 'deny' | 'allow_once' | undefined;
 let releaseNativeStatus: (() => void) | undefined;
 let finishNativeMarkdown: (() => void) | undefined;
+const nativeMarkdownMode = fixtureMode.has('native-agent') && fixtureMode.has('markdown');
 const nativeMarkdown = [
   'Streaming fixture answer', 'Next  line', '',
   '| Item | Revenue | Long description of the analytical result | Another descriptive field |',
   '| --- | --- | --- | --- |',
   '| Fruit | $1,234.50 | A long description that still needs to be readable on a narrow Chat layout | Additional data |',
-  '', '- Parent', '  - Nested step', '', '~~~sql', 'SELECT total', '  FROM sales', '~~~',
+  '', 'Follow-up paragraph.', '', '### Another comparison', '',
+  '| Segment | Total |', '| --- | --- |', '| East | 42 |', '',
+  '### Recommended actions', '', '- Parent', '', '  - Nested step', '  - Nested sibling', '',
+  '~~~sql', 'SELECT total', '  FROM sales', '~~~', '', 'Closing paragraph.',
 ].join('\n');
 let nativeToken: string | undefined;
 if (modelSelectionMode) localStorage.removeItem('dataforge:chat-codex-configuration');
@@ -434,7 +439,7 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
           ? [{ model: 'synthetic-alternate', display_name: 'Synthetic alternate', is_default: false,
             default_effort: 'high', supported_efforts: ['high'], guarded_efforts: ['high'] }] : [])],
       };
-      case 'list_conversations_v1': return nativeCharts || scopedMode || namingMode || handoffMode || fixtureMode.has('mentions') || fixtureMode.has('attachments') || fixtureMode.has('result-delivery') || fixtureMode.has('chart-result') || fixtureMode.has('chart-time') || planSwitchMode ? [summary, other] : [summary];
+      case 'list_conversations_v1': return nativeCharts || nativeMarkdownMode || scopedMode || namingMode || handoffMode || fixtureMode.has('mentions') || fixtureMode.has('attachments') || fixtureMode.has('result-delivery') || fixtureMode.has('chart-result') || fixtureMode.has('chart-time') || planSwitchMode ? [summary, other] : [summary];
       case 'rename_conversation_v1': {
         if (!namingMode || args?.id !== id) throw Error('Wrong conversation');
         namingPending = false;
@@ -709,6 +714,31 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
         emit({ kind: 'waiting' });
         emit({ kind: 'stage', stage: 'context_saved' });
         emit({ kind: 'activity', activity: { kind: 'provider_started' } });
+        if (nativeAnalyticalTable) {
+          const source: NativeResult = {
+            id: 'tier-summary', turn_id: nativeToken, execution_id: 'tier-execution', dataset_id: 'dataset',
+            dataset_name: 'Sales.csv', source_fingerprint: 'tier-source-revision', title: 'Revenue by tier and format',
+            column_roles: { city_tier: 'dimension', outlet_count: 'count', total_revenue: 'aggregate',
+              percentile_threshold: 'dimension' },
+            preview: { schema_version: 1, has_more: false, preview_truncated: false,
+              columns: ['city_tier', 'outlet_count', 'total_revenue', 'percentile_threshold', 'decimal_value',
+                'outlet_format', 'measurement_window', 'additional_comparison', 'comparison_period', 'baseline_group'].map((name, index) => ({ name,
+                data_type: ['VARCHAR', 'BIGINT', 'DECIMAL(18,4)', 'INTEGER', 'DOUBLE'][index] ?? 'VARCHAR' })),
+              rows: [['Tier 1', '12345', '2820059.8234', '1985', '0.123456789', 'Supermarket with an extended display name',
+                'Baseline', 'One tier and format', 'Pilot', 'Comparable outlets']] }, chart: null,
+          };
+          nativeArtifacts.push(source, { ...source, id: 'tier-check', execution_id: 'tier-check-execution',
+            title: 'Outlet-level evidence', preview: { ...source.preview, presentation: 'supporting' } });
+          emit({ kind: 'native_results_changed' });
+          await new Promise<void>(resolve => { finishNativeChart = resolve; });
+          finishNativeChart = undefined;
+          turns = turns.map(turn => turn.id === nativeToken ? { ...turn, status: 'completed' } : turn);
+          messages.push({ id: `reply-${nativeToken}`, turn_id: nativeToken, conversation_id: id, role: 'assistant',
+            status: 'saved', sequence: messages.length + 1, schema_version: 1, created_at: now, citations: [],
+            text: 'Compare outlets of the same format before deciding where to invest.' });
+          callback?.({ index, end: true });
+          return detail();
+        }
         if (nativeCharts) {
           const prior = nativeArtifacts[0];
           const transform = args.text === 'Show the same result as a donut';
@@ -762,7 +792,7 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
           await new Promise<void>(resolve => { finishNativeMarkdown = resolve; });
           emit({ kind: 'native_delta', item_id: 'native-answer', text: nativeMarkdown.slice(split) });
           messages.push({ id: 'native-markdown', conversation_id: id, turn_id: nativeToken, role: 'assistant',
-            status: 'saved', sequence: messages.length + 1, schema_version: 1, created_at: now, text: nativeMarkdown });
+            status: 'saved', sequence: messages.length + 1, schema_version: 1, created_at: now, text: nativeMarkdown, citations: [] });
           turns = turns.map(turn => turn.id === nativeToken ? { ...turn, status: 'completed' } : turn);
           callback?.({ index, end: true });
           return detail();
@@ -951,7 +981,7 @@ function Preview() {
     {namingMode && <ChatSidebar chat={chat} enabled visible search="" onOpen={conversations.open} errorMessage={String}/>}
     {modelSelectionMode && <button type="button" onClick={() => setProvidersOpen(true)}>Open AI Providers</button>}
     {providersOpen && <AIProvidersSettings onClose={() => setProvidersOpen(false)}/>}
-    {(nativeCharts || scopedMode || handoffMode || lifecycleMode || planCreateMode || fixtureMode.has('mentions') || fixtureMode.has('attachments') || fixtureMode.has('persistent-context') || fixtureMode.has('persistent-race') || fixtureMode.has('result-delivery') || fixtureMode.has('chart-result') || fixtureMode.has('chart-time') || planSwitchMode) && <div>
+    {(nativeCharts || nativeMarkdownMode || scopedMode || handoffMode || lifecycleMode || planCreateMode || fixtureMode.has('mentions') || fixtureMode.has('attachments') || fixtureMode.has('persistent-context') || fixtureMode.has('persistent-race') || fixtureMode.has('result-delivery') || fixtureMode.has('chart-result') || fixtureMode.has('chart-time') || planSwitchMode) && <div>
       <button type="button" onClick={() => conversations.open(id)}>Open first</button>
       <button type="button" onClick={() => conversations.open(other.id)}>Open second</button>
     </div>}
@@ -1151,6 +1181,46 @@ if (fixtureMode.has('verify')) {
       await waitFor('cloud disclosure control', () => button('Cloud disclosure'));
       check(!document.querySelector('[aria-label^="Conversation authorization"]'), 'Native Chat has the guarded consent controls');
       check(!button('Message mode') && !button('Sources'), 'Native Chat rendered a legacy mode or Sources control');
+      if (nativeAnalyticalTable) {
+        type(composer, 'What can I do to improve this revenue realistically for every tier?');
+        (await waitFor('analytical table send', () => !button('Send to Codex')?.disabled && button('Send to Codex'))).click();
+        (await waitFor('analytical table consent', () => button('Agree and send'))).click();
+        const cards = () => [...document.querySelectorAll<HTMLElement>('[aria-label="Native analytical result"]')];
+        const table = await waitFor('formatted analytical table', () => cards()[0]?.querySelector<HTMLTableElement>('table'));
+        const cells = [...table.querySelectorAll('td')];
+        const headings = [...table.querySelectorAll('th > span')].map(node => node.textContent?.toLowerCase());
+        check(headings.includes('total revenue') && headings.includes('city tier'), 'Schema headers should have readable labels');
+        check(cells[2]?.textContent === new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 2 }).format(2820059.8234),
+          'Aggregated revenue should use compact notation');
+        check(cells[1]?.textContent === new Intl.NumberFormat().format(12345) && cells[3]?.textContent === '1985',
+          'Count formatting should leave numeric dimensions intact');
+        check(getComputedStyle(cells[2]).textAlign === 'end' && cells[2].title === '2820059.8234',
+          'Measure values should align right and expose the saved decimal');
+        check(getComputedStyle(cells[5]).whiteSpace === 'normal', 'Important text should wrap without clipping');
+        const scroll = table.closest<HTMLElement>('.chat-result-table-scroll');
+        check(!!scroll && getComputedStyle(scroll).overflowX === 'auto' && scroll.scrollWidth > scroll.clientWidth,
+          'Wide results should scroll inside the table');
+        cards()[0].querySelector<HTMLButtonElement>('[aria-label="Result details"]')?.click();
+        const exact = await waitFor('exact values action', () => [...document.querySelectorAll('button')]
+          .find(candidate => candidate.textContent === 'Show exact values'));
+        check(document.querySelector('.chat-result-details')?.textContent?.includes('tier-execution'), 'Result details should retain execution provenance');
+        exact.click();
+        await waitFor('exact raw value', () => table.querySelectorAll('td')[2]?.textContent === '2820059.8234');
+        const supporting = await waitFor('supporting result disclosure', () => [...document.querySelectorAll<HTMLButtonElement>('button')]
+          .find(candidate => candidate.textContent?.trim() === 'Supporting results (1)'));
+        check(cards().length === 1 && supporting.getAttribute('aria-expanded') === 'false', 'Supporting work should not add another visible table');
+        supporting.click();
+        await waitFor('supporting result available', () => cards().length === 2 && cards()[1]?.textContent?.includes('Outlet-level evidence'));
+        finishNativeChart?.();
+        await waitFor('analytical result saved', () => button('Send to Codex'));
+        button('Open second')?.click();
+        await waitFor('separate chat', () => document.querySelector('#chat-title')?.textContent === other.title);
+        button('Open first')?.click();
+        await waitFor('restored supporting disclosure', () => cards().length === 1 && cards()[0].querySelector('table'));
+        check(document.querySelector('[data-slot="collapsible-trigger"][aria-expanded="false"]')?.textContent?.includes('Supporting results'),
+          'Reopening should restore the supporting results disclosure');
+        return;
+      }
       if (nativeCharts) {
         const resultSelector = '[aria-label="Native analytical result"]';
         const results = () => [...document.querySelectorAll<HTMLElement>(resultSelector)];
@@ -1302,9 +1372,9 @@ if (fixtureMode.has('verify')) {
         disclosure.includes('File contents, command output') && disclosure.includes('rows and summaries'),
         'Native disclosure omits tool or filesystem scope');
       button('Agree and send')?.click();
-      if (fixtureMode.has('markdown')) {
+      if (nativeMarkdownMode) {
         const stream = await waitFor('streamed Markdown', () => document.querySelector('[aria-label="Streaming Codex reply"] .notebook-markdown'));
-        const assertMarkdown = (body: Element, line: string) => {
+        const assertMarkdown = (body: Element, line: string, completed: boolean) => {
           const paragraph = body.querySelector('p');
           const number = body.querySelector<HTMLElement>('td[data-numeric]');
           const scroll = body.querySelector<HTMLElement>('.markdown-table-scroll');
@@ -1316,12 +1386,33 @@ if (fixtureMode.has('verify')) {
             'Wide Markdown table does not have local horizontal overflow');
           check(body.querySelector('ul ul li')?.textContent === 'Nested step' && body.querySelector('pre code')?.textContent?.includes(line),
             'Markdown list hierarchy or fenced code was lost');
+          const blocks = [...body.children];
+          const spacing = getComputedStyle(body);
+          const smallGap = Number.parseFloat(spacing.getPropertyValue('--space-1'));
+          const blockGap = Number.parseFloat(spacing.getPropertyValue('--space-2'));
+          const sectionGap = Number.parseFloat(spacing.getPropertyValue('--space-3'));
+          const gapBetween = (before: Element, after: Element) =>
+            Math.round(after.getBoundingClientRect().top - before.getBoundingClientRect().bottom);
+          const blockKinds = blocks.map(block => block.matches('.markdown-table-scroll') ? 'TABLE' : block.tagName);
+          check(blockKinds.join(' ') === `P TABLE P H3 TABLE H3 UL PRE${completed ? ' P' : ''}`, 'Markdown block order changed');
+          const expectedGaps = [sectionGap, sectionGap, sectionGap, sectionGap, sectionGap, blockGap, blockGap];
+          if (completed) expectedGaps.push(blockGap);
+          check(expectedGaps.every((gap, index) => gapBetween(blocks[index], blocks[index + 1]) === gap),
+            'Markdown block spacing is missing or doubled');
+          const nestedList = body.querySelector('li > p + ul')!;
+          check(gapBetween(nestedList.previousElementSibling!, nestedList) <= smallGap &&
+            gapBetween(nestedList.children[0], nestedList.children[1]) <= smallGap, 'Nested lists have excessive spacing');
         };
-        assertMarkdown(stream, 'SELECT total');
+        assertMarkdown(stream, 'SELECT total', false);
         finishNativeMarkdown?.();
-        const saved = await waitFor('saved Markdown', () =>
-          document.querySelector('[data-response-turn] [data-role="assistant"] .notebook-markdown'));
-        assertMarkdown(saved, '  FROM sales');
+        const savedMarkdown = () => document.querySelector('[data-response-turn] [data-role="assistant"] .notebook-markdown');
+        const saved = await waitFor('saved Markdown', savedMarkdown);
+        assertMarkdown(saved, '  FROM sales', true);
+        button('Open second')?.click();
+        await waitFor('other conversation', () => document.querySelector('#chat-title')?.textContent === other.title);
+        check(!savedMarkdown(), 'The earlier reply leaked into the other conversation');
+        button('Open first')?.click();
+        assertMarkdown(await waitFor('reopened Markdown', savedMarkdown), '  FROM sales', true);
         return;
       }
       if (fixtureMode.has('native-failure')) {

@@ -22,6 +22,7 @@ import { admissionMessage, DEFAULT_CHAT_EFFORT, effortLabel, type ChatConfigurat
 import { refreshCodexCapabilities, useCodexCapabilities } from './codexCapabilities';
 import { Button, IconButton } from './components/ui/button';
 import { ConfirmationDialog, Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader, DialogTitle } from './components/ui/dialog';
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from './components/ui/collapsible';
 import { Combobox, ComboboxContent, ComboboxItem, ComboboxList, ComboboxTrigger } from './components/ui/combobox';
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from './components/ui/context-menu';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator,
@@ -185,7 +186,8 @@ type TimelineEntry =
   | { kind: 'activity'; turn: ConversationTurn }
   | { kind: 'message'; message: ConversationMessage };
 
-type NativeTimelineEntry = { kind: 'native_result'; result: NativeResult };
+type NativeTimelineEntry = { kind: 'native_result'; result: NativeResult } |
+  { kind: 'native_supporting'; turnId: string; results: NativeResult[] };
 
 function appendNativeResults(timeline: TimelineEntry[], results: NativeResult[]): (TimelineEntry | NativeTimelineEntry)[] {
   const finalIndex = new Map<string, number>();
@@ -201,9 +203,16 @@ function appendNativeResults(timeline: TimelineEntry[], results: NativeResult[])
     if (group) group.push(result);
     else byIndex.set(index, [result]);
   }
-  return timeline.flatMap((node, index) => [
-    node, ...(byIndex.get(index) ?? []).map(result => ({ kind: 'native_result' as const, result })),
-  ]);
+  return timeline.flatMap((node, index) => {
+    const entries: (TimelineEntry | NativeTimelineEntry)[] = [node];
+    const supporting: NativeResult[] = [];
+    for (const result of byIndex.get(index) ?? []) {
+      if (!result.chart && result.preview.presentation === 'supporting') supporting.push(result);
+      else entries.push({ kind: 'native_result', result });
+    }
+    if (supporting.length) entries.push({ kind: 'native_supporting', turnId: supporting[0].turn_id, results: supporting });
+    return entries;
+  });
 }
 
 function buildChatTimeline(
@@ -1059,6 +1068,18 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
           <MessageScrollerViewport ref={viewport} className="chat-transcript scroll-fade-t" tabIndex={0} aria-label="Conversation messages">
             <MessageScrollerContent ref={thread} className="chat-thread">
               {timeline.map(node => {
+                if (node.kind === 'native_supporting') return <MessageScrollerItem key={`native-supporting-${node.turnId}`}
+                  messageId={`native-supporting-${node.turnId}`}>
+                  <Message align="start" className="chat-message"><MessageContent>
+                    <Collapsible>
+                      <CollapsibleTrigger render={<Button variant="ghost" size="small" className="chat-operation-trigger"/>}>
+                        Supporting results ({node.results.length}) <ChevronDown aria-hidden="true"/>
+                      </CollapsibleTrigger>
+                      <CollapsibleContent>{node.results.map(result => <NativeChatResult key={result.execution_id}
+                        result={result} projectId={active.project_id} id={active.id}/>)}</CollapsibleContent>
+                    </Collapsible>
+                  </MessageContent></Message>
+                </MessageScrollerItem>;
                 if (node.kind === 'native_result') return <MessageScrollerItem key={`native-result-${node.result.execution_id}`}
                   messageId={`native-result-${node.result.execution_id}`}>
                   <Message align="start" className="chat-message"><MessageContent>

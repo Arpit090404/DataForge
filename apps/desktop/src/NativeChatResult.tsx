@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { Info } from 'lucide-react';
-import { ChatResultView, type ResultPreview } from './ChatResultDelivery';
+import { ChatResultView, type ResultColumnRoles, type ResultPreview } from './ChatResultDelivery';
 import { validateChart, type AnalyticalChartSpec } from './analyticalCharts';
 import { conversationError } from './conversations';
 import { Button } from './components/ui/button';
@@ -17,6 +17,7 @@ export type NativeResult = {
   named_result_id?: string | null;
   source_fingerprint: string;
   preview: ResultPreview;
+  column_roles?: ResultColumnRoles;
   chart: AnalyticalChartSpec | null;
 };
 
@@ -64,6 +65,8 @@ export function NativeChatResult({ result, projectId, id }: { result: NativeResu
   const [selection, setSelection] = useState<{ chartId: string | null; view: 'table' | 'chart' }>();
   const [edited, setEdited] = useState<{ chartId: string; chart: AnalyticalChartSpec | null }>();
   const [saving, setSaving] = useState(false);
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const [exact, setExact] = useState(false);
   const [issue, setIssue] = useState<{ chartId: string; message: string }>();
   const chart = edited?.chartId === chartId ? edited.chart : result.chart;
   const view = selection?.chartId === chartId ? selection.view : chart ? 'chart' : 'table';
@@ -92,19 +95,25 @@ export function NativeChatResult({ result, projectId, id }: { result: NativeResu
       {partial && <span className="chat-result-partial">Partial preview</span>}
     </div>
     <ChatResultView preview={result.preview} view={view} chartConfig={chart} chartReady={!result.preview.preview_truncated} chartBusy={saving}
+      tablePresentation={{ roles: result.column_roles, exact }}
       validate={validateNativeChart} onTable={() => setSelection({ chartId, view: 'table' })}
       onChart={() => setSelection({ chartId, view: 'chart' })} onSave={next => void saveChart(next)}/>
     {error && <p className="inline-error" role="alert">{error}</p>}
     {result.preview.has_more && <p className="chat-result-notice">The query returned a partial result.</p>}
     {result.preview.preview_truncated && <p className="chat-result-notice">The saved preview omits rows, columns, or long cell values.</p>}
     <div className="chat-result-actions">
-      <Popover><PopoverTrigger render={<Button variant="ghost" size="small" className="chat-result-details-action" aria-label="Result details"/>}>
+      <Popover open={detailsOpen} onOpenChange={setDetailsOpen}><PopoverTrigger render={<Button variant="ghost" size="small" className="chat-result-details-action" aria-label="Result details"/>}>
         <Info aria-hidden="true"/> Result details
       </PopoverTrigger><PopoverContent><div className="chat-result-details"><PopoverTitle>Result details</PopoverTitle>
         <dl><div><dt>{result.named_result_id ? 'Session Result' : 'Dataset'}</dt><dd>{result.dataset_name}</dd></div>
           {result.named_result_id && <div><dt>Dataset ID</dt><dd>{result.dataset_id}</dd></div>}
           <div><dt>Source revision</dt><dd>{result.source_fingerprint}</dd></div>
           <div><dt>Execution ID</dt><dd>{result.execution_id}</dd></div></dl>
+        <Button variant="secondary" size="small" className="mt-[var(--space-2)]" onClick={() => {
+          setExact(!exact);
+          setSelection({ chartId, view: 'table' });
+          setDetailsOpen(false);
+        }}>{exact ? 'Show formatted values' : 'Show exact values'}</Button>
       </div></PopoverContent></Popover>
     </div>
   </section>;

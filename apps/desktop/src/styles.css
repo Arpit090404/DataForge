@@ -682,6 +682,12 @@ input[type="checkbox"]{accent-color:var(--color-accent)}
 .chat-response .notebook-markdown{max-width:none;padding:0}
 .chat-response .notebook-markdown :is(p,li){white-space:pre-wrap}
 .chat-response .notebook-markdown :is(ul,ol){white-space:normal}
+.chat-response .notebook-markdown :where(h1,h2,h3,h4,h5,h6,p,ul,ol,pre,blockquote,hr,.markdown-table-scroll){margin-block:0}
+.chat-response .notebook-markdown > * + *,
+.chat-response .notebook-markdown blockquote > * + *{margin-block-start:var(--space-2)}
+.chat-response .notebook-markdown > * + :is(h1,h2,h3,h4,h5,h6,.markdown-table-scroll),
+.chat-response .notebook-markdown > .markdown-table-scroll + *{margin-block-start:var(--space-3)}
+.chat-response .notebook-markdown li > * + :is(p,ul,ol,pre,blockquote,.markdown-table-scroll){margin-block-start:var(--space-1)}
 .notebook-markdown pre code{font-family:var(--font-family-code)}
 .notebook-markdown .markdown-table-scroll{max-width:100%;overflow-x:auto;border:1px solid var(--color-border);border-radius:var(--radius-small)}
 .notebook-markdown .markdown-table-scroll :is(th,td){position:static;max-width:none;white-space:nowrap;overflow:visible}
@@ -1176,6 +1182,10 @@ select:focus-visible{color:var(--color-accent)}
 .chat-result-notice,.chat-result-empty{margin:0}
 .chat-result-partial{color:var(--color-warning);font-size:var(--font-size-meta);font-weight:var(--font-weight-semibold)}
 .chat-result-table-scroll{min-width:0;max-height:360px;overflow:auto;border:1px solid var(--color-border)}
+.chat-native-result-table th>span{max-width:none;overflow:visible;white-space:normal;overflow-wrap:break-word}
+.chat-native-result-table :is(th,td){vertical-align:top}
+.chat-native-result-table td:not([data-numeric]){white-space:normal;overflow-wrap:break-word}
+.chat-native-result-table :is(th,td)[data-numeric]{max-width:none;text-align:end;font-variant-numeric:tabular-nums;white-space:nowrap}
 .chat-result-actions{margin-top:var(--space-1)}
 .chat-result-discuss.ui-button{border-color:transparent;background:var(--color-selected);color:var(--color-text)}
 .chat-result-discuss.ui-button:hover{background:var(--color-hover);color:var(--color-text)}
