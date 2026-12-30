@@ -2,10 +2,13 @@ import { useLayoutEffect, useRef, useState } from 'react';
 import { Channel, invoke } from '@tauri-apps/api/core';
 import type { ContextEvidence, ContextSelection } from './chatContext';
 import { visibleMentionText } from './chatMentions';
+import { useCodexCapabilities } from './codexCapabilities';
+import type { ChatConfiguration } from './aiProvidersStatus';
 
 export type ConversationCitation = { evidence_id: string; verified: boolean; selection: ContextSelection | null; label: string | null; status: string | null };
 
 export type ConversationSummary = {
+  configuration?: ChatConfiguration | null;
   id: string;
   project_id: string;
   investigation_id: string;
@@ -41,10 +44,24 @@ export type ConversationTurn = {
   trace?: TraceActivity[];
 };
 
-export type TraceCheckpoint = { kind: 'context_pinned'; records: number }
+export type Operation = { itemId: string; kind: string; title: string; detail?: string | null; durationMs?: number | null;
+  status: 'running' | 'waiting' | 'completed' | 'failed' | 'granted' | 'denied' | 'interrupted' };
+export function mergeCheckpoint<T extends TraceActivity>(items: T[], next: T): T[] {
+  if (next.kind !== 'operation') return items.some(item => item.kind === next.kind) ? items : [...items, next];
+  const op = next.operation;
+  const index = items.findIndex(item => item.kind === 'operation' && item.operation.itemId === op.itemId);
+  if (index < 0) return [...items, next];
+  const old = items[index];
+  if (old.kind === 'operation' && !['running', 'waiting'].includes(old.operation.status) &&
+      ['running', 'waiting'].includes(op.status)) return items;
+  return items.map((item, i) => i === index ? next : item);
+}
+
+export type TraceCheckpoint = { kind: 'operation'; operation: Operation } | { kind: 'context_pinned'; records: number }
   | { kind: 'provider_started' | 'response_received' };
 
 export type TraceActivity = TraceCheckpoint
+  | { kind: 'native_turn' | 'activity_limited' }
   | { kind: 'reasoning_summary'; text: string }
   | { kind: 'proposal_validated'; count: number }
   | { kind: 'plan_draft_validated' | 'recommendation_validated' | 'synthesis_validated' }
@@ -113,6 +130,8 @@ function savedSelection(projectId: string) {
 }
 
 export function useConversations(projectId: string | undefined, projectSession: number, reportError: (error: unknown) => void) {
+  const { configuration: defaults } = useCodexCapabilities();
+  const [savingConfiguration, setSavingConfiguration] = useState(false);
   const [list, setList] = useState<ConversationSummary[]>([]);
   const [active, setActive] = useState<Conversation | null>(null);
   const [pending, setPending] = useState(false);
@@ -131,6 +150,7 @@ export function useConversations(projectId: string | undefined, projectSession: 
 
   useLayoutEffect(() => {
     const current = ++generation.current;
+    setSavingConfiguration(false);
     setList([]);
     setActive(null);
     setDrafts({});
@@ -172,7 +192,8 @@ export function useConversations(projectId: string | undefined, projectSession: 
   }, [projectId, projectSession, reload]);
 
   function select(detail: Conversation | null) {
-    setActive(detail);
+    setActive(previous => previous && detail && previous.id === detail.id && previous.configuration
+      ? { ...detail, configuration: previous.configuration } : detail);
     try {
       const key = `dataforge.chat.selection.${projectId}`;
       if (detail) localStorage.setItem(key, detail.id);
@@ -181,8 +202,35 @@ export function useConversations(projectId: string | undefined, projectSession: 
   }
 
   function updateSummary(item: ConversationSummary) {
-    const { id, project_id, investigation_id, title, created_at, updated_at } = item;
-    setList(previous => [{ id, project_id, investigation_id, title, created_at, updated_at }, ...previous.filter(entry => entry.id !== id)]);
+    const { id, project_id, investigation_id, title, created_at, updated_at, configuration } = item;
+    setList(previous => [{ id, project_id, investigation_id, title, created_at, updated_at, configuration }, ...previous.filter(entry => entry.id !== id)]);
+  }
+
+  const needsDefaults = !pending && list.some(item => item.configuration === null);
+  const defaultModel = defaults?.model;
+  const defaultEffort = defaults?.effort;
+  useLayoutEffect(() => {
+    if (!projectId || !needsDefaults || !defaultModel || defaultEffort === undefined) return;
+    const current = generation.current;
+    const configuration = { model: defaultModel, effort: defaultEffort };
+    void invoke('set_conversation_configuration_v1', { projectId, id: null, configuration }).then(() => {
+      if (current !== generation.current) return;
+      setList(items => items.map(item => item.configuration === null ? { ...item, configuration } : item));
+      setActive(item => item?.configuration === null ? { ...item, configuration } : item);
+    }, error => { if (current === generation.current) report.current(error); });
+  }, [projectId, projectSession, needsDefaults, defaultModel, defaultEffort]);
+
+  function saveConfiguration(configuration: ChatConfiguration) {
+    if (!projectId || !active || savingConfiguration) return;
+    const id = active.id;
+    const current = generation.current;
+    setSavingConfiguration(true);
+    void invoke('set_conversation_configuration_v1', { projectId, id, configuration }).then(() => {
+      if (current !== generation.current) return;
+      setList(items => items.map(item => item.id === id ? { ...item, configuration } : item));
+      setActive(item => item?.id === id ? { ...item, configuration } : item);
+    }, error => { if (current === generation.current) report.current(error); })
+      .finally(() => { if (current === generation.current) setSavingConfiguration(false); });
   }
 
   async function run<T>(command: string, args: Record<string, unknown>, apply: (value: T) => void, onError = report.current) {
@@ -282,9 +330,8 @@ export function useConversations(projectId: string | undefined, projectSession: 
           return { ...previous, ready: true, approval: request.approval, decidingApproval: request.decidingApproval };
         if (event.kind === 'activity') {
           const activity = event.activity;
-          if (!['context_pinned', 'provider_started', 'response_received'].includes(activity.kind) ||
-            previous.trace.some(item => item.kind === activity.kind)) return previous;
-          return { ...previous, ready: true, trace: [...previous.trace, activity] };
+          if (!['operation', 'context_pinned', 'provider_started', 'response_received'].includes(activity.kind)) return previous;
+          return { ...previous, ready: true, trace: mergeCheckpoint(previous.trace, activity) };
         }
         const stage = event.kind === 'waiting' ? (native ? 'provider_starting' : 'subscription_check') : event.kind === 'stage' ? event.stage : previous.stage;
         return previous.ready && previous.stage === stage ? previous : { ...previous, ready: true, stage };
@@ -383,7 +430,7 @@ export function useConversations(projectId: string | undefined, projectSession: 
   }
 
   return {
-    list, active, pending, draft, loadError,
+    list, active, pending: pending || savingConfiguration, draft, loadError, saveConfiguration, savingConfiguration,
     localSubmission: localSubmission?.id === active?.id ? localSubmission : null,
     reply: reply?.id === active?.id && reply?.projectId === projectId ? reply : null,
     replyError: replyError?.id === active?.id ? replyError : null,
@@ -393,7 +440,7 @@ export function useConversations(projectId: string | undefined, projectSession: 
     },
     retryLoad: () => setReload(value => value + 1),
     setDraft: (text: string) => { if (active) setDrafts(previous => ({ ...previous, [active.id]: text })); },
-    create: () => run<Conversation>('create_conversation_v1', {}, detail => { updateSummary(detail); select(detail); setLoadError(false); }),
+    create: () => run<Conversation>('create_conversation_v1', { defaults }, detail => { updateSummary(detail); select(detail); setLoadError(false); }),
     createPlan: async (conversationId: string, objective: string, after: () => void, onError: (error: unknown) => void,
       attachments: string[] = []) => {
       if (!projectId || active?.id !== conversationId || locked.current) return;

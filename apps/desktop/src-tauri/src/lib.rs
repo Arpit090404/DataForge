@@ -25,7 +25,7 @@ mod conversation;
 #[path = "conversation_app_server.rs"]
 mod conversation_rpc;
 
-const SCHEMA_VERSION: i64 = 44;
+const SCHEMA_VERSION: i64 = 45;
 const MAX_SCAN_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_SCAN_ROWS: usize = 20_000;
 const MAX_COLUMNS: usize = 128;
@@ -158,6 +158,7 @@ fn db(project: &Path) -> Result<Connection> {
         if current < 41 { conversation::provider::create_native_tables(&conn)?; }
         if current < 42 { conversation::provider::create_agent_tables(&conn)?; }
         if current < 43 { conversation::native_tools::create_tables(&conn)?; }
+        if current < 45 { conversation::preferences::create_columns(&conn)?; }
         if current < 44 { project_context::create_indexes(&conn)?; }
         if (24..28).contains(&current) || current == 34 {
             let damaged: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM pragma_foreign_key_check)",[],|r|r.get(0))
@@ -255,6 +256,7 @@ fn create_project_inner(name: &str, location: &str) -> Result<ProjectState> {
     conversation::title::create_column(&conn)?;
     conversation::handoff::create_tables(&conn)?;
     conversation::trace::create_column(&conn)?;
+    conversation::preferences::create_columns(&conn)?;
     project_context::create_indexes(&conn)?;
     conn.pragma_update(None, "user_version", SCHEMA_VERSION).map_err(|_| storage_error())?;
     conn.execute_batch("COMMIT").map_err(|_| storage_error())?;
@@ -845,9 +847,15 @@ async fn list_conversations_v1(project_id: String, state: State<'_, ActiveProjec
         .await.map_err(|_| storage_error())?
 }
 #[tauri::command]
-async fn create_conversation_v1(project_id: String, state: State<'_, ActiveProject>) -> Result<conversation::ConversationDetail> {
+async fn set_conversation_configuration_v1(project_id: String, id: Option<String>, configuration: conversation::preferences::Configuration, state: State<'_, ActiveProject>) -> Result<()> {
     let project = active(&state)?;
-    tauri::async_runtime::spawn_blocking(move || conversation::create(&project, &project_id))
+    tauri::async_runtime::spawn_blocking(move || conversation::preferences::set(&project, &project_id, id.as_deref(), configuration))
+        .await.map_err(|_| storage_error())?
+}
+#[tauri::command]
+async fn create_conversation_v1(project_id: String, defaults: Option<conversation::preferences::Configuration>, state: State<'_, ActiveProject>) -> Result<conversation::ConversationDetail> {
+    let project = active(&state)?;
+    tauri::async_runtime::spawn_blocking(move || conversation::create_with_defaults(&project, &project_id, defaults))
         .await.map_err(|_| storage_error())?
 }
 #[tauri::command]
@@ -1521,7 +1529,7 @@ pub fn run() {
             add_block, update_block, update_result_block, delete_block, move_block, get_execution_result,
             add_notebook_chart_v1, get_notebook_chart_v1, save_notebook_chart_v1,
             import_notebook_ipynb_v1, export_notebook_ipynb_v1,
-            list_conversations_v1, create_conversation_v1, open_conversation_v1,
+            list_conversations_v1, set_conversation_configuration_v1, create_conversation_v1, open_conversation_v1,
             list_conversation_proposals_v1, get_analytical_chart_v1, save_analytical_chart_v1,
             decide_conversation_proposal_v1,
             approve_and_run_conversation_proposal_v1, run_conversation_proposal_v1, cancel_conversation_proposal_v1,

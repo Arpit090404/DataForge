@@ -1,0 +1,14 @@
+.ui-popover-popup.codex-usage {
+  display: grid;
+  gap: var(--space-3);
+  max-height: min(var(--available-height, 100vh), calc(100vh - 2 * var(--space-4)));
+  font-variant-numeric: tabular-nums;
+}
+
+.codex-usage :is(h2, strong) {
+  color: var(--color-text);
+  font-weight: var(--font-weight-semibold);
+}
+
+.codex-usage h2 { margin: 0; font-size: var(--font-size-component); }
+.codex-usage p { margin: 0; font-size: var(--font-size-meta); }

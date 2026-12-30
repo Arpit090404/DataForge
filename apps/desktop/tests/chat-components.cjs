@@ -81,7 +81,8 @@ async function inspect() {
     else if (narrow) await call('Emulation.setDeviceMetricsOverride', { width: 900, height: 600, deviceScaleFactor: 1, mobile: false });
     else if (markdown || mode.includes('&native-charts')) await call('Emulation.clearDeviceMetricsOverride');
     await call('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: mode.includes('reduced-motion') ? 'reduce' : 'no-preference' }] });
-    const url = `http://127.0.0.1:1420/tests/conversation-provider-preview.html?${mode}&verify${process.env.CHAT_INSPECT_INITIAL ? '&inspect-initial' : ''}${process.env.CHAT_INSPECT_EDITOR ? '&inspect-editor' : ''}`;
+    const fixture = mode.startsWith('codex-usage') ? 'codex-usage' : 'conversation-provider';
+    const url = `http://127.0.0.1:1420/tests/${fixture}-preview.html?${mode}&verify${process.env.CHAT_INSPECT_INITIAL ? '&inspect-initial' : ''}${process.env.CHAT_INSPECT_EDITOR ? '&inspect-editor' : ''}`;
     browserErrors.length = 0;
     await call('Page.navigate', { url });
     let result;
@@ -99,7 +100,7 @@ async function inspect() {
       throw Error(`${mode}: ${result?.failure ?? 'timed out'}\n${detail.result?.result?.value ?? ''}\n${browserErrors.slice(-5).join('\n')}`);
     }
     process.stdout.write(`${mode}: passed\n`);
-    if (mode.startsWith('provider-settings')) {
+    if (mode.startsWith('provider-settings') || mode.startsWith('codex-usage')) {
       const capture = await call('Page.captureScreenshot', { format: 'png' });
       const imagePath = path.join(os.tmpdir(), `dataforge-${mode.replace('&', '-')}.png`);
       fs.writeFileSync(imagePath, Buffer.from(capture.result.data, 'base64'));

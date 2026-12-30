@@ -332,13 +332,10 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
   const [cloudReview, setCloudReview] = useState<'send' | 'details'>();
   const [acknowledgedScope, setAcknowledgedScope] = useState<string>();
   const [nativeMode, setNativeMode] = useState<'ask' | 'plan'>('ask');
-  const [nativeModelChoice, setNativeModelChoice] = useState<string>();
   const native = nativeStatus?.projectId === projectId ? nativeStatus?.value : undefined;
   const nativeStatusError = statusFailure?.projectId === projectId ? statusFailure?.message : undefined;
   const nativeEnabled = native?.enabled === true;
   const guardedEnabled = native?.enabled === false;
-  const nativeModel = native?.models?.find(item => item.model === nativeModelChoice)
-    ?? native?.models?.find(item => item.is_default) ?? native?.models?.[0];
   useEffect(() => {
     if (!projectId) return;
     let current = true;
@@ -350,7 +347,7 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
     });
     return () => { current = false; };
   }, [projectId, nativeRefresh]);
-  useEffect(() => { setCloudReview(undefined); setAcknowledgedScope(undefined); setNativeModelChoice(undefined); setNativeMode('ask'); }, [projectId]);
+  useEffect(() => { setCloudReview(undefined); setAcknowledgedScope(undefined); setNativeMode('ask'); }, [projectId]);
   const { proposals, plans, context, persistent } = investigation;
   const persistentItems: ContextOption[] = persistent.value?.selected.map(item => ({ selection: item.selection,
     status: item.current_status, label: item.label, detail: item.detail })) ?? [];
@@ -395,7 +392,10 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
   const [mode, setMode] = useState<'ask' | 'analyze' | 'investigate'>('ask');
   const [atBottom, setAtBottom] = useState(true);
   const { diagnostic, loading, error: capabilityError, models, configuration, model, issue,
-    configurationReady, chooseModel, chooseEffort } = useCodexCapabilities();
+    configurationReady, chooseModel, chooseEffort } = useCodexCapabilities({
+      configuration: active?.configuration, nativeModels: nativeEnabled ? native?.models ?? [] : undefined,
+      save: chat.saveConfiguration,
+    });
 
   function captureRequest(request: OutboundDraft): OutboundRequest | undefined {
     if (!configurationReady || !configuration || !model) {
@@ -936,13 +936,13 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
 
   const canSave = !chat.pending && !reply && !preparing && !pendingSend && !!chat.draft.trim();
   const hasDatasetContext = allContextItems.some(item => item.selection.kind === 'dataset') || datasetMentions(chat.draft).length > 0;
-  const canSendNative = canSave && !nativeStatusError && !!native?.disclosure_key && !!nativeModel;
+  const canSendNative = canSave && !nativeStatusError && !!native?.disclosure_key && configurationReady;
   const canSend = nativeEnabled ? canSendNative : canSave && guardedEnabled && configurationReady
     && context.ready && persistent.ready && !persistent.busy && (mode === 'ask' || mode === 'analyze' && hasDatasetContext);
   const sendNative = (key: string) => {
-    if (!active || !nativeModel || !canSendNative || native?.disclosure_key !== key) return;
+    if (!active || !configuration || !canSendNative || native?.disclosure_key !== key) return;
     followBottom.current = true;
-    chat.startNativeReply(active.id, chat.draft, { model: nativeModel.model, effort: 'low',
+    chat.startNativeReply(active.id, chat.draft, { ...configuration,
       planMode: nativeMode === 'plan', disclosureKey: key });
   };
   const planByInvestigation = new Map(plans.entries.map(entry => [entry.state.investigation_id, entry]));
@@ -1265,7 +1265,7 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
         </p>}
         {guardedEnabled && mode === 'analyze' && !hasDatasetContext && <p className="chat-mode-hint">Attach or mention a dataset to request analysis.</p>}
         {guardedEnabled && mode === 'investigate' && activePlanExhausted && <p className="chat-mode-hint">Investigation limit reached. You can still edit the plan.</p>}
-        {guardedEnabled && !loading && issue && <p className="chat-mode-hint">{issue}</p>}
+        {(guardedEnabled || nativeEnabled) && !loading && issue && <p className="chat-mode-hint">{issue}</p>}
         {!native && <div className="chat-transport-status">
           {nativeStatusError ? <>
             <p className="inline-error" role="alert">{nativeStatusError}</p>
@@ -1347,32 +1347,31 @@ export function ChatWorkspace({ chat, investigation, target, onTargetShown, plan
             <div className="chat-composer-actions-right">
             <div className="chat-model-effort-group" role="group" aria-label="Codex configuration">
               <DropdownMenu>
-                <DropdownMenuTrigger disabled={nativeEnabled ? !native?.models?.length : loading || !models.length} render={<Button type="button" variant="ghost" size="small"
+                <DropdownMenuTrigger disabled={chat.savingConfiguration || loading || !models.length} render={<Button type="button" variant="ghost" size="small"
                   className="chat-composer-model chat-model-trigger"
-                  aria-label={(nativeEnabled ? nativeModel : model) ? `Selected model: ${(nativeEnabled ? nativeModel : model)?.display_name}`
-                    : (nativeEnabled ? native?.models?.length : models.length) ? 'Choose Codex model' : 'Codex model unavailable'}/>}>
-                  <span className="chat-model-label">{(nativeEnabled ? nativeModel : model)?.display_name ?? ((nativeEnabled ? native?.models?.length : models.length) ? 'Choose model' : 'Model unavailable')}</span>
+                  aria-label={model ? `Selected model: ${model?.display_name}`
+                    : models.length ? 'Choose Codex model' : 'Codex model unavailable'}/>}>
+                  <span className="chat-model-label">{model?.display_name ?? (models.length ? 'Choose model' : 'Model unavailable')}</span>
                   <ChevronDown aria-hidden="true"/>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent side="top" align="end" className="chat-composer-menu">
-                  <DropdownMenuRadioGroup value={(nativeEnabled ? nativeModel?.model : configuration?.model) ?? ''}
-                    onValueChange={nativeEnabled ? setNativeModelChoice : chooseModel}>
-                    {(nativeEnabled ? native?.models ?? [] : models).map(item => <DropdownMenuRadioItem key={item.model} value={item.model} closeOnClick>
+                  <DropdownMenuRadioGroup value={configuration?.model ?? ''}
+                    onValueChange={chooseModel}>
+                    {models.map(item => <DropdownMenuRadioItem key={item.model} value={item.model} closeOnClick>
                       {item.display_name}
                     </DropdownMenuRadioItem>)}
                   </DropdownMenuRadioGroup>
                 </DropdownMenuContent>
               </DropdownMenu>
               <DropdownMenu>
-                <DropdownMenuTrigger disabled={nativeEnabled ? !nativeModel : loading || !model?.supported_efforts.length}
+                <DropdownMenuTrigger disabled={chat.savingConfiguration || loading || !model?.supported_efforts.length}
                   render={<Button type="button" variant="ghost" size="small" className="chat-effort-trigger"
-                    aria-label={`Reasoning effort: ${nativeEnabled ? 'Low' : effortLabel(configuration?.effort ?? '', model)}`}/>}>
-                  {nativeEnabled ? 'Low' : effortLabel(configuration?.effort ?? '', model)}<ChevronDown aria-hidden="true"/>
+                    aria-label={`Reasoning effort: ${effortLabel(configuration?.effort ?? '', model)}`}/>}>
+                  {effortLabel(configuration?.effort ?? '', model)}<ChevronDown aria-hidden="true"/>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent side="top" align="end" className="chat-composer-menu">
-                  <DropdownMenuRadioGroup value={nativeEnabled ? 'low' : configuration?.effort ?? ''} onValueChange={nativeEnabled ? undefined : chooseEffort}>
-                    {nativeEnabled ? <DropdownMenuRadioItem value="low" closeOnClick>Low</DropdownMenuRadioItem>
-                    : model?.supported_efforts.map(effort => <DropdownMenuRadioItem key={effort} value={effort} closeOnClick
+                  <DropdownMenuRadioGroup value={configuration?.effort ?? ''} onValueChange={chooseEffort}>
+                    {model?.supported_efforts.map(effort => <DropdownMenuRadioItem key={effort} value={effort} closeOnClick
                       title={model.effort_descriptions?.[effort]} disabled={!model.guarded_efforts.includes(effort)}>
                       {effortLabel(effort, model)}{!model.guarded_efforts.includes(effort) ? ' (unavailable)' : ''}
                     </DropdownMenuRadioItem>)}

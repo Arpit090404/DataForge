@@ -7,6 +7,9 @@ use crate::{storage_error, Result};
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum TraceActivity {
     ContextPinned { records: usize },
+    Operation { operation: crate::conversation_rpc::NativeActivity },
+    NativeTurn,
+    ActivityLimited,
     ProviderStarted,
     ResponseReceived,
     ReasoningSummary { text: String },

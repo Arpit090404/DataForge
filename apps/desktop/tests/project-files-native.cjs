@@ -269,7 +269,32 @@ async function main() {
       if (!nativeComposer) {
         const override = await invoke('get_audit_review_override_v1', {});
         assert.equal(typeof override, 'boolean');
-        await click(button('AI Providers settings'));
+        for (const [width, height] of [[1440, 850], [970, 680]]) {
+          resize(width, height);
+          await until(() => evaluate(width === 1440 ? 'innerWidth > 1100' : 'innerWidth < 1000'), 'settings viewport');
+          const fits = selector => until(() => evaluate(`(() => {
+            const element = ${query(selector)};
+            const rect = element?.getBoundingClientRect();
+            return rect?.height > 0 && rect.left >= 0 && rect.top >= 0 && rect.right <= innerWidth &&
+              rect.bottom <= innerHeight && element.scrollWidth <= element.clientWidth;
+          })()`), 'visible ' + selector);
+          await click(button('Settings'));
+          await menu('Chat');
+          await waitForText('New conversation defaults');
+          await fits('#default-chat-model');
+          await fits('#default-chat-effort');
+          await click(button('Close Chat settings'));
+          await until(() => evaluate('!' + query('#default-chat-model')), 'Chat settings closed');
+          await click(button('Codex usage'));
+          await waitForText('Codex disconnected');
+          await fits('.codex-usage');
+          assert.equal(await evaluate('document.querySelectorAll(".codex-usage [role=progressbar]").length'), 0);
+          await click(button('Codex usage'));
+          await until(() => evaluate('!' + query('.codex-usage')), 'usage closed');
+          console.log('Packaged Chat defaults and disconnected Codex usage passed at', await evaluate('innerWidth'), 'CSS px.');
+        }
+        await click(button('Settings'));
+        await menu('AI Providers');
         await waitFor('.ai-providers-dialog');
         await waitForText('Signed out');
         const reviewSwitch = query('.ai-providers-dialog [role="switch"]:not([aria-disabled="true"])');
@@ -291,6 +316,22 @@ async function main() {
         await invoke('rename_conversation_v1', { projectId, id, title: 'Saved composer fixture' });
         await invoke('save_conversation_message_v1', { projectId, id, messageId: require('node:crypto').randomUUID(),
           text: 'Saved project conversation marker' });
+        const configuration = { model: 'fixture-retired', effort: 'high' };
+        await invoke('set_conversation_configuration_v1', { projectId, id, configuration });
+        // Seed only this run's disposable project. No provider call or real user project.
+        const db = new (require('node:sqlite').DatabaseSync)(path.join(projectPath, 'project.sqlite'));
+        try {
+          const trace = [{ kind: 'native_turn' }, ...['completed', 'denied'].map((status, i) => ({
+            kind: 'operation', operation: { itemId: 'saved-' + i, kind: i ? 'permission' : 'analytics',
+              title: i ? 'Edit file' : 'Execute DuckDB analysis', status, durationMs: i ? null : 73,
+              detail: i ? null : '16 saved rows' },
+          }))];
+          assert.equal(db.prepare("UPDATE conversation_turns SET status='completed',trace_json=? WHERE conversation_id=?")
+            .run(JSON.stringify(trace), id).changes, 1);
+          db.prepare("INSERT INTO conversation_messages(id,conversation_id,turn_id,sequence,role,status,body,created_at) " +
+            "SELECT ?,conversation_id,id,2,'assistant','saved','Saved answer fixture',updated_at FROM conversation_turns WHERE conversation_id=?")
+            .run(require('node:crypto').randomUUID(), id);
+        } finally { db.close(); }
 
         const open = async () => {
           await waitFor(button('Open project'));
@@ -345,6 +386,29 @@ async function main() {
           await evaluate('window.releaseComposerStatus()');
           await waitFor(button('Cloud disclosure'));
           await waitForText('Saved project conversation marker');
+          assert.deepEqual((await invoke('open_conversation_v1', { projectId, id })).configuration, configuration);
+          const toggle = '[data-activity-turn] button[aria-label^="Worked for"]';
+          await waitFor(toggle);
+          assert.equal(await evaluate(query(toggle) + '.getAttribute("aria-expanded")'), 'false');
+          await click(toggle);
+          await waitFor('[data-operation-status="denied"]');
+          assert.equal(await evaluate('document.querySelectorAll("[data-operation-status]").length'), 2);
+          await click('[data-operation-status="completed"] button');
+          await waitForText('16 saved rows');
+          await waitForText('Saved answer fixture');
+          await until(() => evaluate(`(() => {
+            const group = document.querySelector('[data-activity-turn]');
+            const rows = group.querySelectorAll('[data-operation-status]');
+            return !group.getAnimations({subtree:true}).some(animation => animation.playState === 'running')
+              && rows[0].getBoundingClientRect().bottom <= rows[1].getBoundingClientRect().top + 1
+              && rows[1].getBoundingClientRect().bottom <= group.getBoundingClientRect().bottom + 1;
+          })()`), 'expanded activity fits above the answer');
+          if (process.argv.includes('--native-composer-screenshots')) {
+            const width = await evaluate('innerWidth');
+            const capture = await cdp('Page.captureScreenshot', { format: 'png' });
+            fs.writeFileSync(path.join(os.tmpdir(), 'dataforge-activity-' + width + '.png'), Buffer.from(capture.data, 'base64'));
+          }
+          await click(toggle);
         };
 
         const composer = 'textarea[aria-label="Message"]';
@@ -1148,8 +1212,10 @@ async function main() {
     socket?.close();
     app.kill();
     await sleep(300);
-    try { fs.rmSync(directory, { recursive: true, force: true, maxRetries: 4, retryDelay: 200 }); } catch { /* WebView2 may still be leaving its isolated profile. */ }
+    if (process.argv.includes('--keep-fixtures')) console.log('Retained test profile:', directory);
+    else try { fs.rmSync(directory, { recursive: true, force: true, maxRetries: 4, retryDelay: 200 }); } catch { /* WebView2 may still be leaving its isolated profile. */ }
     for (const fixture of proposals) {
+      if (process.argv.includes('--keep-fixtures')) break;
       const root = path.resolve(fixture.root);
       if (!/^dataforge-proposal-[\da-f-]{36}$/i.test(path.basename(root)) || path.dirname(root) !== path.resolve(os.tmpdir()) ||
           path.dirname(path.resolve(fixture.path)) !== root) continue;

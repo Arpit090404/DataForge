@@ -21,6 +21,8 @@ import { SidebarResizeHandle } from './components/ui/sidebar-resize-handle';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from './components/ui/tabs';
 import NotebookWorkspace from './Notebook';
 import NotebookSessionResults from './NotebookSessionResults';
+import ChatSettings from './ChatSettings';
+import CodexUsage from './CodexUsage';
 import AIProvidersSettings from './AIProvidersSettings';
 import { startCodexCapabilityRefresh } from './codexCapabilities';
 import { ProjectFiles } from './ProjectFiles';
@@ -204,6 +206,7 @@ export default function App() {
     } catch { /* Layout remains usable when storage is unavailable. */ }
   }, [sidebarWidth, inspectorWidth]);
   const [showCreate, setShowCreate] = useState(false);
+  const [showChatSettings, setShowChatSettings] = useState(false);
   const [showProviders, setShowProviders] = useState(false);
   const [pendingProject, setPendingProject] = useState<'new' | 'open' | null>(null);
   const [pendingSource, setPendingSource] = useState<Dataset | null>(null);
@@ -480,7 +483,14 @@ export default function App() {
       <div className="top-actions">
         <IconButton label="New project" onClick={() => requestProject('new')}><Plus size={16}/></IconButton>
         <IconButton label="Open project" onClick={() => requestProject('open')}><FolderOpen size={16}/></IconButton>
-        <IconButton label="AI Providers settings" onClick={() => setShowProviders(true)}><Settings2 size={16}/></IconButton>
+        <CodexUsage onOpenProviders={() => setShowProviders(true)}/>
+        <DropdownMenu>
+          <DropdownMenuTrigger render={<Button variant="icon" aria-label="Settings" title="Settings"/>}><Settings2 size={16}/></DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            <DropdownMenuItem onClick={() => setShowChatSettings(true)}>Chat</DropdownMenuItem>
+            <DropdownMenuItem onClick={() => setShowProviders(true)}>AI Providers</DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
         {inspectorAvailable ? <IconButton label={inspectorVisible ? 'Hide inspector' : 'Show inspector'} aria-pressed={inspectorVisible} onClick={() => setInspectorOpen(open => !open)}>{inspectorVisible ? <PanelRightClose size={16}/> : <PanelRightOpen size={16}/>}</IconButton> :
           <DropdownMenu>
             <DropdownMenuTrigger render={<Button ref={narrowToolsTrigger} variant="icon" aria-label="Open sidebar tool" title="Open sidebar tool"/>}><PanelRightOpen aria-hidden="true"/></DropdownMenuTrigger>
@@ -619,6 +629,7 @@ export default function App() {
         <DialogFooter><Button ref={filesDialogClose} size="small" onClick={() => setFilesDialogOpen(false)}>Close</Button></DialogFooter>
       </DialogContent>
     </Dialog>}
+    {showChatSettings && <ChatSettings onClose={() => setShowChatSettings(false)}/>}
     {showProviders && <AIProvidersSettings projectId={project?.id} onClose={() => setShowProviders(false)}/>}
     <ConfirmationDialog open={pendingProject !== null} title="Discard unsaved notebook edits?" description={`Your unsaved notebook edits will be lost if you ${pendingProject === 'new' ? 'create' : 'open'} another project.`} confirmLabel="Discard edits" destructive onCancel={() => setPendingProject(null)} onConfirm={confirmProject}/>
     <ConfirmationDialog open={pendingSource !== null} title="Remove source from project?" description={`${pendingSource?.name ?? 'This source'} will be removed from this project's source list. The original CSV file and saved execution history will remain. Re-adding it later creates a new registration.`} confirmLabel="Remove source" destructive busy={!!busy} onCancel={() => setPendingSource(null)} onConfirm={() => void removeSource()}/>

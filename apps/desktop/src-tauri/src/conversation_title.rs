@@ -76,6 +76,46 @@ fn fallback(subject: &str) -> String {
     }
 }
 
+// Native thread/name/set requires a caller-provided name. Keep the title local
+// and make the existing conversation flag the sole authority across thread changes.
+fn native_title(subject: &str) -> Option<String> {
+    let display = mentions::display_history(subject);
+    let words = display.split_whitespace()
+        .take(32)
+        .filter(|word| !word.starts_with('@'))
+        .take_while(|word| {
+            let lower = word.to_ascii_lowercase();
+            !word.contains(['=', '/', '\\', '@', ':']) &&
+                !["password", "secret", "token", "credential", "api_key", "api-key", "bearer", "sk-"]
+                    .iter().any(|marker| lower.contains(marker))
+        })
+        .map(|word| word.trim_matches(|c: char| !c.is_alphanumeric()))
+        .filter(|word| !word.is_empty() && word.len() <= 40)
+        .skip_while(|word| matches!(word.to_ascii_lowercase().as_str(),
+            "hi" | "hello" | "hey" | "there" | "thanks" | "thank" | "you" | "ok" | "okay" |
+            "please" | "can" | "could" | "would" | "show" | "give" | "me" | "tell" | "a" | "the"))
+        .take(6)
+        .collect::<Vec<_>>();
+    let topic = words.join(" ");
+    if matches!(topic.to_ascii_lowercase().as_str(),
+        "" | "good morning" | "good evening" | "good afternoon" | "how are you" | "help" | "test" |
+        "new conversation" | "data analysis") {
+        return None;
+    }
+    let title = fallback(&topic);
+    (title != "Initial Data Discussion" && title.len() <= MAX_TITLE_BYTES).then_some(title)
+}
+
+pub(super) fn assign_native(conn: &Connection, id: &str, subject: &str) -> Result<()> {
+    if let Some(title) = native_title(subject) {
+        conn.execute(
+            "UPDATE conversations SET title=?1,title_finalized=1 WHERE id=?2 AND title_finalized=0",
+            params![title, id],
+        ).map_err(|_| storage_error())?;
+    }
+    Ok(())
+}
+
 pub(super) fn assign_after_reply(
     conn: &Connection, id: &str, turn: &str, suggested: Option<String>, request_subject: &str,
 ) -> Result<()> {
@@ -94,4 +134,35 @@ pub(super) fn assign_after_reply(
                          WHERE conversation_id=?2 AND role='assistant' AND turn_id<>?3)",
         params![title, id, turn],
     ).map(|_| ()).map_err(|_| storage_error())
+}
+
+#[cfg(test)]
+mod native_tests {
+    use super::*;
+
+    #[test]
+    fn native_titles_wait_for_a_topic_and_never_overwrite_a_manual_or_final_title() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE conversations(id TEXT PRIMARY KEY,title TEXT,title_finalized INTEGER,thread_id TEXT);
+             INSERT INTO conversations VALUES('chat','New conversation',0,'original'),
+                                             ('manual','New conversation',1,'manual-thread');"
+        ).unwrap();
+        let title = |id: &str| conn.query_row("SELECT title FROM conversations WHERE id=?1", [id],
+            |row| row.get::<_, String>(0)).unwrap();
+        for greeting in ["Hi!", "Hello there", "Thanks!", "Good morning", "👋"] {
+            assign_native(&conn, "chat", greeting).unwrap();
+            assert_eq!(title("chat"), "New conversation");
+        }
+        let question = "Please compare revenue by city tier.";
+        assign_native(&conn, "chat", question).unwrap();
+        assert_eq!(title("chat"), "Compare revenue by city tier");
+        assert_eq!(native_title(question).unwrap(), title("chat"));
+        assert_eq!(native_title("@Sales.csv Compare revenue by city tier").unwrap(), title("chat"));
+        conn.execute("UPDATE conversations SET thread_id='replacement' WHERE id='chat'", []).unwrap();
+        assign_native(&conn, "chat", "Show sales by item type").unwrap();
+        assign_native(&conn, "manual", question).unwrap();
+        assert_eq!(title("chat"), "Compare revenue by city tier");
+        assert_eq!(title("manual"), "New conversation");
+    }
 }
