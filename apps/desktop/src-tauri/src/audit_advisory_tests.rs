@@ -5,6 +5,23 @@ use crate::audit;
 
 const SYNTHETIC_MODEL: &str = "fixture-model";
 
+#[test]
+fn review_override_is_persisted_locally_and_defaults_off() {
+    let root = Scratch::new().unwrap();
+    let config = root.0.join("preferences");
+    assert!(!review_override(&config).unwrap());
+    assert!(set_review_override(&config, true).unwrap());
+    assert!(review_override(&config).unwrap());
+    assert!(set_review_override(&config, true).unwrap());
+    assert!(!set_review_override(&config, false).unwrap());
+    assert!(!review_override(&config).unwrap());
+    let marker = config.join(REVIEW_OVERRIDE_FILE);
+    fs::write(&marker, "unexpected contents").unwrap();
+    assert_eq!(review_override(&config).unwrap_err().code, "audit_review_override_storage");
+    assert!(set_review_override(&config, false).is_err());
+    assert_eq!(fs::read_to_string(marker).unwrap(), "unexpected contents");
+}
+
 struct Fixture {
     _root: Scratch,
     project: PathBuf,
@@ -179,7 +196,7 @@ fn public_launch_requires_host_consent_and_reload_confirmation_before_preflight(
     let f = Fixture::new();
     let forged_consent = Uuid::new_v4().to_string();
     let run_missing_approval = |confirmed| run(|| Ok(f.project.clone()), &f.audit, &forged_consent,
-        confirmed, |_| panic!("an unapproved request must not reach provider preflight"))
+        confirmed, &f._root.0, |_| panic!("an unapproved request must not reach provider preflight"))
         .unwrap_err().code;
     assert_eq!(run_missing_approval(false), "audit_provider_reload_confirmation_required");
     assert_eq!(run_missing_approval(true), "audit_advisory_consent_required");
@@ -277,6 +294,9 @@ fn preview_stays_readable_and_admission_rejects_changed_or_missing_approval_inpu
         assert_eq!(evaluate(&consent, true, codex::synthetic_diagnostic(account, harness, model, None)), reason);
     }
 
+    let consent = f.approve(&control).consent_id.unwrap();
+    control.consent.lock().unwrap().as_mut().unwrap().review_override_enabled = true;
+    assert_eq!(evaluate(&consent, true, healthy_provider()), "audit_advisory_review_override_changed");
     let consent = f.approve(&control).consent_id.unwrap();
     control.consent.lock().unwrap().as_mut().unwrap().expires = Instant::now();
     assert_eq!(evaluate(&consent, true, healthy_provider()), "audit_advisory_consent_required");

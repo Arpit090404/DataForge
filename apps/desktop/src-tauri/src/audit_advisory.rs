@@ -23,7 +23,9 @@ const MARKDOWN_BYTES: usize = 48 * 1024;
 const SCHEMA: &str = include_str!("audit_advisory_schema.json");
 const RECIPIENT: &str = "OpenAI ChatGPT through the installed Codex CLI";
 const CONSENT_TTL: Duration = Duration::from_secs(300);
+const REVIEW_OVERRIDE_FILE: &str = "audit-review-minimum-allowance-override";
 static REVIEWS: ReviewControl = ReviewControl::new();
+static REVIEW_OVERRIDE_WRITE: Mutex<()> = Mutex::new(());
 
 struct ReviewControl {
     active: AtomicBool,
@@ -79,6 +81,7 @@ struct ReviewConsent {
     harness_id: String,
     account_identity: [u8; 32],
     selected_model: String,
+    review_override_enabled: bool,
 }
 
 fn consent_required() -> crate::AppError {
@@ -94,6 +97,7 @@ pub(crate) struct ReviewPreview {
     selected_model: Option<String>,
     expires_in_seconds: Option<u64>,
     blocking_reason: Option<&'static str>,
+    review_override_enabled: bool,
 }
 
 #[derive(Serialize)]
@@ -308,8 +312,44 @@ fn prepare(project: &Path, id: &str) -> Result<Disclosure> {
 
 pub(crate) fn probe() -> Result<Diagnostic> { codex::probe() }
 
-pub(crate) fn prepare_review(project: &Path, id: &str, selected_model: Option<&str>) -> Result<ReviewPreview> {
-    prepare_review_with(&REVIEWS, project, id, selected_model, probe)
+fn review_override_storage_error() -> crate::AppError {
+    error("audit_review_override_storage", "The local Audit review preference could not be read or saved.")
+}
+
+pub(crate) fn review_override(config_directory: &Path) -> Result<bool> {
+    match fs::symlink_metadata(config_directory.join(REVIEW_OVERRIDE_FILE)) {
+        Ok(metadata) if metadata.file_type().is_file() && metadata.len() == 0 => Ok(true),
+        Err(failure) if failure.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        _ => Err(review_override_storage_error()),
+    }
+}
+
+pub(crate) fn set_review_override(config_directory: &Path, enabled: bool) -> Result<bool> {
+    let _write = REVIEW_OVERRIDE_WRITE.lock().map_err(|_| review_override_storage_error())?;
+    if review_override(config_directory)? == enabled { return Ok(enabled); }
+    let path = config_directory.join(REVIEW_OVERRIDE_FILE);
+    if enabled {
+        fs::create_dir_all(config_directory).map_err(|_| review_override_storage_error())?;
+        // Create an empty preference marker atomically. Avoid opening an existing path for writing.
+        fs::OpenOptions::new().write(true).create_new(true).open(path).map_err(|_| review_override_storage_error())?;
+    } else {
+        fs::remove_file(path).map_err(|_| review_override_storage_error())?;
+    }
+    Ok(enabled)
+}
+
+// A preferences read error must not disable provider diagnostics used by guarded Chat.
+pub(crate) fn probe_provider_settings(config_directory: Option<&Path>) -> Result<Diagnostic> {
+    let enabled = config_directory.and_then(|directory| review_override(directory).ok()).unwrap_or(false);
+    codex::probe_for_review(enabled)
+}
+
+fn probe_for_review(config_directory: &Path) -> Result<Diagnostic> {
+    codex::probe_for_review(review_override(config_directory)?)
+}
+
+pub(crate) fn prepare_review(project: &Path, id: &str, selected_model: Option<&str>, config_directory: &Path) -> Result<ReviewPreview> {
+    prepare_review_with(&REVIEWS, project, id, selected_model, || probe_for_review(config_directory))
 }
 
 fn prepare_review_with(control: &ReviewControl, project: &Path, id: &str,
@@ -317,7 +357,7 @@ fn prepare_review_with(control: &ReviewControl, project: &Path, id: &str,
     let disclosure = prepare(project, id)?;
     let mut preview = ReviewPreview {
         disclosure, consent_id: None, harness_id: None, selected_model: None,
-        expires_in_seconds: None, blocking_reason: None,
+        expires_in_seconds: None, blocking_reason: None, review_override_enabled: false,
     };
     let _slot = match control.acquire() {
         Ok(slot) => slot,
@@ -331,12 +371,14 @@ fn prepare_review_with(control: &ReviewControl, project: &Path, id: &str,
         if get(project, id)?.is_some() { return Err(already_claimed()); }
         let model = selected_model.ok_or_else(model_required)?;
         let diagnostic = check_provider()?;
+        preview.review_override_enabled = diagnostic.review_override_enabled();
         let harness = admissible_harness(&diagnostic, model)?;
         let account_identity = diagnostic.account_identity().ok_or_else(account_unavailable)?;
         Ok(ReviewConsent {
             id: Uuid::new_v4(), expires: Instant::now() + CONSENT_TTL,
             project: project.to_owned(), audit_id: id.into(), digest: preview.disclosure.digest.clone(),
             recipient: preview.disclosure.recipient, harness_id: harness.into(), account_identity, selected_model: model.into(),
+            review_override_enabled: diagnostic.review_override_enabled(),
         })
     })();
     match grant {
@@ -366,7 +408,7 @@ fn disclosure_mismatch() -> crate::AppError {
 }
 
 fn admissible_harness<'a>(diagnostic: &'a Diagnostic, model: &str) -> Result<&'a str> {
-    if let Some(reason) = diagnostic.admission_block() {
+    if let Some(reason) = diagnostic.audit_admission_block() {
         return Err(error(reason.code(), "Codex subscription usage checks blocked advisory review."));
     }
     if !diagnostic.catalog_reported() {
@@ -395,10 +437,10 @@ impl Drop for Scratch {
 }
 
 pub(crate) fn run(active_project: impl FnOnce() -> Result<PathBuf>, id: &str, consent_id: &str,
-    automatic_reload_disabled_confirmed: bool, progress: impl FnMut(Progress)) -> Result<Attempt> {
+    automatic_reload_disabled_confirmed: bool, config_directory: &Path, progress: impl FnMut(Progress)) -> Result<Attempt> {
     let slot = REVIEWS.acquire()?;
     let project = active_project()?;
-    run_authorized(slot, &project, id, consent_id, automatic_reload_disabled_confirmed, progress, probe,
+    run_authorized(slot, &project, id, consent_id, automatic_reload_disabled_confirmed, progress, || probe_for_review(config_directory),
         |diagnostic, selected_model, input, cancelled, progress, diagnostics| {
             let scratch = Scratch::new()?;
             if fs::canonicalize(&scratch.0).map_err(|_| storage_error())?
@@ -431,6 +473,9 @@ fn run_authorized(
     }
     if diagnostic.account_identity().ok_or_else(account_unavailable)? != consent.account_identity {
         return Err(error("audit_advisory_account_changed", "The ChatGPT account changed. Review the disclosure and confirm the new account."));
+    }
+    if diagnostic.review_override_enabled() != consent.review_override_enabled {
+        return Err(error("audit_advisory_review_override_changed", "The local Audit review preference changed. Review the disclosure again."));
     }
     if Instant::now() >= consent.expires { return Err(consent_required()); }
     run_with(project, id, &consent.digest, progress, |input, cancelled, progress, diagnostics| {

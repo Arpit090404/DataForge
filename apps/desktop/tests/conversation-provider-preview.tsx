@@ -24,6 +24,10 @@ const nativeArtifacts: NativeResult[] = [];
 let publishNativeChart: (() => void) | undefined;
 let finishNativeChart: (() => void) | undefined;
 const modelSelectionMode = fixtureMode.has('model-selection');
+const providerSettingsMode = fixtureMode.has('provider-settings');
+let providerStatus: 'connected' | 'disconnected' | 'failed' = fixtureMode.has('disconnected') ? 'disconnected' : 'connected';
+let reviewOverride = false;
+let reviewOverrideWrites = 0;
 const namingMode = fixtureMode.has('chat-naming');
 const handoffMode = fixtureMode.has('analysis-handoff');
 const handoffScoped = handoffMode && fixtureMode.has('scope-chat');
@@ -320,13 +324,20 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
   unregisterCallback: (handle: number) => callbacks.delete(handle),
   invoke: async (command: string, args?: Record<string, unknown>) => {
     if (command === 'native_agent_chat_status_v1') {
-      const enabled = fixtureMode.has('native-agent');
-      if (enabled && fixtureMode.has('verify') && !releaseNativeStatus) {
+      const enabled = fixtureMode.has('native-agent') || providerSettingsMode;
+      if (fixtureMode.has('native-agent') && fixtureMode.has('verify') && !releaseNativeStatus) {
         await new Promise<void>(resolve => { releaseNativeStatus = resolve; });
       }
-      return { enabled, provider: 'OpenAI Codex', account: enabled ? 'Signed in with ChatGPT' : null,
+      const connected = enabled && providerStatus === 'connected';
+      return { enabled, provider: 'OpenAI Codex', account: connected ? 'Signed in with ChatGPT' : null,
         permission_scope: 'Codex workspace permissions', disclosure_key: enabled ? 'fixture-cloud-key' : null,
-        models: enabled ? [syntheticCodex] : [] };
+        blocker: enabled && !connected ? 'Codex is signed out.' : null, models: connected ? [syntheticCodex] : [] };
+    }
+    if (command === 'get_audit_review_override_v1') return reviewOverride;
+    if (command === 'set_audit_review_override_v1') {
+      if (typeof args?.enabled !== 'boolean') throw Error('Override writes must supply a boolean.');
+      reviewOverrideWrites++;
+      return reviewOverride = args.enabled;
     }
     if (toolMode) {
       if (command === 'plugin:dialog|open') return 'fixture';
@@ -429,16 +440,24 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
         if (args?.id !== planState.investigation_id) throw Error('Wrong objective owner');
         planState = { ...planState, objective: String(args?.objective), objective_revision_id: 'objective-2', objective_stale: true };
         return {};
-      case 'probe_audit_codex_v1': return {
+      case 'probe_audit_codex_v1': {
+        if (providerStatus === 'failed') throw Error('Fixture refresh failed');
+        const disconnected = providerStatus === 'disconnected';
+        return {
         installed: true,
-        authentication: 'chatgpt',
-        route: 'native_chatgpt',
-        catalog_status: capabilityCatalog === 'unavailable' ? 'unavailable' : 'reported',
-        blocking_reasons: [], usage_windows: [],
-        models: capabilityCatalog === 'unavailable' ? [] : [syntheticCodex, ...(modelSelectionMode && capabilityCatalog === 'all'
+        version: '0.177.3',
+        executable_path: 'C:\\Fixture\\codex.exe',
+        authentication: disconnected ? 'signed_out' : 'chatgpt',
+        route: disconnected ? 'unknown' : 'native_chatgpt',
+        catalog_status: disconnected || capabilityCatalog === 'unavailable' ? 'unavailable' : 'reported',
+        blocking_reasons: disconnected ? ['authentication_required'] : [],
+        audit_blocking_reasons: disconnected ? ['authentication_required'] : [],
+        usage_windows: [{ limit_id: 'codex', window: 'primary', used_percent: 21, duration_minutes: 300, resets_at: 1800000000 }],
+        models: disconnected || capabilityCatalog === 'unavailable' ? [] : [syntheticCodex, ...(modelSelectionMode && capabilityCatalog === 'all'
           ? [{ model: 'synthetic-alternate', display_name: 'Synthetic alternate', is_default: false,
             default_effort: 'high', supported_efforts: ['high'], guarded_efforts: ['high'] }] : [])],
-      };
+        };
+      }
       case 'list_conversations_v1': return nativeCharts || nativeMarkdownMode || scopedMode || namingMode || handoffMode || fixtureMode.has('mentions') || fixtureMode.has('attachments') || fixtureMode.has('result-delivery') || fixtureMode.has('chart-result') || fixtureMode.has('chart-time') || planSwitchMode ? [summary, other] : [summary];
       case 'rename_conversation_v1': {
         if (!namingMode || args?.id !== id) throw Error('Wrong conversation');
@@ -979,8 +998,8 @@ function Preview() {
   const chat = { ...conversations, start: () => {} };
   return <div className="flex h-screen flex-col">
     {namingMode && <ChatSidebar chat={chat} enabled visible search="" onOpen={conversations.open} errorMessage={String}/>}
-    {modelSelectionMode && <button type="button" onClick={() => setProvidersOpen(true)}>Open AI Providers</button>}
-    {providersOpen && <AIProvidersSettings onClose={() => setProvidersOpen(false)}/>}
+    {(modelSelectionMode || providerSettingsMode) && <button type="button" onClick={() => setProvidersOpen(true)}>Open AI Providers</button>}
+    {providersOpen && <AIProvidersSettings projectId={projectId} onClose={() => setProvidersOpen(false)}/>}
     {(nativeCharts || nativeMarkdownMode || scopedMode || handoffMode || lifecycleMode || planCreateMode || fixtureMode.has('mentions') || fixtureMode.has('attachments') || fixtureMode.has('persistent-context') || fixtureMode.has('persistent-race') || fixtureMode.has('result-delivery') || fixtureMode.has('chart-result') || fixtureMode.has('chart-time') || planSwitchMode) && <div>
       <button type="button" onClick={() => conversations.open(id)}>Open first</button>
       <button type="button" onClick={() => conversations.open(other.id)}>Open second</button>
@@ -1172,6 +1191,71 @@ if (fixtureMode.has('verify')) {
   }
 
   void (async () => {
+    if (providerSettingsMode) {
+      const openProviders = async () => {
+        (await waitFor('AI Providers trigger', () => button('Open AI Providers'))).click();
+        return waitFor('AI Providers dialog', () => document.querySelector<HTMLElement>('[role="dialog"]'));
+      };
+      const switchControl = () => document.querySelector<HTMLElement>('[role="dialog"] [role="switch"]');
+      const panel = await openProviders();
+      await waitFor('provider identity', () => panel.textContent?.includes(providerStatus === 'disconnected' ? 'Signed out' : 'ChatGPT connected'));
+      await waitFor('override loaded', () => switchControl()?.getAttribute('aria-checked') === 'false');
+      check(panel.textContent?.includes('AI Providers') && panel.textContent.includes('0.177.3'), 'The provider identity should show the installed CLI version');
+      check(!panel.querySelector('#codex-chat-model, #codex-chat-effort') && !panel.textContent?.includes('Chat model'),
+        'Chat model and effort belong in the composer');
+      check(!/Usage windows|% remaining|\bResets\b/.test(panel.textContent ?? ''), 'Usage cards should be kept out of this dialog');
+      check(panel.textContent?.includes('Allow agents to use credits') && [...panel.querySelectorAll<HTMLAnchorElement>('a[href]')].some(link => /codex\/settings\/usage|chatgpt\.com.*usage/i.test(link.href)),
+        'Credit settings should use the provider link when the local API cannot change the preference');
+      check(panel.querySelectorAll('[role="switch"]').length === 1, 'An unsupported credits control should not create a switch');
+      const override = switchControl()!;
+      const labelText = override.getAttribute('aria-label') ?? (override.getAttribute('aria-labelledby') ?? '').split(' ')
+        .map(id => document.getElementById(id)?.textContent ?? '').join(' ');
+      check(labelText.includes('Bypass DataForge review block') || !!override.id &&
+        [...panel.querySelectorAll<HTMLLabelElement>('label')].some(label => label.htmlFor === override.id && label.textContent?.includes('Bypass DataForge review block')),
+      'The override switch should have an accessible name');
+      check(panel.querySelector('#codex-audit-model') && panel.textContent?.includes('Audit reasoning effort'), 'Audit settings need both compact Select fields');
+      const bounds = panel.getBoundingClientRect();
+      check(bounds.left >= 0 && bounds.right <= innerWidth && bounds.top >= 0 && bounds.bottom <= innerHeight,
+        'The provider modal must fit within the window');
+      if (fixtureMode.has('narrow')) {
+        check(panel.scrollHeight - panel.clientHeight <= 1,
+          `The collapsed provider settings overflow at the narrow test size (${panel.scrollHeight} vs ${panel.clientHeight}px)`);
+      }
+      if (!fixtureMode.has('narrow') && !fixtureMode.has('disconnected')) {
+        const body = panel.querySelector<HTMLElement>('.ui-dialog-body');
+        check(bounds.width >= 700 && bounds.width <= 840 && bounds.height <= 570 && !!body && body.scrollHeight - body.clientHeight <= 1,
+          'Desktop provider settings should fit at a compact height without body scrolling');
+      }
+      if (fixtureMode.has('disconnected')) {
+        check(panel.querySelector('#codex-audit-model')?.matches(':disabled,[aria-disabled="true"]'), 'Unavailable Audit options should be disabled');
+        check(!panel.textContent?.includes('ChatGPT connected'), 'Signed-out status must not report a connected account');
+        return;
+      }
+      override.click();
+      await waitFor('saved override enabled', () => reviewOverride && reviewOverrideWrites === 1 && switchControl()?.getAttribute('aria-checked') === 'true');
+      (button('Close AI Providers settings') ?? button('Close'))?.click();
+      await waitFor('provider panel closed', () => !document.querySelector('[role="dialog"]'));
+      const reopened = await openProviders();
+      await waitFor('persisted override restored', () => switchControl()?.getAttribute('aria-checked') === 'true');
+      switchControl()!.click();
+      await waitFor('saved override disabled', () => !reviewOverride && reviewOverrideWrites === 2 && switchControl()?.getAttribute('aria-checked') === 'false');
+      const details = await waitFor('Codex information disclosure', () => button('Codex information'));
+      check(details.getAttribute('aria-expanded') === 'false', 'Optional provider information should start collapsed');
+      details.click();
+      await waitFor('reported provider information', () => reopened.textContent?.includes('codex.exe') &&
+        [...reopened.querySelectorAll<HTMLAnchorElement>('a[href]')].some(link => /learn\.chatgpt\.com|developers\.openai\.com/.test(link.href)));
+      check(reopened.textContent?.includes('Last successful'), 'Provider information should show the last successful status refresh');
+      details.click();
+      providerStatus = 'failed';
+      (await waitFor('manual refresh', () => !button('Refresh status')?.disabled && button('Refresh status'))).click();
+      await waitFor('failed refresh is visible', () => /stale|could not be (read|refreshed)|refresh failed|out of date/i.test(reopened.textContent ?? ''));
+      check(!reviewOverride && reviewOverrideWrites === 2, 'Refreshing provider status must not change the local override');
+      providerStatus = 'connected';
+      (await waitFor('recover provider status', () => !button('Refresh status')?.disabled && button('Refresh status'))).click();
+      await waitFor('live provider status restored', () => reopened.textContent?.includes('ChatGPT connected') &&
+        !/stale|could not be (read|refreshed)|refresh failed|out of date/i.test(reopened.textContent ?? ''));
+      return;
+    }
     if (fixtureMode.has('native-agent')) {
       await waitFor('neutral pending transport', () => document.body.textContent?.includes('Connecting to Chat…') && releaseNativeStatus);
       check(!button('Prompt actions') && !button('Message mode') &&
@@ -1958,27 +2042,23 @@ if (fixtureMode.has('verify')) {
         finish?.();
         await waitFor('second request settled', () => !composer.readOnly);
         (await waitFor('provider settings', () => button('Open AI Providers'))).click();
-        await waitFor('same saved model in settings', () => document.querySelector('#codex-chat-model')?.textContent?.includes('Synthetic alternate'));
+        await waitFor('audit model in settings', () => document.querySelector('#codex-audit-model'));
+        check(!document.querySelector('#codex-chat-model, #codex-chat-effort'), 'AI Providers must not duplicate the composer configuration');
         capabilityCatalog = 'removed';
         (await waitFor('refresh shared capabilities', () => button('Refresh status'))).click();
-        await waitFor('removed model is explicit across both surfaces', () => document.body.textContent?.includes('The saved model is unavailable') &&
-          document.querySelector('.chat-model-trigger')?.textContent?.includes('Choose model'));
+        await waitFor('removed model remains explicit in the composer', () => document.querySelector('.chat-model-trigger')?.textContent?.includes('Choose model'));
         check((localStorage.getItem('dataforge:chat-codex-configuration') ?? '').includes('synthetic-alternate'),
           'Refresh silently changed the saved model');
-        (await waitFor('available models in settings', () => document.querySelector<HTMLButtonElement>('#codex-chat-model'))).click();
-        (await waitFor('choose remaining provider model', () => [...document.querySelectorAll<HTMLElement>('[role="option"]')]
-          .find(option => option.textContent?.trim() === 'Synthetic model'))).click();
-        (await waitFor('effort selection in settings', () => document.querySelector<HTMLButtonElement>('#codex-chat-effort'))).click();
-        const max = await waitFor('reported Max effort', () => [...document.querySelectorAll<HTMLElement>('[role="option"]')]
-          .find(option => option.textContent?.trim() === 'Max'));
-        const ultra = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(option => option.textContent?.includes('Ultra'));
-        check(ultra?.getAttribute('aria-disabled') === 'true', 'Guarded settings allowed a delegation effort');
-        max.click();
-        await waitFor('settings change updates composer', () => button('Reasoning effort: Max'));
+        (button('Close AI Providers settings') ?? button('Close'))?.click();
+        await waitFor('provider settings closed', () => !document.querySelector('[role="dialog"]'));
+        await select('.chat-model-trigger', 'Synthetic model');
+        await select('.chat-effort-trigger', 'Max');
+        await waitFor('composer effort updated', () => button('Reasoning effort: Max'));
+        (await waitFor('provider settings again', () => button('Open AI Providers'))).click();
         capabilityCatalog = 'unavailable';
         (await waitFor('refresh missing catalog', () => button('Refresh status'))).click();
         await waitFor('subscription and unavailable catalog are separate', () => document.body.textContent?.includes('ChatGPT connected') &&
-          document.body.textContent?.includes('Codex model metadata is unavailable'));
+          document.querySelector('#codex-audit-model')?.matches(':disabled,[aria-disabled="true"]'));
         check(dispatches === 2 && (localStorage.getItem('dataforge:chat-codex-configuration') ?? '').includes('"effort":"max"'),
           'Unavailable catalog changed the preference or sent a request');
         return;

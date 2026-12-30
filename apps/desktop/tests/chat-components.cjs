@@ -77,7 +77,8 @@ async function inspect() {
   for (const mode of (process.env.CHAT_FIXTURE_MODE ? process.env.CHAT_FIXTURE_MODE.split(',') : ['send-responsive', 'analysis-handoff', 'analysis-handoff&scope-chat', 'analysis-handoff&handoff-unavailable', 'chat-naming', 'scope-chat&preauthorize', 'lifecycle&investigate&trace', 'lifecycle&analyze&trace&no-summary', 'lifecycle&trace&failed', 'lifecycle&trace&cancel', 'lifecycle', 'lifecycle&analyze', 'lifecycle&investigate', 'lifecycle&cancel', 'lifecycle&analyze&cancel', 'lifecycle&investigate&cancel', 'lifecycle&failed', 'lifecycle&investigate&failed', 'lifecycle&preflight-failed', 'lifecycle&reduced-motion', 'lifecycle&regenerate', 'lifecycle&analyze&regenerate', 'lifecycle&investigate&regenerate', 'plan-tool&sidebar-lifecycle', 'mentions', 'mentions&mentions-removed', 'scope-chat', 'scope-chat&scope-change', 'scope-chat&scope-expired', 'scope-chat&scope-admission', 'scope-chat&scope-race', 'scope-chat&scope-review-race', 'scope-plan&plan-tool', 'empty', 'analyze', 'bigmart', 'analyze-invalid', 'citations', 'attachment-wrap', 'attachments&actions-menu', 'attachments&tile', 'attachments', 'persistent-context', 'persistent-context&persistent-changed', 'persistent-race', 'sent-attachment', 'blocked', 'disclosure', 'replace', 'cancel', 'failed', 'preflight', 'long', 'proposals', 'proposal-run', 'proposal-cancel', 'proposal-fail', 'proposal-reopen', 'proposal-recover-approval', 'proposal-stale', 'result-delivery', 'result-historical', 'result-partial', 'chart-result', 'chart-time', 'message-actions', 'plan', 'plan-step', 'plan-step&cancel-run', 'plan-step&failed-run', 'plan-continuous', 'plan-progress', 'plan-tool&plan-progress', 'synthesis', 'synthesis&incomplete', 'synthesis&insufficient', 'synthesis&exhausted', 'plan-create', 'plan-create&create-failed', 'plan-create&create-uncertain', 'plan-timeline', 'plan-history', 'plan-disclosure', 'plan-switch', 'plan-tool', 'plan-error-recovery', 'model-selection'])) {
     const markdown = mode.startsWith('native-agent&markdown');
     const narrow = mode.startsWith('persistent-') || mode.startsWith('scope-chat') || mode.startsWith('mentions') || mode.startsWith('lifecycle') || mode === 'model-selection' || mode === 'chat-naming' || mode.startsWith('analysis-handoff') || mode.includes('&narrow') || mode === 'native-agent&markdown';
-    if (narrow) await call('Emulation.setDeviceMetricsOverride', { width: 900, height: 600, deviceScaleFactor: 1, mobile: false });
+    if (mode === 'provider-settings&narrow') await call('Emulation.setDeviceMetricsOverride', { width: 760, height: 520, deviceScaleFactor: 1, mobile: false });
+    else if (narrow) await call('Emulation.setDeviceMetricsOverride', { width: 900, height: 600, deviceScaleFactor: 1, mobile: false });
     else if (markdown || mode.includes('&native-charts')) await call('Emulation.clearDeviceMetricsOverride');
     await call('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: mode.includes('reduced-motion') ? 'reduce' : 'no-preference' }] });
     const url = `http://127.0.0.1:1420/tests/conversation-provider-preview.html?${mode}&verify${process.env.CHAT_INSPECT_INITIAL ? '&inspect-initial' : ''}${process.env.CHAT_INSPECT_EDITOR ? '&inspect-editor' : ''}`;
@@ -98,6 +99,11 @@ async function inspect() {
       throw Error(`${mode}: ${result?.failure ?? 'timed out'}\n${detail.result?.result?.value ?? ''}\n${browserErrors.slice(-5).join('\n')}`);
     }
     process.stdout.write(`${mode}: passed\n`);
+    if (mode.startsWith('provider-settings')) {
+      const capture = await call('Page.captureScreenshot', { format: 'png' });
+      const imagePath = path.join(os.tmpdir(), `dataforge-${mode.replace('&', '-')}.png`);
+      fs.writeFileSync(imagePath, Buffer.from(capture.result.data, 'base64'));
+    }
     if (mode.includes('&native-charts')) {
       await pause(250);
       const capture = await call('Page.captureScreenshot', { format: 'png' });
@@ -325,7 +331,7 @@ async function inspect() {
     await pause(100);
     const response = await call('Runtime.evaluate', {
       expression: `(() => {
-        if (!document.querySelector('.ai-provider-model small')) return null;
+        if (!document.querySelector('#codex-audit-effort-description')) return null;
         const root = getComputedStyle(document.documentElement);
         const role = name => root.getPropertyValue('--color-text' + name).trim();
         const sample = selector => {
@@ -341,8 +347,8 @@ async function inspect() {
           nav: sample('.sidebar-menu-button'), selected: sample('.source-item.selected .source-name'),
           metadata: sample('.source-meta'), subtitle: sample('.dataset-subtitle'),
           head: sample('[data-slot=table-head]'), cell: sample('[data-slot=table-cell]'),
-          inspector: sample('.inspector-group dd'), settingsLabel: sample('.ai-provider-row>span'),
-          hint: sample('.ai-provider-model small'), disabled,
+          inspector: sample('.inspector-group dd'), settingsLabel: sample('.ai-provider-control strong'),
+          hint: sample('#codex-audit-effort-description'), disabled,
           overflow: document.documentElement.scrollWidth > innerWidth };
       })()`,
       returnByValue: true,

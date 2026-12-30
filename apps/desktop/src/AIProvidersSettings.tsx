@@ -1,63 +1,169 @@
 import { useEffect, useState } from 'react';
-import { CircleAlert, RefreshCw, Settings2, X } from 'lucide-react';
-import { Badge } from './components/ui/badge';
-import { Button, IconButton } from './components/ui/button';
-import { Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader, DialogTitle } from './components/ui/dialog';
-import { ChoiceSelect } from './components/ui/select';
-import { admissionMessage, auditModels, codexStatus, effortLabel, selectedModel, storedAuditModel, AUDIT_MODEL_KEY, usageWindowLabel } from './aiProvidersStatus';
+import { invoke } from '@tauri-apps/api/core';
+import { ChevronDown, RefreshCw, SquareTerminal, X } from 'lucide-react';
+import { Badge } from '@/components/ui/badge';
+import { Button, IconButton } from '@/components/ui/button';
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
+import { Dialog, DialogBody, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { ChoiceSelect } from '@/components/ui/select';
+import { Separator } from '@/components/ui/separator';
+import { Switch } from '@/components/ui/switch';
+import { admissionMessage, auditModels, codexAuthentication, codexRoute, codexStatus, selectedModel,
+  storedAuditModel, AUDIT_MODEL_KEY } from './aiProvidersStatus';
 import { refreshCodexCapabilities, useCodexCapabilities } from './codexCapabilities';
+import type { NativeAgentStatus } from './conversations';
 
-export default function AIProvidersSettings({ onClose }: { onClose: () => void }) {
-  const { diagnostic, loading, error, models, configuration, model: chatModel, issue, chooseModel: chooseChatModel,
-    chooseEffort } = useCodexCapabilities();
+const usageUrl = 'https://chatgpt.com/codex/settings/usage';
+const docsUrl = 'https://developers.openai.com/codex/cli';
+
+export default function AIProvidersSettings({ projectId, onClose }: { projectId?: string; onClose: () => void }) {
+  const { diagnostic, loading, error, lastSuccessfulRefresh } = useCodexCapabilities();
   const [preference, setPreference] = useState(storedAuditModel);
-  const [reloadConfirmed, setReloadConfirmed] = useState(false);
+  const [refresh, setRefresh] = useState(0);
+  const [chatStatus, setChatStatus] = useState<{ projectId: string; value?: NativeAgentStatus }>();
+  const [override, setOverride] = useState<boolean>();
+  const [saving, setSaving] = useState(false);
+  const [overrideError, setOverrideError] = useState('');
+  const native = chatStatus?.projectId === projectId ? chatStatus?.value : undefined;
+  const chatLoading = !!projectId && chatStatus?.projectId !== projectId;
+  const checking = loading || chatLoading;
+
   useEffect(() => { void refreshCodexCapabilities(); }, []);
-  const model = selectedModel(diagnostic, preference);
-  const auditChoices = auditModels(diagnostic);
-  const blockers = diagnostic?.blocking_reasons ?? [];
-  const installationHelp = !!diagnostic && (!diagnostic.installed || diagnostic.authentication === 'signed_out');
-  const status = codexStatus(diagnostic);
-  const statusVariant = status === 'ChatGPT connected' ? 'ready' : status === 'Not installed' || status === 'Signed out' ? 'changed' : 'missing';
-  function chooseModel(value: string) {
-    setPreference(value);
-    try { window.localStorage.setItem(AUDIT_MODEL_KEY, value); } catch { /* Selection remains available for this session. */ }
+  useEffect(() => {
+    if (!projectId) return;
+    let current = true;
+    setChatStatus(undefined);
+    void invoke<NativeAgentStatus>('native_agent_chat_status_v1', { projectId }).then(value => {
+      if (current) setChatStatus({ projectId, value });
+    }, () => {
+      if (current) setChatStatus({ projectId });
+    });
+    return () => { current = false; };
+  }, [projectId, refresh]);
+
+  useEffect(() => {
+    let current = true;
+    void invoke<boolean>('get_audit_review_override_v1').then(value => {
+      if (current) { setOverride(value); setOverrideError(''); }
+    }, () => {
+      if (current) {
+        setOverride(undefined);
+        setOverrideError('The local preference could not be read. Refresh status to try again.');
+      }
+    });
+    return () => { current = false; };
+  }, [refresh]);
+
+  async function saveOverride(enabled: boolean) {
+    if (saving || override === undefined) return;
+    setSaving(true);
+    setOverrideError('');
+    try {
+      setOverride(await invoke<boolean>('set_audit_review_override_v1', { enabled }));
+      void refreshCodexCapabilities();
+    } catch {
+      setOverrideError('The local preference could not be saved. Try again.');
+    } finally { setSaving(false); }
   }
+
+  const ready = native?.enabled && !!native.account && !native.blocker;
+  const transport = chatLoading ? 'Checking…' : native?.enabled ? 'Codex App Server' : native ? 'Guarded Codex CLI'
+    : projectId ? 'Unavailable' : 'Open a project to check';
+  const appServer = chatLoading ? 'Checking…' : ready ? 'Ready' : native?.enabled ? 'Needs attention' : native ? 'Inactive' : 'Unavailable';
+  const status = loading && !diagnostic ? 'Checking' : error && lastSuccessfulRefresh ? 'Status stale' : codexStatus(diagnostic);
+  const health = error ? 'Refresh failed' : checking ? 'Checking…' : native?.blocker ? 'Needs attention'
+    : status === 'ChatGPT connected' ? 'Connected' : status === 'Signed out' ? 'Sign-in required' : 'Unavailable';
+  const auditBlocker = (diagnostic?.audit_blocking_reasons ?? diagnostic?.blocking_reasons)?.[0];
+  const choices = auditModels(diagnostic);
+  const model = selectedModel(diagnostic, preference);
 
   return <Dialog open onOpenChange={next => { if (!next) onClose(); }}>
     <DialogContent className="ai-providers-dialog">
-      <DialogHeader><div><span className="eyebrow">SETTINGS / AI PROVIDERS</span><DialogTitle>AI Providers</DialogTitle></div><IconButton label="Close AI Providers settings" onClick={onClose}><X/></IconButton></DialogHeader>
+      <DialogHeader><DialogTitle>AI Providers</DialogTitle><IconButton label="Close AI Providers settings" onClick={onClose}><X/></IconButton></DialogHeader>
       <DialogBody>
-        <div className="ai-providers-layout">
-          <div className="ai-provider-list" aria-label="Configured providers"><div className="ai-provider-item" aria-current="page"><strong>Codex</strong><span>{diagnostic?.version ? `CLI ${diagnostic.version}` : 'Local CLI'}</span></div></div>
-          <div className="ai-provider-detail">
-            <div className="ai-provider-heading"><div><h3>Codex</h3><p>Chat and analytical audit harness</p></div><Button size="small" onClick={() => { setReloadConfirmed(false); void refreshCodexCapabilities(); }} loading={loading}><RefreshCw aria-hidden="true"/>Refresh status</Button></div>
-            <div className="ai-provider-row"><span>Installation</span><strong>{!diagnostic && loading ? 'Checking…' : diagnostic?.installed ? `Codex CLI ${diagnostic.version ?? 'version unknown'}` : 'Not found'}</strong></div>
-            <div className="ai-provider-row"><span>Authentication</span><Badge marker variant={statusVariant}>{loading && !diagnostic ? 'Checking' : status}</Badge></div>
-            <div className="ai-provider-row"><span>Effective route</span><strong>{diagnostic?.route === 'native_chatgpt' ? 'Native ChatGPT subscription' : diagnostic?.route === 'api_key' ? 'API key' : diagnostic?.route === 'custom' ? 'Custom provider' : 'Unavailable'}</strong></div>
-            <div className="ai-provider-row ai-provider-model"><label htmlFor="codex-chat-model">Chat model</label><div>
-              <ChoiceSelect id="codex-chat-model" value={chatModel?.model ?? ''} onValueChange={chooseChatModel} disabled={!models.length || loading}
-                items={models.map(choice => ({ value: choice.model, label: choice.display_name }))} placeholder="Choose model"/>
-              <small>From the installed Codex catalog. Account access is checked separately.</small>
-            </div></div>
-            <div className="ai-provider-row ai-provider-model"><label htmlFor="codex-chat-effort">Reasoning effort</label><div>
-              <ChoiceSelect id="codex-chat-effort" value={configuration?.effort ?? ''} onValueChange={chooseEffort} disabled={!chatModel?.supported_efforts.length || loading}
-                items={chatModel?.supported_efforts.map(effort => ({
-                  value: effort, label: effortLabel(effort, chatModel) + (chatModel.guarded_efforts.includes(effort) ? '' : ' (unavailable)'),
-                  disabled: !chatModel.guarded_efforts.includes(effort),
-                })) ?? []} placeholder="Choose effort"/>
-              {!loading && issue && <small>{issue}</small>}
-            </div></div>
-            <div className="ai-provider-row ai-provider-model"><label htmlFor="codex-audit-model">Audit model</label><div><ChoiceSelect id="codex-audit-model" value={model} onValueChange={chooseModel} disabled={!auditChoices.length || loading} items={auditChoices.map(choice => ({ value: choice.model, label: choice.display_name }))} placeholder="Choose audit model"/><small>{preference && !model && !loading ? 'The saved Audit model is unavailable. Choose a current low-effort model.' : 'Audits use low reasoning effort and the standard service tier.'}</small></div></div>
-            <section className="ai-provider-section" aria-label="Usage windows"><h4>Usage windows</h4>{diagnostic?.usage_windows?.length ? <div className="ai-provider-windows">{diagnostic.usage_windows.map((window, index) => <div key={`${window.limit_id}-${window.window}-${index}`}><span>{window.limit_id} · {usageWindowLabel(window.duration_minutes, window.window)}</span><strong>{Math.max(0, 100 - window.used_percent).toFixed(0)}% remaining</strong><small>Resets {new Date(window.resets_at * 1000).toLocaleString()}</small></div>)}</div> : <p>Usage windows are unavailable.</p>}</section>
-            <section className="ai-provider-section" aria-label="Subscription safeguards"><h4>Subscription safeguards</h4><p>DataForge requires at least 15% remaining in every reported window and blocks when purchased credits are available or usage data is incomplete. These safeguards reduce spending risk and cannot guarantee zero additional charges.</p><label className="ai-provider-confirm"><input type="checkbox" checked={reloadConfirmed} onChange={event => setReloadConfirmed(event.target.checked)}/><span>I checked my ChatGPT account and automatic credit reload is disabled.</span></label><p className="ai-provider-note">This confirmation applies to this settings visit. Confirm it again when you authorize a review.</p></section>
-            <section className="ai-provider-section" aria-label="Admission status"><h4>Admission status</h4>{error && <p className="ai-provider-error" role="alert"><CircleAlert aria-hidden="true"/>{error}</p>}{blockers.length ? <ul className="ai-provider-blocks">{blockers.map(reason => <li key={reason}><CircleAlert aria-hidden="true"/>{admissionMessage(reason)}</li>)}</ul> : <p>{loading ? 'Checking Codex status…' : diagnostic ? 'No subscription admission block reported. Codex determines model access at request time.' : 'Subscription status is unavailable.'}</p>}</section>
-            {installationHelp && <section className="ai-provider-section" aria-label="Codex setup"><h4>Set up Codex</h4><p>Install the official Codex CLI with <code>npm install -g @openai/codex</code>, then run <code>codex login</code> and choose ChatGPT sign-in. Return here and refresh status. See the official Codex CLI documentation for other installation methods.</p></section>}
-            <div className="ai-provider-disclosure"><Settings2 aria-hidden="true"/><p>Codex sends approved Chat or Audit context to OpenAI cloud inference after the applicable authorization and DataForge admission checks. The trusted local harness runs with your Windows account permissions and may read files beyond the approved package. Local audits work independently of Codex.</p></div>
+        <section aria-labelledby="codex-provider-heading" className="ai-provider-section">
+          <div className="ai-provider-header">
+            <div className="ai-provider-identity">
+              <SquareTerminal aria-hidden="true"/>
+              <div><h3 id="codex-provider-heading">Codex</h3><p>{diagnostic?.version ? `CLI ${diagnostic.version}` : 'Local CLI'}</p></div>
+              <Badge marker variant={status === 'ChatGPT connected' ? 'ready' : checking ? 'outline' : 'changed'}>{status}</Badge>
+            </div>
+            <Button type="button" size="small" loading={checking} disabled={saving} onClick={() => {
+              void refreshCodexCapabilities();
+              setRefresh(value => value + 1);
+            }}><RefreshCw aria-hidden="true"/>Refresh status</Button>
           </div>
-        </div>
+          <dl className="ai-provider-grid">
+            <div><dt>Authentication method</dt><dd>{codexAuthentication(diagnostic)}</dd></div>
+            <div><dt>Effective inference route</dt><dd>{ready ? 'ChatGPT via Codex' : codexRoute(diagnostic)}</dd></div>
+            <div><dt>Active Chat transport</dt><dd>{transport}</dd></div>
+            <div><dt>Provider connection health</dt><dd>{health}</dd></div>
+          </dl>
+          {error && <p className="ai-provider-notice" role="status">{error}</p>}
+          {!error && native?.blocker && <p className="ai-provider-notice" role="status">{native.blocker}</p>}
+          {!error && !native?.blocker && diagnostic?.authentication === 'signed_out' &&
+            <p className="ai-provider-notice" role="status">Run <code>codex login</code> with ChatGPT, then refresh status.</p>}
+        </section>
+        <Separator/>
+        <section aria-labelledby="codex-audit-heading" className="ai-provider-section">
+          <h3 id="codex-audit-heading">Audit configuration</h3>
+          <div className="ai-provider-grid ai-provider-fields">
+            <div><label className="field-label" htmlFor="codex-audit-model">Audit model</label>
+              <ChoiceSelect id="codex-audit-model" size="small" value={model} disabled={loading || !choices.length}
+                items={choices.map(choice => ({ value: choice.model, label: choice.display_name }))}
+                placeholder={choices.length ? 'Choose audit model' : 'Unavailable'} onValueChange={value => {
+                  setPreference(value);
+                  try { window.localStorage.setItem(AUDIT_MODEL_KEY, value); } catch { /* Keep the selection for this visit. */ }
+                }}/>
+            </div>
+            <div><label className="field-label" htmlFor="codex-audit-effort">Audit reasoning effort</label>
+              <ChoiceSelect id="codex-audit-effort" size="small" value={model ? 'low' : ''} disabled
+                aria-describedby="codex-audit-effort-description" items={[{ value: 'low', label: 'Low' }]}
+                placeholder="Unavailable" onValueChange={() => {}}/>
+            </div>
+          </div>
+          <p id="codex-audit-effort-description">{!loading && !choices.length ? 'Codex model metadata is unavailable for Audit.'
+            : preference && !model && choices.length ? 'The saved Audit model is unavailable. Choose a current model.'
+              : 'The verified Audit route uses Low effort.'}</p>
+        </section>
+        <Separator/>
+        <section aria-labelledby="codex-controls-heading" className="ai-provider-section">
+          <h3 id="codex-controls-heading">Usage and permissions</h3>
+          <div className="ai-provider-control">
+            <div><strong>Allow agents to use credits</strong>
+              <p>Credit use is managed by your ChatGPT account or workspace. The Codex CLI has no local control.</p></div>
+            <a className="ai-provider-link" href={usageUrl} target="_blank" rel="noopener noreferrer">Codex Usage &amp; billing</a>
+          </div>
+          <div className="ai-provider-control">
+            <div><label htmlFor="audit-review-override">Bypass DataForge review block</label>
+              {override === true && <Badge variant="changed" marker>Override active</Badge>}
+              <p id="audit-review-override-description">Skips this installation’s local Audit allowance buffer. Codex quota, entitlement, authentication, and billing restrictions still apply.</p></div>
+            <Switch id="audit-review-override" size="sm" checked={override === true} disabled={override === undefined || saving}
+              aria-describedby="audit-review-override-description" onCheckedChange={enabled => { void saveOverride(enabled); }}/>
+          </div>
+          {overrideError && <p className="ai-provider-notice" role="alert">{overrideError}</p>}
+        </section>
+        <Separator/>
+        <Collapsible className="ai-provider-info">
+          <CollapsibleTrigger render={<Button variant="ghost" size="small" className="ai-provider-info-trigger"/>}>
+            Codex information <ChevronDown aria-hidden="true"/>
+          </CollapsibleTrigger>
+          <CollapsibleContent>
+            <dl className="ai-provider-grid">
+              {diagnostic?.version && <div><dt>CLI version</dt><dd>{diagnostic.version}</dd></div>}
+              <div><dt>App Server status</dt><dd>{appServer}</dd></div>
+              {diagnostic?.executable_path && <div className="ai-provider-path"><dt>Executable</dt><dd>{diagnostic.executable_path}</dd></div>}
+              <div><dt>Authentication</dt><dd>{native?.account ?? codexAuthentication(diagnostic)}</dd></div>
+              <div><dt>Effective route</dt><dd>{ready ? 'ChatGPT via Codex' : codexRoute(diagnostic)}</dd></div>
+              {ready && <div><dt>Native capabilities</dt><dd>Chat, Plan mode, and registered dataset tools. {native?.permission_scope}</dd></div>}
+              <div><dt>Last successful refresh</dt><dd>{lastSuccessfulRefresh ? new Date(lastSuccessfulRefresh).toLocaleString() : 'None this session'}</dd></div>
+              {auditBlocker && <div className="ai-provider-path"><dt>Audit review status</dt><dd>{auditBlocker === 'allowance_low'
+                ? 'The allowance buffer or Codex usage limits are blocking Audit review.' : admissionMessage(auditBlocker)}</dd></div>}
+            </dl>
+            <a className="ai-provider-link" href={docsUrl} target="_blank" rel="noopener noreferrer">Official Codex documentation</a>
+          </CollapsibleContent>
+        </Collapsible>
       </DialogBody>
-      <DialogFooter><Button size="small" onClick={onClose}>Close</Button></DialogFooter>
     </DialogContent>
   </Dialog>;
 }

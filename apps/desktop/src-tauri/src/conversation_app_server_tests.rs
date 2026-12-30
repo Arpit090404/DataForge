@@ -87,13 +87,18 @@ readline.createInterface({input:process.stdin}).on('line', line => {
         if (method === 'thread/start' && !params.dynamicTools?.some(tool => tool.name === 'dataforge_present_result' &&
             tool.inputSchema.required.includes('result_id'))) process.exit(7);
         if (method === 'thread/start' && !params.dynamicTools?.some(tool => tool.name === 'dataforge_list_results' &&
+            tool.inputSchema.properties.scope?.enum.includes('project') &&
+            tool.inputSchema.properties.execution_id?.type === 'string' &&
             tool.inputSchema.properties.result_id?.type === 'string' &&
             tool.inputSchema.properties.offset?.type === 'integer' &&
             !tool.inputSchema.required.includes('result_id'))) process.exit(7);
+        if (method === 'thread/start' && !params.dynamicTools?.some(tool => tool.name === 'dataforge_list_notebooks' &&
+            tool.inputSchema.properties.notebook_id?.type === 'string')) process.exit(7);
         if (method === 'thread/resume' && 'dynamicTools' in params) process.exit(8);
         if (!['dataforge_create_chart', 'dataforge_present_result', 'Explicit user requests take precedence',
               'retain its measure, grouping and objective', 'Answer simple questions directly',
-              'separate mix and scale from performance', 'Use currency only when established']
+              'separate mix and scale from performance', 'Use currency only when established',
+              'dataforge_list_notebooks', 'Metadata-only checks cannot prove content identity']
             .every(clause => params.developerInstructions?.includes(clause))) process.exit(9);
         return reply({thread:{id:threadId,cwd,ephemeral:false,modelProvider:'openai',status:{type:'idle'},turns:[]},
             model:params.model,modelProvider:'openai',reasoningEffort:'low',serviceTier:'default',

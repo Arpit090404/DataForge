@@ -11,6 +11,7 @@ import '../src/styles.css';
 
 Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
   invoke: async (command: string) => {
+    if (command === 'get_audit_review_override_v1') return false;
     if (command !== 'probe_audit_codex_v1') throw Error(`Unexpected fixture command: ${command}`);
     return { installed: true, version: '0.172.0', authentication: 'chatgpt', route: 'native_chatgpt',
       restrictive_options_verified: true, global_instructions_present: false, usage_safeguards_passed: true,

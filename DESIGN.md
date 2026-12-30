@@ -245,7 +245,7 @@ Expanded analytical Trace shows pinned context, observed Codex milestones, and t
 
 ### AI Providers settings
 
-The title bar opens a compact AI Providers dialog. A narrow selected Codex row echoes the reference provider navigation, while divided detail rows show live diagnostic state, model catalog choices, usage windows, admission reasons, and the subscription confirmation. It uses existing shared controls and design tokens. The disclosure states that cloud inference uses the trusted local Codex harness, whose filesystem reads may extend beyond the audit package. Provider settings explains the safeguards and directs review authorization to the selected audit's disclosure.
+The title bar opens a compact AI Providers dialog with a Codex identity header, a two-column status grid, adjacent Audit selects, and a collapsible diagnostic section. Chat model and reasoning controls live in the composer. The provider settings link opens account-managed credit settings. The Audit switch persists a local allowance-buffer override, and individual audit disclosures still handle review authorization and explain the trusted Codex harness's filesystem access.
 
 ### Analytical Audit report
 
