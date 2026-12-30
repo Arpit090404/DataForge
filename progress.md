@@ -2284,3 +2284,7 @@ Refreshed only `.impeccable/design.json` from the existing `DESIGN.md` and curre
 ## Maintenance
 
 Update this file after meaningful implementation or verification work. Record the date, what actually changed, exact checks and outcomes, current limitations, and the next concrete task. Do not turn planned work or experiment-only results into claims about the application.
+
+## Repository disk cleanup - 2026-12-30
+
+Removed 25,616 ignored Cargo and frontend build artifacts. The repository went from 79,354,780,259 bytes in 110,898 files to 2,211,021,002 bytes in 85,284 files, including this entry. Logical size fell by 77,143,759,257 bytes. Observed drive free space rose by 60,314,066,944 bytes during deletion. The preserved release executable passed the signed-out launch check without a rebuild. Its license and the 275 database and sidecar files matched their baseline hashes. Browser test profiles and development dependencies were retained.
