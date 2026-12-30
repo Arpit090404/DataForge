@@ -167,9 +167,13 @@ Use error, warning and accent roles for diagnostic indicators. CodeMirror toolti
 
 ### AI Providers settings
 
-Open AI Providers from a labeled title-bar icon. Use the bounded shared Dialog, a compact Codex identity header, a two-column status grid, and adjacent Audit Selects. Use shared Button, IconButton, Badge, Separator, and Collapsible for status refresh, section breaks, and optional diagnostic details. Keep usage windows out of this dialog and Chat selectors in the composer.
+Open AI Providers from the title-bar Settings menu or the usage popover. Use the bounded shared Dialog, a compact Codex identity header, a two-column status grid, and adjacent Audit Selects. Use shared Button, IconButton, Badge, Separator, and Collapsible for status refresh, section breaks, and optional diagnostic details. Keep usage windows out of this dialog and Chat selectors in the composer.
 
 The Audit model picker contains catalog models that report Low reasoning support. Show Low as the fixed reasoning effort for the verified route. Label unavailable or stale provider data explicitly and display only reported diagnostic values. Use a labeled compact Base UI Switch with a description and visible active state for the host-persisted local Audit buffer override. Link to Codex Usage & billing when the installed CLI exposes no credit preference setter. Each Audit disclosure still requires its own confirmation that automatic reload is disabled. Browser storage retains the Audit model preference. Provider credentials, account metadata, usage snapshots, and reload confirmation are never stored by this panel.
+
+Settings > Chat uses the shared Dialog and two compact Selects for new conversation defaults. The composer shows the active conversation's persisted selection. The toolbar gauge opens the shared Popover with provider-reported remaining usage, reset times, refresh status and a link to AI Providers.
+
+Native Chat activity uses the existing Trace and Collapsible components. Show running operations in order and update each row by item identity. Collapse the group at completion. Keep the elapsed status visible without a disclosure when there is nothing to expand. Only show individual disclosure controls for operations with additional detail.
 
 The conversation rail uses the shared Base UI Sidebar composition. A compact project switcher and 28 px Input Group sit above the list. Search filters conversation titles and Escape clears it. Keep New chat available beside the conversation list. Use flat rows with truncated titles and a subtle semantic selected fill. Reveal row actions on hover, keyboard focus, and while their menu is open. Use the shared DropdownMenu and ContextMenu for conversation actions.
 

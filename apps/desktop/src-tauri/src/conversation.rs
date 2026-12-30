@@ -8,6 +8,8 @@ use crate::{db, error, investigation, now, storage_error, Result};
 
 #[path = "conversation_context.rs"]
 pub(super) mod context;
+#[path = "conversation_preferences.rs"]
+pub(super) mod preferences;
 #[path = "conversation_provider.rs"]
 pub(super) mod provider;
 #[path = "conversation_native_tools.rs"]
@@ -35,6 +37,7 @@ const MAX_MESSAGE_BYTES: usize = 16 * 1024;
 
 #[derive(Debug, Serialize)]
 pub(super) struct ConversationSummary {
+    configuration: Option<preferences::Configuration>,
     id: String,
     project_id: String,
     investigation_id: String,
@@ -232,6 +235,8 @@ fn connected(project: &Path, expected_project_id: &str) -> Result<Connection> {
 
 fn summary_from_row(row: &Row<'_>) -> rusqlite::Result<ConversationSummary> {
     Ok(ConversationSummary {
+        configuration: row.get::<_, Option<String>>(6)?.zip(row.get(7)?)
+            .map(|(model, effort)| preferences::Configuration { model, effort }),
         id: row.get(0)?,
         project_id: row.get(1)?,
         investigation_id: row.get(2)?,
@@ -292,7 +297,13 @@ fn turn_from_row(row: &Row<'_>) -> rusqlite::Result<ConversationTurn> {
             _ => return Err(rusqlite::Error::InvalidQuery),
         },
         purpose: row.get(8)?,
-        trace: trace::decode(&row.get::<_, String>(9)?)?,
+        trace: {
+            let mut events = trace::decode(&row.get::<_, String>(9)?)?;
+            if row.get::<_,bool>(14)? && !events.contains(&trace::TraceActivity::NativeTurn) {
+                events.push(trace::TraceActivity::NativeTurn);
+            }
+            events
+        },
         provider_model: row.get(10)?,
         reasoning_effort: row.get(11)?,
         analysis_handoff: row.get::<_, bool>(12)?.then(|| row.get(13).map(handoff::Action::new)).transpose()?,
@@ -305,7 +316,7 @@ fn missing() -> crate::AppError {
 
 fn summary(conn: &Connection, project_id: &str, id: &str) -> Result<ConversationSummary> {
     conn.query_row(
-        "SELECT id, project_id, investigation_id, title, created_at, updated_at
+        "SELECT id, project_id, investigation_id, title, created_at, updated_at, chat_model, chat_effort
          FROM conversations WHERE project_id=?1 AND id=?2",
         params![project_id, id],
         summary_from_row,
@@ -339,7 +350,8 @@ fn detail(conn: &Connection, summary: ConversationSummary) -> Result<Conversatio
                 t.status='completed' AND t.purpose='ask' AND t.request_origin='analyst' AND NOT ?2
                     AND (a.kind IS NULL OR a.kind='analysis_needed')
                     AND EXISTS(SELECT 1 FROM conversation_messages m WHERE m.turn_id=t.id AND m.role='assistant')
-                    AND NOT EXISTS(SELECT 1 FROM conversation_proposals p WHERE p.turn_id=t.id), a.reason
+                    AND NOT EXISTS(SELECT 1 FROM conversation_proposals p WHERE p.turn_id=t.id), a.reason,
+                EXISTS(SELECT 1 FROM conversation_native_turns n WHERE n.turn_id=t.id)
              FROM conversation_turns t LEFT JOIN conversation_ask_outcomes a ON a.turn_id=t.id
              WHERE t.conversation_id=?1 ORDER BY t.sequence",
         )
@@ -355,7 +367,7 @@ fn detail(conn: &Connection, summary: ConversationSummary) -> Result<Conversatio
 pub(super) fn list(project: &Path, project_id: &str) -> Result<Vec<ConversationSummary>> {
     let conn = connected(project, project_id)?;
     let mut stmt = conn.prepare(
-        "SELECT id, project_id, investigation_id, title, created_at, updated_at
+        "SELECT id, project_id, investigation_id, title, created_at, updated_at, chat_model, chat_effort
          FROM conversations WHERE project_id=?1 ORDER BY updated_at DESC, id DESC",
     ).map_err(|_| storage_error())?;
     let rows = stmt.query_map([project_id], summary_from_row).map_err(|_| storage_error())?;
@@ -368,7 +380,13 @@ pub(super) fn open(project: &Path, project_id: &str, id: &str) -> Result<Convers
     detail(&tx, summary(&tx, project_id, id)?)
 }
 
+#[cfg(test)]
 pub(super) fn create(project: &Path, project_id: &str) -> Result<ConversationDetail> {
+    create_with_defaults(project, project_id, None)
+}
+
+pub(super) fn create_with_defaults(project: &Path, project_id: &str, defaults: Option<preferences::Configuration>) -> Result<ConversationDetail> {
+    if let Some(value) = &defaults { value.validate()?; }
     let mut conn = connected(project, project_id)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|_| storage_error())?;
@@ -401,13 +419,15 @@ pub(super) fn create(project: &Path, project_id: &str) -> Result<ConversationDet
     let id = Uuid::new_v4().to_string();
     let timestamp = now();
     tx.execute(
-        "INSERT INTO conversations(id, project_id, investigation_id, title, created_at, updated_at, title_finalized)
-         VALUES(?1,?2,?3,?4,?5,?5,0)",
-        params![id, project_id, investigation_id, DEFAULT_TITLE, timestamp],
+        "INSERT INTO conversations(id, project_id, investigation_id, title, created_at, updated_at, title_finalized, chat_model, chat_effort)
+         VALUES(?1,?2,?3,?4,?5,?5,0,?6,?7)",
+        params![id, project_id, investigation_id, DEFAULT_TITLE, timestamp,
+            defaults.as_ref().map(|v| &v.model), defaults.as_ref().map(|v| &v.effort)],
     ).map_err(|_| storage_error())?;
     tx.commit().map_err(|_| storage_error())?;
     Ok(ConversationDetail {
         summary: ConversationSummary {
+            configuration: defaults,
             id,
             project_id: project_id.to_owned(),
             investigation_id,
@@ -587,6 +607,22 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.root);
         }
+    }
+
+    #[test]
+    fn conversation_preferences_survive_reopen_without_leaking_between_chats() {
+        let fixture = ProjectFixture::new();
+        let choice = |model: &str, effort: &str| preferences::Configuration { model: model.into(), effort: effort.into() };
+        let create_chat = |config| create_with_defaults(&fixture.path, &fixture.id, Some(config)).unwrap().summary.id;
+        let first = create_chat(choice("one", "low"));
+        let second = create_chat(choice("two", "high"));
+        preferences::set(&fixture.path, &fixture.id, Some(&first), choice("selected", "medium")).unwrap();
+        crate::open_project_inner(fixture.path.to_str().unwrap()).unwrap();
+        let read = |id: &str| open(&fixture.path, &fixture.id, id).unwrap().summary.configuration.unwrap();
+        let a = read(&first);
+        let b = read(&second);
+        assert_eq!((a.model.as_str(), a.effort.as_str()), ("selected", "medium"));
+        assert_eq!((b.model.as_str(), b.effort.as_str()), ("two", "high"));
     }
 
     #[test]

@@ -50,6 +50,12 @@ The revised tool contract starts a replacement thread on the next explicit send 
 
 Add revision-checked Notebook and Dashboard writes later through host commands. Surface changes and require explicit approval for destructive host operations. Preserve manual Notebook and Files operation. SQL and Python that DataForge executes through its analytics worker retain their existing safety boundaries. Manual Notebook Python continues through the existing trusted-user path.
 
+## Native Chat preferences and activity
+
+DataForge owns the title and model/effort pair on each conversation, independent of replaceable provider threads. Local defaults initialize new conversations. The host verifies the selected pair against the native catalog and single-turn policy. It passes the effort override on thread start and resume, checks the returned configuration and sends the same effort for the turn. The provider probe and Audit configuration are separate.
+
+Only observable item metadata, explicit plan progress, permission outcomes and host tool summaries enter the bounded native activity trace. The active permission prompt retains the native operation for review. The saved trace excludes raw commands, tool payloads, model reasoning and output rows. Native history may fill gaps only within the matching project, conversation, account, harness, thread and turn. A missing event never establishes success.
+
 ## Project Context Index v1
 
 The Rust host reads bounded metadata from the active project. Schema 44 adds ordinary SQLite lookup indexes on existing tables. SQLite maintains these indexes during writes. Each metadata page uses one read transaction and observes registered-file size and modification time. These observations can identify changed or missing files but cannot prove byte identity. An existing failed content check remains authoritative until reverified. The original source fingerprint and representation remain attached to the execution. Only the existing verified analytical paths may inspect data or run queries.

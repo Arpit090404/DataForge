@@ -77,7 +77,10 @@ readline.createInterface({input:process.stdin}).on('line', line => {
     if (method === 'initialized') return;
     if (method === 'config/read') return reply({config:{features:{goals:false}}});
     if (method === 'thread/read') return reply({thread:{id:threadId,cwd,ephemeral:false,modelProvider:'openai',status:{type:'notLoaded'}}});
-    if (method === 'thread/turns/list') return reply({data:[turn('turn-1')],nextCursor:null});
+    if (method === 'thread/turns/list') return reply({data:[turn('turn-1','completed', mode === 'resume' ? [
+        {type:'fileChange',id:'patch-1',status:'completed',changes:[{kind:{type:'add'},path:'report.md',diff:'private'}]},
+        {type:'reasoning',id:'private',summary:['private']}
+    ] : [])],nextCursor:null});
     if (method === 'thread/start' || method === 'thread/resume') {
         if (params.approvalPolicy !== 'on-request' || params.approvalsReviewer !== 'user') process.exit(3);
         if (method === 'thread/start' && !params.dynamicTools?.some(tool => tool.name === 'dataforge_create_chart' && tool.inputSchema.properties.chart_id?.type === 'string')) process.exit(7);
@@ -101,7 +104,7 @@ readline.createInterface({input:process.stdin}).on('line', line => {
               'dataforge_list_notebooks', 'Metadata-only checks cannot prove content identity']
             .every(clause => params.developerInstructions?.includes(clause))) process.exit(9);
         return reply({thread:{id:threadId,cwd,ephemeral:false,modelProvider:'openai',status:{type:'idle'},turns:[]},
-            model:params.model,modelProvider:'openai',reasoningEffort:'low',serviceTier:'default',
+            model:params.model,modelProvider:'openai',reasoningEffort:params.config?.model_reasoning_effort,serviceTier:'default',
             approvalPolicy:'on-request',approvalsReviewer:'user',sandbox,cwd,instructionSources:[],runtimeWorkspaceRoots:[cwd]});
     }
     if (method === 'thread/queue/list') return reply({data:[],nextCursor:null});
@@ -111,9 +114,23 @@ readline.createInterface({input:process.stdin}).on('line', line => {
         return reply({});
     }
     if (method === 'turn/start') {
+        if (['analytics','analytics-resume'].includes(mode) &&
+            (params.effort !== 'high' || params.collaborationMode.settings.reasoning_effort !== 'high')) process.exit(31);
         active = 'turn-' + (++turns + (mode === 'resume' || mode === 'analytics-resume' ? 1 : 0));
         notify('turn/started',{threadId,turn:turn(active,'inProgress')});
         reply({turn:turn(active,'inProgress')});
+        if (mode === 'activity') {
+            const item = {type:'commandExecution',id:'read-1',status:'inProgress',command:'cat $SECRET',
+                commandActions:[{type:'read',path:'/private/project/Sales.csv',name:'Sales.csv',command:'cat $SECRET'}]};
+            notify('item/started',{...scope(),item});
+            notify('item/completed',{...scope(),item:{...item,status:'completed',durationMs:34,exitCode:0,aggregatedOutput:'private'}});
+            notify('item/completed',{...scope(),item:{type:'reasoning',id:'private',summary:['private']}});
+            notify('turn/plan/updated',{...scope(),plan:[{step:'private',status:'pending'}]});
+            notify('item/completed',{...scope(),item:{type:'mcpToolCall',id:'mcp-1',status:'failed',
+                arguments:{token:'private'},error:{message:'private'}}});
+            writeItem('answer','Done');
+            return done();
+        }
         if (mode === 'intent-sequence') {
             if (params.threadId !== threadId || params.input?.length !== 1 ||
                 params.input[0].text !== intentCases[turns-1]?.[0]) process.exit(14);
@@ -233,13 +250,19 @@ fn conversation_app_server_routes_opaque_metadata_and_canonical_moderation() {
     assert_eq!(text, "canonical reply");
     ordinary.shutdown();
     let mut resumed = server("resume");
-    resumed
+    let restored = resumed
         .agent_thread(
             "fixture-model",
             "low",
             Some(("thread-fixture", &turn_id, history_digest)),
         )
         .unwrap();
+    assert_eq!(restored.history_activity.len(), 1);
+    let (turn, operation) = &restored.history_activity[0];
+    assert_eq!(turn, "turn-1");
+    assert_eq!(operation.item_id, "patch-1");
+    assert!(operation.title.contains("report.md"));
+    assert!(!format!("{operation:?}").contains("private"));
     assert!(
         matches!(run(&mut resumed), Ok(TurnOutcome::Completed{turn_id,..}) if turn_id == "turn-2")
     );
@@ -266,6 +289,38 @@ fn conversation_app_server_routes_opaque_metadata_and_canonical_moderation() {
     assert!(
         matches!(result, TurnOutcome::Completed{text,..} if text == "Codex withheld this response.")
     );
+}
+
+#[test]
+fn conversation_app_server_activity_uses_only_observable_metadata() {
+    let mut server = server("activity");
+    server.agent_thread("fixture-model", "low", None).unwrap();
+    let mut operations = Vec::new();
+    server.agent_turn(
+        "thread-fixture", "synthetic", &AtomicBool::new(false), false,
+        |event| {
+            if let RenderEvent::Operation(op) = event {
+                operations.push(op);
+            }
+        }, |_| None, |_| None,
+    ).unwrap();
+    assert_eq!(operations.len(), 4);
+    assert_eq!(operations[0].item_id, operations[1].item_id);
+    assert_eq!(operations[0].status, "running");
+    assert_eq!(operations[1].status, "completed");
+    assert_eq!(operations[1].duration_ms, Some(34));
+    assert!(operations[1].title.contains("Sales.csv"));
+    assert_eq!(operations[2].item_id, "plan:update");
+    assert_eq!(operations[3].status, "failed");
+    let snapshot = format!("{operations:?}");
+    assert!(!snapshot.contains("private") && !snapshot.contains("SECRET"));
+    let mut denied = json!({"type":"commandExecution","id":"denied","status":"declined",
+        "commandActions":[{"type":"read","path":"C:/Users/private/.env"}]});
+    let op = native_activity::operation(&denied, true).unwrap();
+    assert_eq!(op.status, "denied");
+    assert!(!op.title.contains(".env"));
+    denied["status"] = json!("inProgress");
+    assert!(native_activity::operation(&denied, true).is_none());
 }
 
 #[test]
@@ -316,14 +371,17 @@ fn conversation_app_server_sends_only_the_current_native_permission_decision() {
     let mut server = server("permission-decisions");
     server.agent_thread("fixture-model", "low", None).unwrap();
     let mut closed = Vec::new();
+    let mut decisions = Vec::new();
     let outcome = server.agent_turn(
         "thread-fixture",
         "synthetic",
         &AtomicBool::new(false),
         false,
         |event| {
-            if let RenderEvent::PermissionClosed { id } = event {
-                closed.push(id);
+            match event {
+                RenderEvent::PermissionClosed { id } => closed.push(id),
+                RenderEvent::Operation(op) => decisions.push((op.item_id, op.status)),
+                _ => (),
             }
         },
         |request| {
@@ -341,6 +399,11 @@ fn conversation_app_server_sends_only_the_current_native_permission_decision() {
         |_| None,
     ).unwrap();
     assert_eq!(closed, ["allow-request", "deny-request", "wider-request"]);
+    assert_eq!(decisions, [
+        ("approval:allow-request:allow-request".to_owned(), "granted".to_owned()),
+        ("approval:deny-request:deny-request".to_owned(), "denied".to_owned()),
+        ("approval:wider-request:wider-request".to_owned(), "denied".to_owned()),
+    ]);
     assert!(matches!(outcome, TurnOutcome::Completed{text,..} if text == "permission choices verified"));
 }
 
@@ -374,7 +437,8 @@ fn conversation_app_server_routes_native_tools_on_start_and_resume() {
         let mut server = server(mode);
         let resume = (mode == "analytics-resume")
             .then(|| ("thread-fixture", "turn-1", checkpoint(base_digest(), "turn-1")));
-        server.agent_thread("fixture-model", "low", resume).unwrap();
+        let effort = if matches!(mode, "analytics" | "analytics-resume") { "high" } else { "low" };
+        server.agent_thread("fixture-model", effort, resume).unwrap();
         let mut called = 0;
         let outcome = server.agent_turn(
             "thread-fixture", "synthetic", &AtomicBool::new(false), mode == "analytics-plan",

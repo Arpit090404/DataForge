@@ -458,6 +458,11 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
             default_effort: 'high', supported_efforts: ['high'], guarded_efforts: ['high'] }] : [])],
         };
       }
+      case 'set_conversation_configuration_v1': {
+        if (args?.projectId !== projectId || args.id !== id) throw Error('Wrong settings target');
+        Object.assign(summary, { configuration: args.configuration });
+        return;
+      }
       case 'list_conversations_v1': return nativeCharts || nativeMarkdownMode || scopedMode || namingMode || handoffMode || fixtureMode.has('mentions') || fixtureMode.has('attachments') || fixtureMode.has('result-delivery') || fixtureMode.has('chart-result') || fixtureMode.has('chart-time') || planSwitchMode ? [summary, other] : [summary];
       case 'rename_conversation_v1': {
         if (!namingMode || args?.id !== id) throw Error('Wrong conversation');
@@ -812,12 +817,20 @@ Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
           emit({ kind: 'native_delta', item_id: 'native-answer', text: nativeMarkdown.slice(split) });
           messages.push({ id: 'native-markdown', conversation_id: id, turn_id: nativeToken, role: 'assistant',
             status: 'saved', sequence: messages.length + 1, schema_version: 1, created_at: now, text: nativeMarkdown, citations: [] });
-          turns = turns.map(turn => turn.id === nativeToken ? { ...turn, status: 'completed' } : turn);
+          turns = turns.map(turn => turn.id === nativeToken ? { ...turn, status: 'completed', trace: [{ kind: 'native_turn' }] } : turn);
           callback?.({ index, end: true });
           return detail();
         }
         emit({ kind: 'native_delta', item_id: 'native-answer', text: 'Provisional fixture text' });
         emit({ kind: 'native_text_snapshot', item_id: 'native-answer', text: 'Streaming fixture answer' });
+        const operation = (itemId: string, status: string) => emit({ kind: 'activity', activity: {
+          kind: 'operation', operation: { itemId, status, kind: 'analytics', title: 'Execute DuckDB analysis', detail: '16 saved rows' },
+        } });
+        operation('one', 'running');
+        operation('two', 'running');
+        operation('one', 'completed');
+        operation('one', 'completed');
+        operation('one', 'running');
         let approvalId = 'fixture-approval';
         emit({ kind: 'native_permission', approval_id: approvalId, summary: 'This action is unavailable.', allow_once: false });
         for (let wait = 0; !stopped && wait < 250; wait++) {
@@ -1500,6 +1513,9 @@ if (fixtureMode.has('verify')) {
         finishNativeMarkdown?.();
         const savedMarkdown = () => document.querySelector('[data-response-turn] [data-role="assistant"] .notebook-markdown');
         const saved = await waitFor('saved Markdown', savedMarkdown);
+        const noTools = document.querySelector(`[data-activity-turn="${nativeToken}"]`);
+        check(noTools?.textContent?.includes('Worked for') && !noTools.querySelector('button, [data-trace-kind]'),
+          'A native answer without tools fabricated activity or an empty disclosure');
         assertMarkdown(saved, '  FROM sales', true);
         button('Open second')?.click();
         await waitFor('other conversation', () => document.querySelector('#chat-title')?.textContent === other.title);
@@ -1520,6 +1536,11 @@ if (fixtureMode.has('verify')) {
         document.body.textContent?.includes('Read the synthetic request') && document.body.textContent?.includes('Streaming fixture answer'));
       check(!document.body.textContent?.includes('Provisional fixture text'), 'Canonical native text did not replace its streamed preview');
       await waitFor('native permission request', () => button('Deny'));
+      const operations = document.querySelectorAll('[data-trace-kind="operation"]');
+      check(operations.length === 2 && operations[0].getAttribute('data-operation-status') === 'completed' &&
+        operations[1].getAttribute('data-operation-status') === 'running', 'Activity order, identity or terminal status changed');
+      operations[0].querySelector('button')?.click();
+      await waitFor('operation details', () => operations[0].textContent?.includes('16 saved rows'));
       check(!button('Allow once'), 'A denied permission profile offered elevation');
       button('Deny')?.click();
       await waitFor('eligible one-time command approval', () => button('Allow once'));
@@ -2005,7 +2026,7 @@ if (fixtureMode.has('verify')) {
       check(scope?.remaining === 19, 'Scoped claim was not used');
       if (modelSelectionMode) {
         const select = async (selector: string, option: string) => {
-          (await waitFor(selector, () => document.querySelector<HTMLButtonElement>(selector))).click();
+          (await waitFor(selector, () => document.querySelector<HTMLButtonElement>(selector + ':not(:disabled):not([aria-disabled="true"])'))).click();
           const radio = await waitFor(option, () => [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')]
             .find(item => item.textContent?.trim() === option));
           radio.click();
@@ -2028,7 +2049,8 @@ if (fixtureMode.has('verify')) {
         await waitFor('high effort', () => button('Reasoning effort: High'));
         check(composer.value === 'Keep this draft across a configuration change.' &&
           dispatches === 1 && scopeReviews === 1 && scopedPreparations === 1, 'Effort selection sent the draft, opened authorization, or lost data');
-        const preference = localStorage.getItem('dataforge:chat-codex-configuration') ?? '';
+        const preference = JSON.stringify(summary);
+        check(!localStorage.getItem('dataforge:chat-codex-configuration') && !('configuration' in other), 'Selection leaked into defaults or a different conversation');
         check(preference.includes('synthetic-alternate') && preference.includes('high'), 'Selected model and effort were not persisted');
         (await waitFor('second send', () => !button('Send to Codex')?.disabled && button('Send to Codex'))).click();
         await waitFor('renewed scope', () => scopeReviews === 2 && scopeReviewShown());
@@ -2047,7 +2069,7 @@ if (fixtureMode.has('verify')) {
         capabilityCatalog = 'removed';
         (await waitFor('refresh shared capabilities', () => button('Refresh status'))).click();
         await waitFor('removed model remains explicit in the composer', () => document.querySelector('.chat-model-trigger')?.textContent?.includes('Choose model'));
-        check((localStorage.getItem('dataforge:chat-codex-configuration') ?? '').includes('synthetic-alternate'),
+        check(JSON.stringify(summary).includes('synthetic-alternate'),
           'Refresh silently changed the saved model');
         (button('Close AI Providers settings') ?? button('Close'))?.click();
         await waitFor('provider settings closed', () => !document.querySelector('[role="dialog"]'));
@@ -2059,7 +2081,7 @@ if (fixtureMode.has('verify')) {
         (await waitFor('refresh missing catalog', () => button('Refresh status'))).click();
         await waitFor('subscription and unavailable catalog are separate', () => document.body.textContent?.includes('ChatGPT connected') &&
           document.querySelector('#codex-audit-model')?.matches(':disabled,[aria-disabled="true"]'));
-        check(dispatches === 2 && (localStorage.getItem('dataforge:chat-codex-configuration') ?? '').includes('"effort":"max"'),
+        check(dispatches === 2 && JSON.stringify(summary).includes('"effort":"max"'),
           'Unavailable catalog changed the preference or sent a request');
         return;
       }

@@ -24,6 +24,10 @@ use sha2::{Digest, Sha256};
 
 use crate::audit::advisory::process::Process;
 
+#[path = "native_activity.rs"]
+mod native_activity;
+pub(crate) use native_activity::{basename as activity_basename, NativeActivity};
+
 #[path = "conversation_rpc_diagnostics.rs"]
 mod diagnostics;
 
@@ -69,12 +73,20 @@ pub(crate) enum TurnOutcome {
 }
 pub(crate) struct Thread {
     pub(crate) id: String,
+    pub(crate) history_activity: Vec<(String, NativeActivity)>,
 }
 
 pub(crate) struct NativePermission {
+    pub(crate) item_id: String,
+    pub(crate) summary: String,
     pub(crate) request_id: Value,
     pub(crate) command: String,
     pub(crate) can_allow_once: bool,
+}
+impl NativePermission {
+    pub(crate) fn activity_id(&self, approval: &str) -> String {
+        format!("approval:{}:{approval}", self.item_id)
+    }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PermissionDecision {
@@ -87,6 +99,7 @@ pub(crate) struct PendingPermission {
 }
 
 pub(crate) struct DynamicToolCall {
+    pub(crate) call_id: String,
     pub(crate) name: String,
     pub(crate) arguments: Value,
 }
@@ -115,7 +128,7 @@ impl Drop for PendingTool {
     }
 }
 
-fn tool_response(result: ToolResult, structured: bool) -> Value {
+fn tool_response(result: &ToolResult, structured: bool) -> Value {
     match result {
         Ok(value) if structured => json!({"success":true,"structuredContent":value}),
         Ok(value) => json!({"success":true,"contentItems":[{"type":"inputText","text":value.to_string()}]}),
@@ -137,7 +150,8 @@ pub(crate) struct PlanStep {
     pub(crate) status: PlanStatus,
 }
 pub(crate) enum RenderEvent {
-    ToolFinished,
+    Operation(NativeActivity),
+    ToolFinished { call_id: String, result: ToolResult },
     Started {
         turn_id: String,
     },
@@ -553,8 +567,10 @@ impl AppServer {
         let mut params = json!({
             "cwd":crate::shown(&self.cwd),"model":model,"modelProvider":"openai","serviceTier":"default",
             "approvalPolicy":"on-request","approvalsReviewer":"user","sandbox":"workspace-write",
+            "config":{"model_reasoning_effort":effort},
             "developerInstructions":crate::conversation::native_tools::INSTRUCTIONS
         });
+        let mut history_activity = Vec::new();
         let (method, completed, digest) = if let Some((id, last, expected)) = resume {
             let stored =
                 self.request("thread/read", json!({"threadId":id,"includeTurns":false}))?;
@@ -595,6 +611,8 @@ impl AppServer {
             if digest != expected || completed.last().map(String::as_str) != Some(last) {
                 return Err(RpcError::Protocol);
             }
+            // Some summary views omit items entirely. Never request full transcripts for display.
+            history_activity = native_activity::history(turns);
             params["threadId"] = json!(id);
             params["excludeTurns"] = json!(true);
             ("thread/resume", completed, digest)
@@ -641,7 +659,7 @@ impl AppServer {
         if !queue["data"].as_array().is_some_and(Vec::is_empty) || !queue["nextCursor"].is_null() {
             return Err(RpcError::Protocol);
         }
-        Ok(Thread { id })
+        Ok(Thread { id, history_activity })
     }
 }
 
@@ -656,6 +674,19 @@ struct Approval {
     denial: Value,
     pending: PendingPermission,
     deadline: Instant,
+}
+
+impl Approval {
+    fn activity(&self, status: &str) -> RenderEvent {
+        RenderEvent::Operation(NativeActivity {
+            item_id: self.request.activity_id(&self.pending.id),
+            kind: "permission".into(),
+            title: self.request.summary.clone(),
+            status: status.into(),
+            detail: None,
+            duration_ms: None,
+        })
+    }
 }
 
 #[derive(Default)]
@@ -703,6 +734,9 @@ impl TurnItems {
         emit: &mut impl FnMut(RenderEvent),
     ) -> Result<()> {
         let id = opaque_id(&item["id"])?;
+        if let Some(activity) = native_activity::operation(item, completed) {
+            emit(RenderEvent::Operation(activity));
+        }
         if item["type"] == "agentMessage" && withheld_by(&item["moderation"]) {
             self.withhold(Some(id), emit);
         }
@@ -766,6 +800,8 @@ impl TurnItems {
         for item in canonical {
             if matches!(item["type"].as_str(), Some("agentMessage" | "plan")) {
                 self.item(item, true, emit)?;
+            } else if let Some(activity) = native_activity::operation(item, true) {
+                emit(RenderEvent::Operation(activity));
             }
         }
         let has_answer = self
@@ -902,6 +938,8 @@ fn request_approval(
     let can_allow_once = preview.is_some();
     Ok((
         NativePermission {
+            item_id: item.to_owned(),
+            summary: native_activity::approval(frame, previews.get(item)),
             request_id: frame["id"].clone(),
             command: preview.unwrap_or_default(),
             can_allow_once,
@@ -936,6 +974,7 @@ impl AppServer {
             &mut pending,
         );
         if let Some(approval) = pending {
+            emit(approval.activity("interrupted"));
             emit(RenderEvent::PermissionClosed {
                 id: approval.pending.id,
             });
@@ -1035,7 +1074,7 @@ impl AppServer {
         let mut queue = VecDeque::<(NativePermission, Value)>::new();
         let mut requests = Vec::new();
         let mut tool_calls = HashSet::new();
-        let mut tool = None::<(Value, bool, PendingTool)>;
+        let mut tool = None::<(Value, bool, PendingTool, String)>;
         let mut failure = None;
         for _ in 0..65_536 {
             if Instant::now() >= deadline {
@@ -1051,19 +1090,16 @@ impl AppServer {
                     deadline,
                 )?);
             }
-            if let Some((id, structured, work)) = tool.as_ref() {
+            if let Some((id, structured, work, call_id)) = tool.as_ref() {
                 let result = match work.receiver.try_recv() {
                     Ok(result) => Some(result),
                     Err(mpsc::TryRecvError::Empty) => None,
                     Err(mpsc::TryRecvError::Disconnected) => Some(Err("DataForge could not complete the tool.".into())),
                 };
                 if let Some(result) = result {
-                    let success = result.is_ok();
-                    self.send(json!({"id":id,"result":tool_response(result, *structured)}), deadline)?;
+                    self.send(json!({"id":id,"result":tool_response(&result, *structured)}), deadline)?;
+                    emit(RenderEvent::ToolFinished { call_id: call_id.clone(), result });
                     tool = None;
-                    if success {
-                        emit(RenderEvent::ToolFinished);
-                    }
                 }
             }
             if let Some(approval) = pending.as_ref() {
@@ -1084,8 +1120,10 @@ impl AppServer {
                     {
                         json!({"decision":"accept"})
                     } else {
-                        approval.denial
+                        approval.denial.clone()
                     };
+                    let status = if result["decision"] == "accept" { "granted" } else { "denied" };
+                    let activity = approval.activity(status);
                     emit(RenderEvent::PermissionClosed {
                         id: approval.pending.id,
                     });
@@ -1093,6 +1131,7 @@ impl AppServer {
                         json!({"id":approval.request.request_id,"result":result}),
                         deadline,
                     )?;
+                    emit(activity);
                 }
             }
             if pending.is_none() {
@@ -1190,13 +1229,14 @@ impl AppServer {
                                 None
                             };
                             let work = if rejection.is_none() {
-                                execute(DynamicToolCall { name: name.to_owned(), arguments: arguments.clone() })
+                                execute(DynamicToolCall { call_id: call_id.to_owned(), name: name.to_owned(), arguments: arguments.clone() })
                             } else { None };
                             if let Some(work) = work {
-                                tool = Some((frame["id"].clone(), structured, work));
+                                tool = Some((frame["id"].clone(), structured, work, call_id.to_owned()));
                             } else {
                                 let result = Err(rejection.unwrap_or("DataForge could not start the tool.").into());
-                                self.send(json!({"id":frame["id"],"result":tool_response(result, structured)}), deadline)?;
+                                self.send(json!({"id":frame["id"],"result":tool_response(&result, structured)}), deadline)?;
+                                emit(RenderEvent::ToolFinished { call_id: call_id.to_owned(), result });
                             }
                         }
                         "item/tool/call" => return Err(invalid()),
@@ -1238,7 +1278,11 @@ impl AppServer {
                             .map_err(|_| invalid())?;
                     }
                     "turn/plan/updated" if valid_turn => {
-                        emit(plan_snapshot(p).map_err(|_| invalid())?)
+                        let snapshot = plan_snapshot(p).map_err(|_| invalid())?;
+                        if let RenderEvent::PlanSnapshot { steps, .. } = &snapshot {
+                            emit(RenderEvent::Operation(native_activity::plan(steps)));
+                        }
+                        emit(snapshot)
                     }
                     "model/safetyBuffering/updated" if valid_turn => {
                         items.buffering = p["showBufferingUi"] == true
@@ -1253,7 +1297,7 @@ impl AppServer {
                         if p["threadId"] == thread_id && valid_request_id(&p["requestId"]) =>
                     {
                         let id = &p["requestId"];
-                        if tool.as_ref().is_some_and(|(request, _, _)| request == id) {
+                        if tool.as_ref().is_some_and(|(request, _, _, _)| request == id) {
                             tool = None;
                         }
                         queue.retain(|(request, _)| &request.request_id != id);
@@ -1262,6 +1306,7 @@ impl AppServer {
                             .is_some_and(|approval| &approval.request.request_id == id)
                         {
                             if let Some(approval) = pending.take() {
+                                emit(approval.activity("interrupted"));
                                 emit(RenderEvent::PermissionClosed {
                                     id: approval.pending.id,
                                 });

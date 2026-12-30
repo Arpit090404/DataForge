@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { CircleCheck, ClipboardCheck, Database, FileText, MessageSquare } from 'lucide-react';
+import { mergeCheckpoint, type Operation } from './conversations';
 import type { ConversationTurn, Conversations, TraceActivity } from './conversations';
 import { Spinner } from './components/ui/spinner';
 import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceDescription, TraceIcon, TraceLine, TraceTitle } from './components/ui/trace';
@@ -15,10 +16,30 @@ function TraceNote({ label, text, kind }: { label: string; text: string; kind: s
   </TraceCollapsible>;
 }
 
+function OperationLine({ op, active }: { op: Operation; active: boolean }) {
+  const pending = op.status === 'running' || op.status === 'waiting';
+  const status = pending && !active ? 'interrupted' : op.status;
+  const label = status === 'waiting' ? 'Awaiting permission' : status[0].toUpperCase() + status.slice(1);
+  const duration = op.durationMs;
+  const Icon = op.kind === 'analytics' ? Database : op.kind === 'permission' ? ClipboardCheck : FileText;
+  const line = <TraceLine status={pending && active ? 'running' : ['failed', 'denied'].includes(status) ? 'error' : undefined}>
+    <TraceIcon>{pending && active ? <Spinner/> : <Icon/>}</TraceIcon>
+    <TraceTitle className="whitespace-normal wrap-anywhere">{op.title}</TraceTitle>
+    <TraceDescription>{label}{duration != null && ` / ${duration < 1000 ? duration + ' ms' : (duration / 1000).toFixed(1) + ' s'}`}</TraceDescription>
+  </TraceLine>;
+  if (!op.detail) return <div data-trace-kind="operation" data-operation-status={status}>{line}</div>;
+  return <TraceCollapsible data-trace-kind="operation" data-operation-status={status}>
+    <TraceCollapsibleTrigger>{line}</TraceCollapsibleTrigger>
+    <TraceCollapsibleContent className="chat-trace-note wrap-anywhere">{op.detail}</TraceCollapsibleContent>
+  </TraceCollapsible>;
+}
+
 function ActivityLine({ item, processing }: { item: Exclude<TraceActivity, { kind: 'reasoning_summary' }>; processing: boolean }) {
   let title: string;
   let icon = ClipboardCheck;
   switch (item.kind) {
+    case 'operation': return <OperationLine op={item.operation} active={processing}/>;
+    case 'activity_limited': title = 'Some earlier activity details were omitted'; break;
     case 'context_pinned':
       if (!item.records) return null;
       title = `Context pinned · ${item.records} ${item.records === 1 ? 'record' : 'records'}`;
@@ -64,7 +85,7 @@ export function TurnActivityTrace({ turn, reply, rationales, verifiedCitations =
   const elapsed = Number.isFinite(start) && Number.isFinite(end) ? `${Math.max(0, Math.floor((end - start) / 1000))}s` : '';
   const status = turn?.status;
   const working = !!reply?.trace.some(item => item.kind === 'provider_started');
-  const title = reply?.stopping ? 'Stopping' : active ? working ? 'Working' : 'Preparing'
+  const title = reply?.stopping ? 'Stopping' : reply?.approval ? 'Awaiting permission' : active ? working ? 'Working' : 'Preparing'
     : status === 'completed' ? `Worked for ${elapsed}` : status === 'cancelled' ? `Stopped after ${elapsed}`
     : status === 'failed' ? `Failed after ${elapsed}` : status === 'outcome_unknown' ? `Outcome unknown after ${elapsed}`
     : status === 'interrupted' ? `Interrupted after ${elapsed}` : 'Preparing';
@@ -75,15 +96,22 @@ export function TurnActivityTrace({ turn, reply, rationales, verifiedCitations =
     : purpose === 'step_proposal' ? 'Operation suggestion requested' : purpose === 'progress' ? 'Progress evaluation requested'
     : purpose === 'synthesis' ? 'Synthesis requested' : 'Investigation request' : null;
   const savedActivity = turn?.trace ?? [];
-  const activity = reply ? [...savedActivity, ...reply.trace.filter(next => !savedActivity.some(saved => saved.kind === next.kind))] : savedActivity;
+  const native = !!reply?.native || savedActivity.some(item => item.kind === 'native_turn' || item.kind === 'operation');
+  const activity = (reply?.trace.reduce<TraceActivity[]>(mergeCheckpoint, savedActivity) ?? savedActivity)
+    .filter(item => !native || ['operation', 'issue', 'activity_limited'].includes(item.kind));
   const visibleIssues = showSavedIssue && failed && !active;
   const published = !active && status === 'completed';
-  const summaries = published ? savedActivity.flatMap(item => item.kind === 'reasoning_summary' ? [item.text] : []) : [];
+  const summaries = published && !native ? savedActivity.flatMap(item => item.kind === 'reasoning_summary' ? [item.text] : []) : [];
   const headline = action ? `${action} · ${title}` : title;
 
   return <Trace className="chat-turn-trace" data-slot="chat-turn-trace" data-origin={origin}
     data-state={reply?.stopping ? 'cancelling' : active ? working ? 'working' : 'preparing' : status}>
-    <TraceCollapsible key={active ? 'active' : status} defaultOpen={active}>
+    {native && !activity.some(item => item.kind !== 'issue' || !visibleIssues)
+      ? <TraceLine status={failed ? 'error' : active ? 'running' : undefined}>
+          {active && <TraceIcon><Spinner aria-hidden="true" className="motion-reduce:animate-none"/></TraceIcon>}
+          <TraceTitle>{headline}</TraceTitle>{active && <TraceDescription>{elapsed}</TraceDescription>}
+        </TraceLine>
+      : <TraceCollapsible key={active ? 'active' : status} defaultOpen={active}>
       <TraceCollapsibleTrigger aria-label={headline}>
         <TraceLine status={failed ? 'error' : active ? 'running' : undefined}>
           {published && <TraceIcon><CircleCheck/></TraceIcon>}
@@ -94,8 +122,8 @@ export function TurnActivityTrace({ turn, reply, rationales, verifiedCitations =
       <TraceCollapsibleContent>
         <Trace aria-live={active ? 'polite' : undefined}>
           {activity.map((item, index) => item.kind !== 'reasoning_summary' && (!visibleIssues || item.kind !== 'issue') &&
-            <ActivityLine key={`${item.kind}-${index}`} item={item} processing={active}/>) }
-          {active && !activity.some(item => item.kind === 'provider_started') &&
+            <ActivityLine key={item.kind === 'operation' ? item.operation.itemId : `${item.kind}-${index}`} item={item} processing={active}/>) }
+          {active && !native && !activity.some(item => item.kind === 'provider_started') &&
             <TraceLine><TraceTitle>{reply?.stage === 'provider_starting' ? 'Starting Codex…'
               : reply?.stage === 'subscription_check' ? 'Checking subscription…' : 'Preparing request…'}</TraceTitle></TraceLine>}
           {reply?.stopping && <TraceLine><TraceTitle>Stop requested</TraceTitle></TraceLine>}
@@ -104,12 +132,12 @@ export function TurnActivityTrace({ turn, reply, rationales, verifiedCitations =
           </TraceLine>}
           {summaries.length > 0 && <TraceNote kind="reasoning_summary" label="Codex reasoning summary" text={summaries.join('\n\n')}/>}
           {published && rationales?.map(item => <TraceNote key={item.label} kind="analytical_rationale" label={item.label} text={item.text}/>)}
-          {published && <TraceLine><TraceTitle>Codex reply received and saved</TraceTitle></TraceLine>}
-          {!active && !published && !activity.some(item => item.kind === 'issue') &&
+          {published && !native && <TraceLine><TraceTitle>Codex reply received and saved</TraceTitle></TraceLine>}
+          {!native && !active && !published && !activity.some(item => item.kind === 'issue') &&
             <TraceLine status={failed ? 'error' : undefined}><TraceTitle>{title}</TraceTitle></TraceLine>}
         </Trace>
       </TraceCollapsibleContent>
-    </TraceCollapsible>
+    </TraceCollapsible>}
     {visibleIssues && savedActivity.map((item, index) => item.kind === 'issue' &&
       <ActivityLine key={index} item={item} processing={false}/>)}
   </Trace>;

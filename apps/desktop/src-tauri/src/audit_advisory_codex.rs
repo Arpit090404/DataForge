@@ -839,8 +839,8 @@ pub(crate) fn verify_agent_chat_app_server(
 }
 
 fn validate_agent_effort(effort: &str) -> Result<()> {
-    if effort != "low" {
-        return Err(error("conversation_provider_model", "Agent Chat requires Low reasoning effort."));
+    if !valid_chat_effort(effort) {
+        return Err(error("conversation_provider_model", "Choose a supported Chat reasoning effort."));
     }
     Ok(())
 }
@@ -861,7 +861,7 @@ fn agent_chat_catalog(server: &mut AppServer) -> Result<Vec<ModelChoice>> {
             .map_err(|_| conversation_configuration_error())?;
         let rows = response["data"].as_array().filter(|rows| rows.len() <= 100)
             .ok_or_else(conversation_configuration_error)?;
-        catalog.extend(model_choices(rows).into_iter().filter(|model| model.guarded_efforts.iter().any(|effort| effort == "low")));
+        catalog.extend(model_choices(rows).into_iter().filter(|model| !model.guarded_efforts.is_empty()));
         if response["nextCursor"].is_null() { return Ok(catalog); }
         let Some(next) = response["nextCursor"].as_str()
             .filter(|next| !next.is_empty() && next.len() <= 1024) else { break };
@@ -1181,6 +1181,14 @@ mod tests {
             "service_tier":"default","web_search":"disabled","allow_login_shell":false,
             "project_doc_max_bytes":0,"mcp_servers":{"inherited":{"enabled":false}}
         },"layers":[{"name":{"type":"user"},"config":{"mcp_servers":{"inherited":{"enabled":true}}}}]})
+    }
+
+    #[test]
+    fn conversation_native_effort_still_requires_single_turn_policy() {
+        assert!(validate_agent_effort("high").is_ok());
+        for invalid in ["ultra", "persistent", "", "high\n"] {
+            assert!(validate_agent_effort(invalid).is_err());
+        }
     }
 
     #[test]

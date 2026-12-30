@@ -1,4 +1,7 @@
 use super::*;
+use crate::conversation_rpc::NativeActivity;
+#[path = "conversation_activity.rs"]
+mod activity;
 use crate::conversation_rpc::{
     AppServer, NativePermission, NativeProviderFailure, PendingPermission, PendingTool, PermissionDecision,
     ProviderRestriction, RenderEvent, RpcError, TurnOutcome,
@@ -234,6 +237,7 @@ fn claim_agent(
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|_| storage_error())?;
     summary(&tx, owner.project_id(), id)?;
+    super::super::preferences::check(&tx, owner.project_id(), id, &input.model, &input.effort)?;
     ensure_capacity(&tx, id)?;
     tx.execute(
         "INSERT INTO conversation_turns(id,conversation_id,sequence,status,created_at,updated_at,
@@ -334,7 +338,7 @@ fn begin_permission(
     let summary = if permission.can_allow_once {
         permission.command.as_str()
     } else {
-        "Codex requested access outside the current permission profile."
+        permission.summary.as_str()
     };
     emit(Progress::NativePermission {
         approval_id: approval_id.clone(),
@@ -395,6 +399,7 @@ pub(super) fn start(
     drop(owner.guard()?);
     let conn = connected(owner.path(), owner.project_id())?;
     summary(&conn, owner.project_id(), id)?;
+    super::super::preferences::check(&conn, owner.project_id(), id, &input.model, &input.effort)?;
     ensure_capacity(&conn, id)?;
     let mut wire_text = mentions::native_text(&conn, &input.text)?;
     if wire_text.len() > MAX_MESSAGE_BYTES {
@@ -467,6 +472,7 @@ pub(super) fn start(
             let thread = server
                 .agent_thread(&input.model, &input.effort, resume)
                 .map_err(|_| provider_error())?;
+            activity::restore(&conn, id, &thread.id, &identity.harness, &identity.account[..], &thread.history_activity)?;
             Session {
                 project: owner.path().to_owned(),
                 project_id: owner.project_id().into(),
@@ -493,6 +499,16 @@ pub(super) fn start(
     });
     let out = RefCell::new(&mut emit);
     let accepted_id = RefCell::new(None);
+    let events = RefCell::new(vec![TraceActivity::NativeTurn]);
+    let tools = RefCell::new(std::collections::HashMap::<String, activity::Tool>::new());
+    let record = |operation: NativeActivity| {
+        let mut events = events.borrow_mut();
+        if activity::merge(&mut events, operation.clone()) {
+            // Keep the final snapshot in memory even if SQLite is temporarily busy.
+            let _ = activity::bound(&mut events).and_then(|_| trace::save_active(&conn, id, &input.token, &events));
+            out.borrow_mut()(Progress::Activity { activity: TraceActivity::Operation { operation } });
+        }
+    };
     let outcome = session.server.agent_turn(
         &session.thread_id,
         &wire_text,
@@ -521,20 +537,38 @@ pub(super) fn start(
                     emit(Progress::NativePlan { explanation, steps })
                 }
                 RenderEvent::PermissionClosed { id } => close_permission(id, &mut **emit),
-                RenderEvent::ToolFinished => emit(Progress::NativeResultsChanged),
+                RenderEvent::Operation(op) => { drop(emit); record(op); }
+                RenderEvent::ToolFinished { call_id, result } => {
+                    drop(emit);
+                    let tool = tools.borrow_mut().remove(&call_id)
+                        .unwrap_or_else(|| activity::Tool::start(&call_id, "", &serde_json::Value::Null));
+                    record(tool.finish(result));
+                    out.borrow_mut()(Progress::NativeResultsChanged);
+                }
             }
         },
         |permission| {
-            begin_permission(
+            let pending = begin_permission(
                 owner,
                 id,
                 &input.token,
                 permission,
                 &cancel,
                 &mut **out.borrow_mut(),
-            )
+            )?;
+            record(NativeActivity { item_id: permission.activity_id(&pending.id), kind: "permission".into(),
+                title: permission.summary.clone(), status: "waiting".into(), detail: None, duration_ms: None });
+            Some(pending)
         },
         |call| {
+            let mut tool = activity::Tool::start(&call.call_id, &call.name, &call.arguments);
+            if let Some(dataset) = call.arguments["dataset_id"].as_str() {
+                if let Ok(name) = conn.query_row("SELECT name FROM datasets WHERE id=?1", [dataset], |r| r.get::<_,String>(0)) {
+                    tool.target(&name);
+                }
+            }
+            record(tool.0.clone());
+            tools.borrow_mut().insert(call.call_id.clone(), tool);
             let owner = owner.clone();
             let conversation = id.to_owned();
             let turn = input.token.clone();
@@ -564,6 +598,7 @@ pub(super) fn start(
         &input,
         &session.thread_id,
         accepted_id.into_inner(),
+        events.into_inner(),
         outcome,
         cancelled,
     )?;
@@ -591,6 +626,7 @@ fn finish_agent(
     input: &AgentInput,
     thread: &str,
     mut native_turn: Option<String>,
+    mut activity: Vec<TraceActivity>,
     outcome: std::result::Result<TurnOutcome, RpcError>,
     cancelled: bool,
 ) -> Result<ConversationDetail> {
@@ -599,10 +635,14 @@ fn finish_agent(
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|_| storage_error())?;
     let mut history = None;
-    let mut activity = Vec::new();
-    if native_turn.is_some() {
-        activity.push(TraceActivity::ProviderStarted);
+    for event in &mut activity {
+        if let TraceActivity::Operation { operation } = event {
+            if matches!(operation.status.as_str(), "running" | "waiting") {
+                operation.status = "interrupted".into();
+            }
+        }
     }
+    activity::bound(&mut activity)?;
     let (status, issue) = match outcome {
         Ok(TurnOutcome::Completed {
             turn_id,
@@ -618,10 +658,7 @@ fn finish_agent(
             history = Some(history_digest);
             if !text.trim().is_empty() {
                 insert_message(&tx, id, &input.token, "assistant", &text)?;
-                if title::pending(&tx, id)? {
-                    title::assign_after_reply(&tx, id, &input.token, None, &input.text)?;
-                }
-                activity.push(TraceActivity::ResponseReceived);
+                title::assign_native(&tx, id, &input.text)?;
             }
             ("completed", None)
         }
@@ -695,6 +732,7 @@ mod tests {
             PathBuf::from("fixture-project"), "project".into(),
         );
         let request = NativePermission {
+            item_id: "fixture".into(), summary: "Fixture action".into(),
             request_id: serde_json::json!(42), command: "fixture".into(), can_allow_once: false,
         };
         let cancel = AtomicBool::new(false);
@@ -765,7 +803,7 @@ mod tests {
             insert_message(&tx, &chat, &input.token, "user", &input.text).unwrap();
             tx.commit().unwrap();
 
-            let result = finish_agent(&owner, &chat, &input, &thread, Some("native-turn".into()), outcome, false);
+            let result = finish_agent(&owner, &chat, &input, &thread, Some("native-turn".into()), vec![TraceActivity::NativeTurn], outcome, false);
             let (saved_status, trace_json): (String, String) = conn.query_row(
                 "SELECT status,trace_json FROM conversation_turns WHERE id=?1", [&input.token],
                 |row| Ok((row.get(0)?, row.get(1)?)),

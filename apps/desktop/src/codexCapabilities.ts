@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { chatSelectionIssue, defaultChatConfiguration, storeChatConfiguration, storedChatConfiguration,
-  type ChatConfiguration, type CodexDiagnostic } from './aiProvidersStatus';
+  type ChatConfiguration, type CodexDiagnostic, type CodexModel } from './aiProvidersStatus';
 
 type Capabilities = { diagnostic: CodexDiagnostic | null; loading: boolean; error: string; lastSuccessfulRefresh: number | null };
 let snapshot: Capabilities = { diagnostic: null, loading: true, error: '', lastSuccessfulRefresh: null };
@@ -58,21 +58,27 @@ function choose(configuration: ChatConfiguration) {
   notify();
 }
 
-export function useCodexCapabilities() {
+export function useCodexCapabilities(conversation?: {
+  configuration?: ChatConfiguration | null;
+  nativeModels?: CodexModel[];
+  save: (configuration: ChatConfiguration) => void;
+}) {
   const status = useSyncExternalStore(subscribe, () => snapshot);
   const saved = useSyncExternalStore(subscribe, getPreference);
-  const models = status.diagnostic?.catalog_status === 'reported' ? status.diagnostic.models : [];
-  const configuration = saved ?? defaultChatConfiguration(models);
+  const models = conversation?.nativeModels ?? (status.diagnostic?.catalog_status === 'reported' ? status.diagnostic.models : []);
+  const configuration = conversation?.configuration ?? saved ?? defaultChatConfiguration(models);
+  const persist = conversation?.save ?? choose;
+  const loading = !conversation?.nativeModels && status.loading;
   const model = models.find(item => item.model === configuration?.model);
   const issue = chatSelectionIssue(models, configuration);
-  return { ...status, models, configuration, model, issue,
-    configurationReady: !status.loading && !!model && !!configuration && !issue,
+  return { ...status, loading, models, configuration, model, issue,
+    configurationReady: !loading && !!model && !!configuration && !issue,
     chooseModel(value: string) {
       const next = models.find(item => item.model === value);
-      if (!status.loading && next) choose({ model: value, effort: configuration?.effort || next.default_effort || '' });
+      if (!loading && next) persist({ model: value, effort: configuration?.effort || next.default_effort || '' });
     },
     chooseEffort(value: string) {
-      if (!status.loading && model?.guarded_efforts.includes(value)) choose({ model: model.model, effort: value });
+      if (!loading && model?.guarded_efforts.includes(value)) persist({ model: model.model, effort: value });
     },
   };
 }
