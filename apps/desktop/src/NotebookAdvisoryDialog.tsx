@@ -57,7 +57,7 @@ export function NotebookAdvisoryDialog({ auditId, onClose, onAuthorize }: {
   }
 
   const blockers = [...new Set([
-    ...(provider?.diagnostic?.blocking_reasons ?? []).map(admissionMessage),
+    ...(provider?.diagnostic?.audit_blocking_reasons ?? provider?.diagnostic?.blocking_reasons ?? []).map(admissionMessage),
     ...(disclosure?.blocking_reason ? [advisoryError({ code: disclosure.blocking_reason })] : []),
   ])];
   const consent = provider?.diagnostic && !blockers.length && !expired
@@ -92,6 +92,7 @@ export function NotebookAdvisoryDialog({ auditId, onClose, onAuthorize }: {
           <legend>Authorization for this review</legend>
           <p>{disclosure?.trust_notice ?? 'The selected context goes to OpenAI cloud inference through the installed Codex CLI. The harness may read files available to your Windows account.'}</p>
           <p>DataForge checks subscription allowance and purchased credits again at launch. These safeguards reduce spending risk and cannot guarantee zero additional charges.</p>
+          {disclosure?.review_override_enabled && <p>The local Audit allowance buffer is bypassed for this review. Codex restrictions still apply.</p>}
           <label className="ai-provider-confirm"><input type="checkbox" checked={accepted} onChange={event => setAccepted(event.target.checked)}/>
             <span>I approve this exact disclosure and accept the harness permissions and residual spending risk.</span></label>
           <label className="ai-provider-confirm"><input type="checkbox" checked={reloadOff} onChange={event => setReloadOff(event.target.checked)}/>

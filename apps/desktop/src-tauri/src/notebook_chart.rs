@@ -168,7 +168,7 @@ fn validate(config: &ChartConfig, preview: &Preview) -> Result<()> {
     Ok(())
 }
 
-fn source_current(conn: &Connection, notebook: &str, block: &str, execution: &str) -> Result<bool> {
+pub(crate) fn source_current(conn: &Connection, notebook: &str, block: &str, execution: &str) -> Result<bool> {
     conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM notebook_blocks b WHERE b.notebook_id=?1 AND b.id=?2 AND (
           (b.kind='result' AND b.execution_id=?3) OR

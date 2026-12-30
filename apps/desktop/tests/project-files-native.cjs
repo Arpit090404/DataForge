@@ -266,6 +266,19 @@ async function main() {
       assert.equal(fs.existsSync(path.join(result.project.path, '.dataforge-codex')), false);
       const foreign = await rejected('native_agent_chat_status_v1', { projectId: 'foreign' });
       assert.equal(foreign.code, 'project_changed');
+      if (!nativeComposer) {
+        const override = await invoke('get_audit_review_override_v1', {});
+        assert.equal(typeof override, 'boolean');
+        await click(button('AI Providers settings'));
+        await waitFor('.ai-providers-dialog');
+        await waitForText('Signed out');
+        const reviewSwitch = query('.ai-providers-dialog [role="switch"]:not([aria-disabled="true"])');
+        await until(() => evaluate(reviewSwitch + '?.getAttribute("aria-checked") === ' + JSON.stringify(String(override))), 'loaded Audit preference');
+        assert.equal(await evaluate('document.querySelectorAll(".ai-providers-dialog [role=switch]").length'), 1);
+        assert.equal(await evaluate('!!document.querySelector(\'.ai-providers-dialog a[href="https://chatgpt.com/codex/settings/usage"]\')'), true);
+        await click(button('Close AI Providers settings'));
+        console.log('Packaged provider settings read signed-out status and the current Audit preference. No settings changed.');
+      }
       if (nativeComposer) {
         const projectPath = result.project.path;
         const dataset = path.join(projectPath, 'native-fixture.csv');

@@ -3,8 +3,8 @@ import { invoke } from '@tauri-apps/api/core';
 import { chatSelectionIssue, defaultChatConfiguration, storeChatConfiguration, storedChatConfiguration,
   type ChatConfiguration, type CodexDiagnostic } from './aiProvidersStatus';
 
-type Capabilities = { diagnostic: CodexDiagnostic | null; loading: boolean; error: string };
-let snapshot: Capabilities = { diagnostic: null, loading: true, error: '' };
+type Capabilities = { diagnostic: CodexDiagnostic | null; loading: boolean; error: string; lastSuccessfulRefresh: number | null };
+let snapshot: Capabilities = { diagnostic: null, loading: true, error: '', lastSuccessfulRefresh: null };
 let preference: ChatConfiguration | null | undefined;
 let pending: Promise<void> | undefined;
 const listeners = new Set<() => void>();
@@ -14,9 +14,9 @@ export function refreshCodexCapabilities() {
   if (pending) return pending;
   snapshot = { ...snapshot, loading: true, error: '' };
   pending = invoke<CodexDiagnostic>('probe_audit_codex_v1').then(diagnostic => {
-    snapshot = { diagnostic, loading: false, error: '' };
+    snapshot = { diagnostic, loading: false, error: '', lastSuccessfulRefresh: Date.now() };
   }, () => {
-    snapshot = { diagnostic: null, loading: false, error: 'Codex status could not be read. Check the installation and refresh.' };
+    snapshot = { ...snapshot, diagnostic: null, loading: false, error: 'Codex status could not be read. Check the installation and refresh.' };
   }).finally(() => { pending = undefined; notify(); });
   notify();
   return pending;

@@ -3,12 +3,13 @@ use std::{collections::HashSet, fs::{self, File}, io::{BufReader, Read}, path::{
 use rusqlite::{params, Connection, OpenFlags};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use tauri::State;
+use tauri::{Manager, State};
 
 mod analytics;
 mod named_results;
 mod sql_completion;
 mod project_files;
+mod project_context;
 mod source_schema;
 pub fn run_sql_worker() -> i32 { analytics::sql_worker_main() }
 mod notebook;
@@ -24,7 +25,7 @@ mod conversation;
 #[path = "conversation_app_server.rs"]
 mod conversation_rpc;
 
-const SCHEMA_VERSION: i64 = 43;
+const SCHEMA_VERSION: i64 = 44;
 const MAX_SCAN_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_SCAN_ROWS: usize = 20_000;
 const MAX_COLUMNS: usize = 128;
@@ -157,6 +158,7 @@ fn db(project: &Path) -> Result<Connection> {
         if current < 41 { conversation::provider::create_native_tables(&conn)?; }
         if current < 42 { conversation::provider::create_agent_tables(&conn)?; }
         if current < 43 { conversation::native_tools::create_tables(&conn)?; }
+        if current < 44 { project_context::create_indexes(&conn)?; }
         if (24..28).contains(&current) || current == 34 {
             let damaged: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM pragma_foreign_key_check)",[],|r|r.get(0))
                 .map_err(|_| storage_error())?;
@@ -253,6 +255,7 @@ fn create_project_inner(name: &str, location: &str) -> Result<ProjectState> {
     conversation::title::create_column(&conn)?;
     conversation::handoff::create_tables(&conn)?;
     conversation::trace::create_column(&conn)?;
+    project_context::create_indexes(&conn)?;
     conn.pragma_update(None, "user_version", SCHEMA_VERSION).map_err(|_| storage_error())?;
     conn.execute_batch("COMMIT").map_err(|_| storage_error())?;
     conn.execute("INSERT INTO project (id,name,created_at) VALUES (?1,?2,?3)",
@@ -1445,23 +1448,43 @@ async fn get_audit_validation_v1(id: String, state: State<'_, ActiveProject>) ->
 }
 
 #[tauri::command]
-async fn probe_audit_codex_v1() -> Result<audit::advisory::Diagnostic> {
-    tauri::async_runtime::spawn_blocking(audit::advisory::probe).await.map_err(|_| storage_error())?
+async fn probe_audit_codex_v1(app: tauri::AppHandle) -> Result<audit::advisory::Diagnostic> {
+    let config = review_config_directory(&app).ok();
+    tauri::async_runtime::spawn_blocking(move || audit::advisory::probe_provider_settings(config.as_deref())).await.map_err(|_| storage_error())?
+}
+
+fn review_config_directory(app: &tauri::AppHandle) -> Result<PathBuf> {
+    app.path().app_config_dir().map_err(|_| error("audit_review_override_storage", "The local Audit review preferences directory is unavailable."))
 }
 
 #[tauri::command]
-async fn prepare_audit_advisory_v1(id: String, selected_model: Option<String>, state: State<'_, ActiveProject>) -> Result<audit::advisory::ReviewPreview> {
+async fn get_audit_review_override_v1(app: tauri::AppHandle) -> Result<bool> {
+    let config = review_config_directory(&app)?;
+    tauri::async_runtime::spawn_blocking(move || audit::advisory::review_override(&config)).await.map_err(|_| storage_error())?
+}
+
+#[tauri::command]
+async fn set_audit_review_override_v1(app: tauri::AppHandle, enabled: bool) -> Result<bool> {
+    let config = review_config_directory(&app)?;
+    tauri::async_runtime::spawn_blocking(move || audit::advisory::set_review_override(&config, enabled)).await.map_err(|_| storage_error())?
+}
+
+#[tauri::command]
+async fn prepare_audit_advisory_v1(id: String, selected_model: Option<String>, app: tauri::AppHandle,
+    state: State<'_, ActiveProject>) -> Result<audit::advisory::ReviewPreview> {
     let project = active(&state)?;
-    tauri::async_runtime::spawn_blocking(move || audit::advisory::prepare_review(&project, &id, selected_model.as_deref())).await.map_err(|_| storage_error())?
+    let config = review_config_directory(&app)?;
+    tauri::async_runtime::spawn_blocking(move || audit::advisory::prepare_review(&project, &id, selected_model.as_deref(), &config)).await.map_err(|_| storage_error())?
 }
 
 #[tauri::command]
 async fn run_audit_advisory_v1(id: String, consent_id: String, automatic_reload_disabled_confirmed: bool,
-    progress: tauri::ipc::Channel<audit::advisory::Progress>, state: State<'_, ActiveProject>) -> Result<audit::advisory::Attempt> {
+    progress: tauri::ipc::Channel<audit::advisory::Progress>, app: tauri::AppHandle, state: State<'_, ActiveProject>) -> Result<audit::advisory::Attempt> {
     let project = Arc::clone(&state.0);
+    let config = review_config_directory(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
         audit::advisory::run(|| active_path(&project), &id, &consent_id,
-            automatic_reload_disabled_confirmed, |event| { let _ = progress.send(event); })
+            automatic_reload_disabled_confirmed, &config, |event| { let _ = progress.send(event); })
     }).await.map_err(|_| storage_error())?
 }
 
@@ -1531,7 +1554,8 @@ pub fn run() {
             create_investigation_finding_v1, get_investigation_finding_v1,
             list_investigation_findings_v1,
             create_audit_v1, get_audit_context_v1, suggest_audit_context_v1, update_audit_draft_v1, confirm_audit_scope_v1, get_audit_v1, list_audits_v1, list_audits_for_notebook_v1, run_audit_validation_v1, get_audit_validation_v1, cancel_audit_v1,
-            probe_audit_codex_v1, prepare_audit_advisory_v1, run_audit_advisory_v1, get_audit_advisory_v1, cancel_audit_advisory_v1])
+            probe_audit_codex_v1, get_audit_review_override_v1, set_audit_review_override_v1,
+            prepare_audit_advisory_v1, run_audit_advisory_v1, get_audit_advisory_v1, cancel_audit_advisory_v1])
         .build(tauri::generate_context!()).expect("DataForge could not start")
         .run(move |app, event| {
             if let tauri::RunEvent::ExitRequested { api, code, .. } = event {

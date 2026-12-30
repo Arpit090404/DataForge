@@ -1,12 +1,14 @@
 export type CodexDiagnostic = {
   installed: boolean;
   version: string | null;
+  executable_path?: string | null;
   authentication: 'chatgpt' | 'api_key' | 'signed_out' | 'unsupported' | 'unknown';
   route: 'native_chatgpt' | 'api_key' | 'custom' | 'unknown';
   restrictive_options_verified: boolean;
   global_instructions_present: boolean;
   usage_safeguards_passed: boolean;
   blocking_reasons: string[];
+  audit_blocking_reasons?: string[];
   usage_windows: { limit_id: string; window: 'primary' | 'secondary'; used_percent: number; duration_minutes: number; resets_at: number }[];
   catalog_status: 'reported' | 'unavailable';
   models: CodexModel[];
@@ -96,6 +98,26 @@ export function codexStatus(diagnostic: CodexDiagnostic | null): string {
   if (diagnostic.authentication === 'api_key') return 'API-key sign-in';
   if (diagnostic.authentication !== 'chatgpt') return 'Account unavailable';
   return diagnostic.route === 'native_chatgpt' ? 'ChatGPT connected' : 'Route needs review';
+}
+
+export function codexAuthentication(diagnostic: CodexDiagnostic | null): string {
+  switch (diagnostic?.authentication) {
+    case 'chatgpt': return 'ChatGPT sign-in';
+    case 'api_key': return 'API key';
+    case 'signed_out': return 'Signed out';
+    case 'unsupported': return 'Unsupported';
+    default: return 'Unavailable';
+  }
+}
+
+export function codexRoute(diagnostic: CodexDiagnostic | null): string {
+  if (!diagnostic || diagnostic.authentication === 'signed_out') return 'Unavailable';
+  switch (diagnostic.route) {
+    case 'native_chatgpt': return 'ChatGPT via Codex';
+    case 'api_key': return 'API key';
+    case 'custom': return 'Custom provider';
+    default: return 'Unavailable';
+  }
 }
 
 export function admissionMessage(reason: string): string {

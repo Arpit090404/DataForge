@@ -50,6 +50,14 @@ The revised tool contract starts a replacement thread on the next explicit send 
 
 Add revision-checked Notebook and Dashboard writes later through host commands. Surface changes and require explicit approval for destructive host operations. Preserve manual Notebook and Files operation. SQL and Python that DataForge executes through its analytics worker retain their existing safety boundaries. Manual Notebook Python continues through the existing trusted-user path.
 
+## Project Context Index v1
+
+The Rust host reads bounded metadata from the active project. Schema 44 adds ordinary SQLite lookup indexes on existing tables. SQLite maintains these indexes during writes. Each metadata page uses one read transaction and observes registered-file size and modification time. These observations can identify changed or missing files but cannot prove byte identity. An existing failed content check remains authoritative until reverified. The original source fingerprint and representation remain attached to the execution. Only the existing verified analytical paths may inspect data or run queries.
+
+The first input on a new or resumed native connection includes up to 3 KiB of untrusted project metadata. A warm session retains a digest and receives another overview only if the visible summary changes. This snapshot contains dataset names and IDs, metadata status, a few recent execution IDs and operations, and recently updated Notebook titles and IDs. It excludes raw rows, code, queries, file paths, and conversation bodies. The normal transcript keeps the analyst's original text. The native profile advances to version 5 to refresh the disclosure and register the tool changes. Older bindings use the existing same-account replacement path on explicit send. Subsequent compatible bindings resume normally.
+
+Read-only metadata pages carry `context_version: 1` and a 12 KiB limit. `dataforge_list_datasets` pages the registry and accepts a dataset ID for cached schema. `dataforge_list_results` accepts project scope and an optional execution ID for typed request metadata, evidence, publication and chart references. Its default saved-row path remains conversation-scoped. `dataforge_list_notebooks` returns committed Notebook summaries or ordered cells and recorded input bindings. The host validates the active project, conversation and running turn. No tool can select an arbitrary project or submit SQL. Only recorded dependencies are reported. A join inferred from column names or a shared input is unverified. Unsaved editor state, live Python state, and nonpersisted profile statistics are unavailable.
+
 ## Reuse and retirement
 
 | Existing code or workflow | Target use |

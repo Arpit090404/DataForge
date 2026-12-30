@@ -10,7 +10,7 @@ use std::{
 };
 
 // App Server 0.177.3 registers dynamic tools only at thread creation.
-const PROFILE: &str = "native-workspace-write/on-request/4";
+const PROFILE: &str = "native-workspace-write/on-request/5";
 static IDLE: Mutex<VecDeque<Session>> = Mutex::new(VecDeque::new());
 static APPROVAL: Mutex<Option<Pending>> = Mutex::new(None);
 
@@ -68,6 +68,7 @@ struct Session {
     effort: String,
     thread_id: String,
     server: AppServer,
+    overview_digest: Option<[u8; 32]>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -146,7 +147,7 @@ pub(super) fn status(session: &super::super::grants::ProjectSession) -> AgentSta
         enabled: selected(),
         provider: "OpenAI Codex",
         account: None,
-        permission_scope: "Workspace writes, broader local reads, approvals on request.",
+        permission_scope: "Workspace writes, broader local reads, approvals on request. Codex receives a compact project overview and can inspect registered datasets, saved analyses and committed Notebook metadata.",
         disclosure_key: None,
         blocker: None,
         models: Vec::new(),
@@ -475,9 +476,11 @@ pub(super) fn start(
                 effort: input.effort.clone(),
                 thread_id: thread.id,
                 server,
+                overview_digest: None,
             }
         }
     };
+    crate::project_context::attach_overview(&conn, &mut session.overview_digest, &mut wire_text);
     {
         let state = CONTROL.lock().map_err(|_| storage_error())?;
         if state.closing || cancel.load(Ordering::Acquire) {

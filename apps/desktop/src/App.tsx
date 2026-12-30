@@ -619,7 +619,7 @@ export default function App() {
         <DialogFooter><Button ref={filesDialogClose} size="small" onClick={() => setFilesDialogOpen(false)}>Close</Button></DialogFooter>
       </DialogContent>
     </Dialog>}
-    {showProviders && <AIProvidersSettings onClose={() => setShowProviders(false)}/>}
+    {showProviders && <AIProvidersSettings projectId={project?.id} onClose={() => setShowProviders(false)}/>}
     <ConfirmationDialog open={pendingProject !== null} title="Discard unsaved notebook edits?" description={`Your unsaved notebook edits will be lost if you ${pendingProject === 'new' ? 'create' : 'open'} another project.`} confirmLabel="Discard edits" destructive onCancel={() => setPendingProject(null)} onConfirm={confirmProject}/>
     <ConfirmationDialog open={pendingSource !== null} title="Remove source from project?" description={`${pendingSource?.name ?? 'This source'} will be removed from this project's source list. The original CSV file and saved execution history will remain. Re-adding it later creates a new registration.`} confirmLabel="Remove source" destructive busy={!!busy} onCancel={() => setPendingSource(null)} onConfirm={() => void removeSource()}/>
     <ConfirmationDialog open={pendingClose} title="Discard unsaved notebook edits?" description="Your unsaved notebook edits will be lost if you close DataForge." confirmLabel="Discard edits and close" destructive onCancel={() => setPendingClose(false)} onConfirm={() => { allowClose.current = true; void getCurrentWindow().close().catch(e => { allowClose.current = false; setError(errorMessage(e)); setPendingClose(false); }); }}/>

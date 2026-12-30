@@ -85,18 +85,24 @@ pub(crate) struct Diagnostic {
     global_instructions_present: bool,
     usage_safeguards_passed: bool,
     blocking_reasons: Vec<BlockReason>,
+    audit_blocking_reasons: Vec<BlockReason>,
+    review_override_enabled: bool,
     usage_windows: Vec<UsageWindow>,
     models: Vec<ModelChoice>,
     catalog_status: CatalogStatus,
     harness_id: Option<String>,
     #[serde(skip)]
     account_identity: Option<[u8; 32]>,
-    #[serde(skip)]
+    #[serde(rename = "executable_path", serialize_with = "serialize_executable_path")]
     executable: Option<PathBuf>,
     #[serde(skip)]
     auth_store: Option<&'static str>,
     #[serde(skip)]
     environment: Vec<(OsString, OsString)>,
+}
+
+fn serialize_executable_path<S: serde::Serializer>(path: &Option<PathBuf>, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+    path.as_deref().map(crate::shown).serialize(serializer)
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -163,6 +169,17 @@ impl Diagnostic {
 
     pub(super) fn admission_block(&self) -> Option<BlockReason> {
         self.blocking_reasons.first().copied()
+    }
+
+    pub(super) fn audit_admission_block(&self) -> Option<BlockReason> {
+        self.audit_blocking_reasons.first().copied()
+    }
+
+    pub(super) fn review_override_enabled(&self) -> bool { self.review_override_enabled }
+
+    fn add_blocker(&mut self, reason: BlockReason) {
+        self.blocking_reasons.push(reason);
+        self.audit_blocking_reasons.push(reason);
     }
 
     pub(super) fn supports_model(&self, selected: &str) -> bool {
@@ -514,6 +531,10 @@ fn credit_block(credits: &Value) -> Option<BlockReason> {
 }
 
 fn usage_block(usage: &Value, account: &Value, now: i64) -> Option<BlockReason> {
+    usage_block_with_review_override(usage, account, now, false)
+}
+
+fn usage_block_with_review_override(usage: &Value, account: &Value, now: i64, review_override: bool) -> Option<BlockReason> {
     if !usage.is_object() || !usage["ordinaryUsageAllowed"].is_boolean() {
         return Some(BlockReason::UsageMissing);
     }
@@ -541,6 +562,10 @@ fn usage_block(usage: &Value, account: &Value, now: i64) -> Option<BlockReason> 
         if snapshot["rateLimitReachedType"].is_string() || snapshot["spendControlReached"] == true {
             return Some(BlockReason::AllowanceLow);
         }
+        if review_override && (!snapshot["rateLimitReachedType"].is_null() ||
+            !(snapshot["spendControlReached"].is_null() || snapshot["spendControlReached"].is_boolean())) {
+            return Some(BlockReason::UsageMissing);
+        }
         for key in ["primary", "secondary"] {
             let window = &snapshot[key];
             if window.is_null() { continue; }
@@ -550,7 +575,9 @@ fn usage_block(usage: &Value, account: &Value, now: i64) -> Option<BlockReason> 
             let Some(reset) = window["resetsAt"].as_i64() else { return Some(BlockReason::UsageMissing) };
             if reset <= now || duration <= 0 { return Some(BlockReason::UsageStale); }
             if !used.is_finite() || !(0.0..=100.0).contains(&used) { return Some(BlockReason::UsageMissing); }
-            if used > 100.0 - MIN_REMAINING_PERCENT { return Some(BlockReason::AllowanceLow); }
+            if used == 100.0 || (!review_override && used > 100.0 - MIN_REMAINING_PERCENT) {
+                return Some(BlockReason::AllowanceLow);
+            }
         }
     }
     if windows == 0 { Some(BlockReason::UsageMissing) } else { None }
@@ -969,6 +996,10 @@ fn harness_id(binary: &Path, version: &str, auth_store: Option<&str>) -> Option<
 }
 
 pub(super) fn probe() -> Result<Diagnostic> {
+    probe_for_review(false)
+}
+
+pub(super) fn probe_for_review(review_override_enabled: bool) -> Result<Diagnostic> {
     let path = trusted_path();
     let environment = environment(&path);
     let executable = locate(&path);
@@ -981,6 +1012,8 @@ pub(super) fn probe() -> Result<Diagnostic> {
         global_instructions_present: false,
         usage_safeguards_passed: false,
         blocking_reasons: Vec::new(),
+        audit_blocking_reasons: Vec::new(),
+        review_override_enabled,
         usage_windows: Vec::new(),
         models: Vec::new(),
         catalog_status: CatalogStatus::Unavailable,
@@ -991,7 +1024,7 @@ pub(super) fn probe() -> Result<Diagnostic> {
         environment,
     };
     let Some(binary) = diagnostic.executable.as_deref() else {
-        diagnostic.blocking_reasons.push(BlockReason::CliUnavailable);
+        diagnostic.add_blocker(BlockReason::CliUnavailable);
         return Ok(diagnostic);
     };
     let scratch = ProbeDirectory::create()?;
@@ -1006,7 +1039,7 @@ pub(super) fn probe() -> Result<Diagnostic> {
     if let Some(version) = diagnostic.version.as_deref() {
         if let Some((account, config, requirements, usage, models)) = status {
             let Some(requirements) = requirements.get("requirements") else {
-                diagnostic.blocking_reasons.push(BlockReason::ConfigurationUnsupported);
+                diagnostic.add_blocker(BlockReason::ConfigurationUnsupported);
                 return Ok(diagnostic);
             };
             (diagnostic.authentication, diagnostic.route) = classify(&account, &config["config"], requirements);
@@ -1014,11 +1047,14 @@ pub(super) fn probe() -> Result<Diagnostic> {
             diagnostic.restrictive_options_verified = restrictive_options_verified(&config, requirements);
             diagnostic.global_instructions_present = may_load_global_instructions(&diagnostic.environment);
             let now = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_| error("audit_provider_clock", "System clock is unavailable."))?.as_secs() as i64;
-            if let Some(reason) = usage_block(usage.as_ref().unwrap_or(&Value::Null), &account, now) {
-                diagnostic.blocking_reasons.push(reason);
-            } else {
-                diagnostic.usage_safeguards_passed = true;
-            }
+            let reported_usage = usage.as_ref().unwrap_or(&Value::Null);
+            let strict_block = usage_block(reported_usage, &account, now);
+            let audit_block = if review_override_enabled {
+                usage_block_with_review_override(reported_usage, &account, now, true)
+            } else { strict_block };
+            diagnostic.usage_safeguards_passed = strict_block.is_none();
+            diagnostic.blocking_reasons.extend(strict_block);
+            diagnostic.audit_blocking_reasons.extend(audit_block);
             if let Some(usage) = usage.as_ref() { diagnostic.usage_windows = usage_windows(usage); }
             if let Some(models) = models {
                 diagnostic.models = models;
@@ -1041,15 +1077,15 @@ pub(super) fn probe() -> Result<Diagnostic> {
         }
     }
     if diagnostic.version.is_none() || diagnostic.authentication == Authentication::Unknown {
-        diagnostic.blocking_reasons.push(BlockReason::AccountUnavailable);
+        diagnostic.add_blocker(BlockReason::AccountUnavailable);
     } else if diagnostic.authentication != Authentication::Chatgpt {
-        diagnostic.blocking_reasons.push(BlockReason::AuthenticationRequired);
+        diagnostic.add_blocker(BlockReason::AuthenticationRequired);
     }
     if diagnostic.route != Route::NativeChatgpt {
-        diagnostic.blocking_reasons.push(BlockReason::SubscriptionRouteRequired);
+        diagnostic.add_blocker(BlockReason::SubscriptionRouteRequired);
     }
     if !diagnostic.restrictive_options_verified || diagnostic.global_instructions_present {
-        diagnostic.blocking_reasons.push(BlockReason::ConfigurationUnsupported);
+        diagnostic.add_blocker(BlockReason::ConfigurationUnsupported);
     }
     Ok(diagnostic)
 }
@@ -1118,7 +1154,8 @@ pub(crate) fn synthetic_diagnostic(account: Option<&str>, harness: &str, model: 
         installed: true, version: Some("0.172.0".into()), authentication: Authentication::Chatgpt,
         route: Route::NativeChatgpt, restrictive_options_verified: true, global_instructions_present: false,
         usage_safeguards_passed: blocked.is_none(),
-        blocking_reasons: blocked.into_iter().collect(), usage_windows: vec![],
+        blocking_reasons: blocked.into_iter().collect(), audit_blocking_reasons: blocked.into_iter().collect(),
+        review_override_enabled: false, usage_windows: vec![],
         models: model_choices(&[json!({"model":model,"displayName":"Synthetic model","hidden":false,
             "isDefault":true,"defaultReasoningEffort":"low","supportedReasoningEfforts":[{"reasoningEffort":"low"}]})]),
         catalog_status: CatalogStatus::Reported,
@@ -1382,6 +1419,45 @@ mod tests {
     }
 
     #[test]
+    fn audit_override_only_skips_the_local_allowance_buffer() {
+        let account = json!({"account":{"id":"account-1","type":"chatgpt"}});
+        let mut low = healthy_usage();
+        low["rateLimits"]["primary"]["usedPercent"] = json!(90);
+        assert_eq!(usage_block(&low, &account, 1000), Some(BlockReason::AllowanceLow));
+        assert_eq!(usage_block_with_review_override(&low, &account, 1000, true), None);
+
+        let mut denied = low.clone();
+        denied["ordinaryUsageAllowed"] = json!(false);
+        let mut exhausted = low.clone();
+        exhausted["rateLimits"]["secondary"]["usedPercent"] = json!(100);
+        let mut spend_limited = low.clone();
+        spend_limited["rateLimits"]["spendControlReached"] = json!(true);
+        let mut rate_limited = low.clone();
+        rate_limited["rateLimits"]["rateLimitReachedType"] = json!("rate_limit_reached");
+        let mut credited = low.clone();
+        credited["rateLimitsByLimitId"] = json!({"another":{"credits":{
+            "hasCredits":true,"unlimited":false,"balance":"1.0"}}});
+        let mut expired = low.clone();
+        expired["rateLimits"]["secondary"]["resetsAt"] = json!(1000);
+        let mut malformed = low.clone();
+        malformed["rateLimits"]["spendControlReached"] = json!("false");
+        let mut wrong_account = low;
+        wrong_account["accountId"] = json!("other-account");
+        for (usage, reason) in [
+            (denied, BlockReason::AllowanceLow),
+            (exhausted, BlockReason::AllowanceLow),
+            (spend_limited, BlockReason::AllowanceLow),
+            (rate_limited, BlockReason::AllowanceLow),
+            (credited, BlockReason::PurchasedCreditsAvailable),
+            (expired, BlockReason::UsageStale),
+            (malformed, BlockReason::UsageMissing),
+            (wrong_account, BlockReason::AccountUnavailable),
+        ] {
+            assert_eq!(usage_block_with_review_override(&usage, &account, 1000, true), Some(reason));
+        }
+    }
+
+    #[test]
     fn usage_handles_documented_nullable_credit_balance_without_weakening_admission() {
         let account = json!({"account":{"id":"account-1","type":"chatgpt"}});
         for (balance, expected) in [
@@ -1507,7 +1583,7 @@ mod tests {
             installed: true, version: Some("0.172.0".into()), authentication: Authentication::Chatgpt,
             route: Route::NativeChatgpt, restrictive_options_verified: true,
             global_instructions_present: false, usage_safeguards_passed: true,
-            blocking_reasons: vec![], usage_windows: vec![],
+            blocking_reasons: vec![], audit_blocking_reasons: vec![], review_override_enabled: false, usage_windows: vec![],
             models: synthetic_diagnostic(None, "harness", "codex-low", None).models,
             catalog_status: CatalogStatus::Reported,
             harness_id: Some("synthetic-harness".into()), account_identity: None, executable: Some(PathBuf::from("codex.exe")),
