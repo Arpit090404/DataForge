@@ -1,5 +1,25 @@
 # DataForge progress
 
+## Project Context Index v1.1 — 2026-12-31
+
+Final verification from apps/desktop
+
+- `cargo test --release --locked --offline --manifest-path src-tauri/Cargo.toml --lib --quiet -- --test-threads=1` and the final release test binary passed 305 tests with 13 ignored. The same binary with `project_context conversation_app_server native_actual_bigmart_chart_acceptance_without_inference --include-ignored --test-threads=1` passed 26 focused tests with the BigMart paths supplied. These sets overlap.
+- `npm.cmd run tauri:build -- --no-bundle --config <temporary-config>` passed with `npm run build -- --emptyOutDir false` to preserve existing assets. Design, forms, TypeScript and production checks passed. Existing dead-code and bundle-size warnings remain. The release executable SHA-256 is 71AD5B3E97259D89112ABFC7377D3188B0ED931DB1A3AC38BB9D8867D45EA00D. T3-LICENSE.txt is present.
+- `node tests/project-files-native.cjs --native-composer --relationships --keep-fixtures` passed with a signed-out disposable project. Discovery, validation, confirmation, rejection, clearing the decision and dialog fit at 954 and 1424 CSS px were verified after making the status assertion case-insensitive. `git -c core.safecrlf=false diff --check` passed.
+
+The post-cleanup preflight found a clean working tree with source, shared UI, static assets, dependency directories, lockfiles and release executable present. No cleanup was performed.
+
+Schema 46 keeps profiles and relationship evidence in project SQLite. Both registration paths now fingerprint the same stream that feeds the existing bounded CSV preview. Registration stores aggregate statistics without another scan. A leading sample covers at most 20,000 complete records within 32 MiB. Distinct counts are exact or explicit lower bounds. Legacy registrations need an explicit refresh. No project-wide profiling job runs at startup.
+
+The existing native dataset tool accepts profile, refresh, relationships, discover and validate. Plan mode can read cached pages. Regular turns can request fixed DuckDB aggregates under the existing control, timeout, source verification and representation limits. Exact profiles include numeric quartiles and anonymous top frequency counts. Refresh verifies content before reusing a complete profile. A failed refresh retains prior statistics as stale. Metadata checks alone cannot detect a same-size edit with preserved timestamps. Schema and representation pins prevent reuse across revisions. Unregistering removes the profile and leaves historical relationship evidence stale.
+
+Discovery checks up to 64 recent peers and 128 compatible column pairs per selected dataset. Explicit validation compares grouped non-null keys, measures inclusion and potential row multiplication, and never publishes or authorizes a join. User confirmation and rejection are independent desktop decisions. The 3 KiB overview and 12 KiB pages retain bounded counts and pagination. The overview reports unchecked profiles beyond 64 and truncation beyond 256 relationships. Native profile 6 registers the extended contract through the existing replacement path.
+
+The saved BigMart project was inspected read-only. Its two registrations and nine executions currently have no saved chart rows. The inventory test now compares against SQLite directly. The separate disposable BigMart test still exercises both bar and donut charts. The actual CSV returned 8,523 rows, three tier frequencies of 3,350, 2,785 and 2,388, no null outlet sales and mean outlet sales of 2,181.29. No raw categorical labels were required.
+
+Manual acceptance — open a project with BigMart registered and ask Chat to inspect the saved profile, refresh it if incomplete and report coverage and sales quartiles. Register orders and customers CSVs with repeated customer IDs in orders and unique matching IDs in customers. In Data Explorer open the orders preview, select Relationships, discover matches, validate one pair and check duplicate expansion. Confirm, reject and clear the decision. Restart, reopen the project and ask Chat for the saved evidence. Move a disposable source and verify stale status. Signed-in live selection, disclosure renewal and provider resume remain manual checks. No paid inference or billing changes were requested.
+
 ## Chat preferences, usage, naming and observed activity — 2026-12-30
 
 Preflight started with a clean Git tree. The cleanup inventory matched the 275 database and sidecar hashes, release executable, license, manifests and locks. UI sources, assets, fixtures, experiments and browser profiles were present. A rotating T3 checkpoint index had disappeared. No further repository cleanup was performed.

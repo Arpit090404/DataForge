@@ -124,6 +124,8 @@ Notebook boundary Code and Text insertion buttons are 28 px squares with glyphs 
 
 ### Data Explorer
 
+Open Relationships beside Check source in the dataset preview. Use the shared bounded Dialog and small Buttons. Present each source and target with its decision and computed evidence. Surface potential duplicate rows beside the measured match count. Keep stale evidence visible and disable decisions until revisions are checked.
+
 Use the shared inspector tool picker and its narrow dialog fallback for Data Explorer. Use a compact Search Input Group, scrollable Item rows, ghost selection controls, and a Dropdown Menu for row actions. Label location as Project-local or External and show recorded missing or changed status inline. Show source loading, empty search, and errors near the list. Session Results uses one shared Collapsible trigger. Its rows retain status, complete row count, schema, copy-reference actions, and provenance. Disable copy actions for unavailable results and confirm release with the shared destructive dialog. Keep Code output in the Notebook canvas. A truncated display preview never becomes a reusable result.
 
 ### Notebook interchange

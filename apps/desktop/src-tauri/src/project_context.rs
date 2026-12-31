@@ -11,6 +11,38 @@ mod history;
 mod notebooks;
 #[path = "project_context_sources.rs"]
 mod sources;
+#[path = "project_context_profiles.rs"]
+mod profiles;
+#[path = "project_context_relationships.rs"]
+pub(crate) mod relationships;
+use profiles::{Pin, pin};
+pub(crate) use profiles::registration_profile;
+
+pub(crate) fn create_tables(conn:&Connection) -> Result<()> {
+    profiles::create_tables(conn)?;
+    relationships::create_tables(conn)
+}
+
+pub(crate) fn inspect(conn:&Connection, project:&std::path::Path, action:&str, id:&str,
+    offset:u32, cancel:&(impl Fn()->bool + Sync), control:&crate::analytics::AnalyticsControl) -> Result<Value> {
+    if cancel() { return Err(error("cancelled","Context request cancelled.")); }
+    let mut data = match action {
+        "profile" => profiles::page(conn,id,offset)?,
+        "refresh" => profiles::refresh(conn,project,id,control,cancel)?,
+        "relationships" => relationships::page(conn,Some(id),None,offset)?,
+        "discover" => {
+            relationships::discover_checked(conn,id,cancel)?;
+            relationships::page(conn,Some(id),None,0)?
+        }
+        "validate" => relationships::validate(conn,project,id,control,cancel)?,
+        _ => return Err(error("invalid_context_action","Unknown dataset context operation.")),
+    };
+    data["context_version"] = json!(1);
+    if data.to_string().len() > PAGE_BYTES {
+        return Err(error("project_context_limit","The saved metadata exceeds the context page limit."));
+    }
+    Ok(data)
+}
 
 const OVERVIEW_BYTES: usize = 3072;
 const PAGE_BYTES: usize = 12 * 1024;
@@ -44,7 +76,10 @@ fn label(text: &str) -> String {
 fn overview(conn: &Connection) -> Result<Value> {
     let mut data = sources::overview(conn)?;
     data["context_version"] = json!(1);
-    data["relationships"] = json!("no_confirmed_relationship_registry");
+    if profiles::installed(conn)? {
+        data["profiles"] = profiles::overview(conn)?;
+        data["relationships"] = relationships::overview(conn)?;
+    }
     let mut recent = conn.prepare(
         "SELECT id,operation_type,status FROM executions
          WHERE project_id=(SELECT id FROM project LIMIT 1) ORDER BY started_at DESC,id DESC LIMIT 3"
@@ -66,6 +101,10 @@ fn overview(conn: &Connection) -> Result<Value> {
     }
     if data.to_string().len() > OVERVIEW_BYTES {
         data["recent_executions"] = json!("omitted");
+    }
+    if data.to_string().len() > OVERVIEW_BYTES {
+        data["datasets"] = json!([]);
+        data["next_offset"] = json!(0);
     }
     Ok(data)
 }
@@ -194,7 +233,16 @@ mod tests {
             assert!(next > u64::from(offset));
             offset = next as u32;
         }
-        assert!(charts.contains(&json!("bar")) && charts.contains(&json!("donut")));
+        // The user's saved charts can change between runs. Compare to the authoritative
+        // inventory, while the dedicated chart fixture always exercises bar and donut.
+        let mut stmt=conn.prepare("SELECT json_extract(chart_json,'$.kind') FROM conversation_native_results WHERE chart_json IS NOT NULL").unwrap();
+        let mut expected=stmt.query_map([],|row|row.get::<_,String>(0)).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap();
+        drop(stmt);
+        expected.sort();
+        let mut found:Vec<_>=charts.iter().map(|c|c.as_str().unwrap().to_owned()).collect();
+        found.sort();
+        assert_eq!(found,expected);
+        assert!(count>0);
         assert_eq!(conn.total_changes(), 0);
         drop(conn);
         assert_eq!(overview(&open()).unwrap(), snapshot);

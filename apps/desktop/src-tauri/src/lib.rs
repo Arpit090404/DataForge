@@ -25,7 +25,7 @@ mod conversation;
 #[path = "conversation_app_server.rs"]
 mod conversation_rpc;
 
-const SCHEMA_VERSION: i64 = 45;
+const SCHEMA_VERSION: i64 = 46;
 const MAX_SCAN_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_SCAN_ROWS: usize = 20_000;
 const MAX_COLUMNS: usize = 128;
@@ -158,6 +158,7 @@ fn db(project: &Path) -> Result<Connection> {
         if current < 41 { conversation::provider::create_native_tables(&conn)?; }
         if current < 42 { conversation::provider::create_agent_tables(&conn)?; }
         if current < 43 { conversation::native_tools::create_tables(&conn)?; }
+        if current < 46 { project_context::create_tables(&conn)?; }
         if current < 45 { conversation::preferences::create_columns(&conn)?; }
         if current < 44 { project_context::create_indexes(&conn)?; }
         if (24..28).contains(&current) || current == 34 {
@@ -258,6 +259,7 @@ fn create_project_inner(name: &str, location: &str) -> Result<ProjectState> {
     conversation::trace::create_column(&conn)?;
     conversation::preferences::create_columns(&conn)?;
     project_context::create_indexes(&conn)?;
+    project_context::create_tables(&conn)?;
     conn.pragma_update(None, "user_version", SCHEMA_VERSION).map_err(|_| storage_error())?;
     conn.execute_batch("COMMIT").map_err(|_| storage_error())?;
     conn.execute("INSERT INTO project (id,name,created_at) VALUES (?1,?2,?3)",
@@ -333,16 +335,22 @@ fn register_selected_csv<G>(project: &Path, path: &str, claim: impl FnOnce() -> 
     let _registry = project_files::registry_write()?;
     let canonical = fs::canonicalize(path).map_err(|_| error("file_missing", "The selected CSV file does not exist."))?;
     register_csv_with(project, &canonical, || {
-        let (size, modified, fingerprint) = source_info(&canonical)?;
-        scan_csv(&canonical, 1)?;
+        let file = File::open(&canonical).map_err(|_| error("file_missing", "The selected CSV cannot be opened."))?;
+        let info = file.metadata().map_err(|_| storage_error())?;
+        if !info.is_file() {return Err(error("invalid_file","Select a regular CSV file."))}
+        let (size,modified)=(info.len(),modified_ns(&info)?);
+        let (fingerprint,scan)=registration_scan(file,size,||Ok(()))?;
+        if source_metadata_status(&canonical,size,&modified.to_string())!="ready" {
+            return Err(error("file_changed","The CSV changed during registration."));
+        }
         let file = File::open(&canonical)
             .map_err(|_| error("file_missing", "The selected CSV file could not be opened."))?;
         let schema = source_schema::probe(file, size, &fingerprint, || Ok(()))?;
-        Ok((size, modified, fingerprint, schema))
+        Ok((size, modified, fingerprint, schema, scan))
     }, claim)
 }
 fn register_csv_with<G>(project: &Path, canonical: &Path,
-    validate: impl FnOnce() -> Result<(u64, u128, String, Option<String>)>, claim: impl FnOnce() -> Result<G>) -> Result<Dataset> {
+    validate: impl FnOnce() -> Result<(u64, u128, String, Option<String>, Scan)>, claim: impl FnOnce() -> Result<G>) -> Result<Dataset> {
     if !canonical.extension().is_some_and(|e| e.to_string_lossy().eq_ignore_ascii_case("csv")) {
         return Err(error("unsupported_file", "Only CSV files are supported in this version."));
     }
@@ -351,7 +359,7 @@ fn register_csv_with<G>(project: &Path, canonical: &Path,
     if conn.query_row("SELECT 1 FROM datasets WHERE path=?1", [&canonical_text], |r| r.get::<_, i64>(0)).is_ok() {
         return Err(error("duplicate_dataset", "This CSV file is already registered in the project."));
     }
-    let (size, modified, fingerprint, schema) = validate()?;
+    let (size, modified, fingerprint, schema, scan) = validate()?;
     let name = canonical.file_name().map(|v| v.to_string_lossy().to_string()).unwrap_or_else(|| "Dataset.csv".into());
     let dataset = Dataset { id: uuid::Uuid::new_v4().to_string(), name, path: shown(&canonical),
         project_relative_path: project_files::relative_source_path(project, canonical),
@@ -363,6 +371,7 @@ fn register_csv_with<G>(project: &Path, canonical: &Path,
         dataset.size_bytes, modified.to_string(), dataset.fingerprint, dataset.registered_at]).map_err(|_| storage_error())?;
     if inserted == 0 { return Err(error("duplicate_dataset", "This CSV file is already registered in the project.")); }
     source_schema::store(&transaction, &dataset.id, &dataset.fingerprint, schema.as_deref())?;
+    project_context::registration_profile(&transaction, &dataset, &scan)?;
     transaction.commit().map_err(|_| storage_error())?;
     Ok(dataset)
 }
@@ -416,6 +425,27 @@ impl ProfileWork {
 }
 #[derive(Debug)]
 struct Scan { columns: Vec<ColumnProfile>, rows: Vec<Vec<Option<String>>>, row_count: Option<u64>, scanned_rows: u64, preview_truncated: bool }
+// Bind the bounded preview to the exact stream hashed for registration. Drain
+// only the unread suffix for the existing fingerprint, never rescan the prefix.
+fn registration_scan(reader:impl Read,size:u64,check:impl Fn()->Result<()>) -> Result<(String,Scan)> {
+    struct HashingReader<R>(R,Sha256);
+    impl<R:Read> Read for HashingReader<R> {
+        fn read(&mut self,buf:&mut [u8])->std::io::Result<usize> {
+            let n=self.0.read(buf)?;
+            self.1.update(&buf[..n]);
+            Ok(n)
+        }
+    }
+    check()?;
+    let mut stream=HashingReader(BufReader::new(reader.take(size.saturating_add(1))),Sha256::new());
+    let scan=scan_csv_reader(&mut stream,size,1)?;
+    let mut chunk=[0u8;64*1024];
+    loop {
+        check()?;
+        if stream.read(&mut chunk).map_err(|_|error("file_error","Could not fingerprint the CSV."))?==0 {break}
+    }
+    Ok((format!("{:x}",stream.1.finalize()),scan))
+}
 fn scan_csv(path: &Path, limit: usize) -> Result<Scan> {
     let size = fs::metadata(path).map_err(|_| error("file_missing", "The source file is missing."))?.len();
     let file = File::open(path).map_err(|_| error("file_error", "The source file could not be opened."))?;
@@ -440,6 +470,8 @@ fn scan_csv_reader(file: impl Read, size: u64, limit: usize) -> Result<Scan> {
             Err(_) if size > MAX_SCAN_BYTES && csv.get_ref().limit() == 0 => break,
             Err(_) => return Err(error("malformed_csv", "A CSV row is malformed or has a different column count."))
         }
+        // A byte-limited reader can end halfway through a syntactically valid field.
+        if size > MAX_SCAN_BYTES && csv.position().byte() >= MAX_SCAN_BYTES { break; }
         if record.len() != profiles.len() { return Err(error("malformed_csv", "A CSV row has a different column count.")); }
         for (work, value) in profiles.iter_mut().zip(record.iter()) { work.add(value); }
         scanned += 1;
@@ -556,6 +588,34 @@ async fn unregister_source_v1(dataset_id: String, state: State<'_, ActiveProject
     if control.is_running() || kernels.is_running() { return Err(error("source_busy", "Wait for the active operation to finish before removing a source.")); }
     let project = active(&state)?;
     tauri::async_runtime::spawn_blocking(move || unregister_source_inner(&project, &dataset_id)).await.map_err(|_| storage_error())?
+}
+// Desktop review is deliberately separate from the agent's metadata actions.
+#[tauri::command]
+async fn dataset_relationships_v1(project_id:String, dataset_id:String, offset:u32,
+    action:String, relationship_id:Option<String>, state:State<'_,ActiveProject>,
+    control:State<'_,analytics::AnalyticsControl>) -> Result<serde_json::Value> {
+    let session=active_session(&state)?;
+    if session.project_id()!=project_id {return Err(error("project_changed","Reopen the active project."))}
+    let control=control.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _scope=session.guard()?;
+        let conn=db(session.path())?;
+        use project_context::relationships;
+        match action.as_str() {
+            "list"=>{},
+            "discover"=>relationships::discover(&conn,&dataset_id)?,
+            "validate"|"user_confirmed"|"rejected"|"clear"=>{
+                let id=relationship_id.as_deref().ok_or_else(storage_error)?;
+                let related:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM context_relationships WHERE id=?1 AND (source_id=?2 OR target_id=?2))",
+                    params![id,dataset_id],|row|row.get(0)).map_err(|_|storage_error())?;
+                if !related {return Err(error("relationship_missing","Choose a relationship for this dataset."))}
+                if action=="validate" {relationships::validate(&conn,session.path(),id,&control,&||false)?;}
+                else {relationships::decide(&conn,id,&action)?;}
+            }
+            _=>return Err(error("invalid_relationship_action","Unknown relationship action.")),
+        }
+        relationships::page(&conn,Some(&dataset_id),None,offset)
+    }).await.map_err(|_|storage_error())?
 }
 #[tauri::command]
 async fn inspect_csv(dataset_id: String, limit: usize, state: State<'_, ActiveProject>) -> Result<Inspection> {
@@ -1521,7 +1581,7 @@ pub fn run() {
         .manage(analytics::AnalyticsControl::default())
         .manage(python_kernel::PythonKernels::default())
         .manage(sql_completion::WorkLimit::default())
-        .invoke_handler(tauri::generate_handler![create_project, open_project, project_files::files_workspace_v1, project_files::files_list_v1, project_files::files_metadata_v1, project_files::files_register_source_v1, project_files::mutations::files_prepare_delete_v1, project_files::mutations::files_mutate_v1, register_csv, list_datasets, sql_completion_catalog_v1, sql_completion_schema_v1, unregister_source_v1, inspect_csv,
+        .invoke_handler(tauri::generate_handler![create_project, open_project, project_files::files_workspace_v1, project_files::files_list_v1, project_files::files_metadata_v1, project_files::files_register_source_v1, project_files::mutations::files_prepare_delete_v1, project_files::mutations::files_mutate_v1, register_csv, list_datasets, sql_completion_catalog_v1, sql_completion_schema_v1, unregister_source_v1, dataset_relationships_v1, inspect_csv,
             run_analytics, run_notebook_sql, list_named_results, explore_named_results, release_named_result, python_environments, inspect_python_environment, notebook_python_status, notebook_python_completion_v1, notebook_python_symbol_v1, notebook_python_variables_v1, run_notebook_python,
             interrupt_notebook_python, restart_notebook_python, close_notebook_python,
             list_executions, cancel_execution, active_execution, export_result,

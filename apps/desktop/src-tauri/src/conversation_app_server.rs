@@ -1223,8 +1223,8 @@ impl AppServer {
                                 Some("This tool is unavailable in DataForge.")
                             } else if arguments.to_string().len() > 16 * 1024 {
                                 Some("DataForge tool arguments are too large.")
-                            } else if plan_mode && !crate::conversation::native_tools::read_only(name) {
-                                Some("Plan mode can inspect metadata and saved results. Use a regular turn to run or chart a query.")
+                            } else if plan_mode && !crate::conversation::native_tools::read_only(name, arguments) {
+                                Some("Plan mode can inspect saved metadata and results. Use a regular turn for computation or presentation changes.")
                             } else {
                                 None
                             };

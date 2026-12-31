@@ -308,8 +308,9 @@ async function main() {
         const projectPath = result.project.path;
         const dataset = path.join(projectPath, 'native-fixture.csv');
         const attachment = path.join(projectPath, 'attach-fixture.csv');
-        fs.writeFileSync(dataset, 'region,revenue\nwest,5\n');
-        fs.writeFileSync(attachment, 'region,revenue\neast,7\n');
+        const relationships = process.argv.includes('--relationships');
+        fs.writeFileSync(dataset, relationships ? 'region,revenue\nwest,5\neast,7\nwest,8\n' : 'region,revenue\nwest,5\n');
+        fs.writeFileSync(attachment, relationships ? 'region,code\nwest,A\neast,B\n' : 'region,revenue\neast,7\n');
         await invoke('register_csv', { projectId, path: dataset });
         await invoke('register_csv', { projectId, path: attachment });
         const { id } = await invoke('create_conversation_v1', { projectId });
@@ -493,6 +494,37 @@ async function main() {
         await open();
         const narrow = await verifyComposer();
         await screenshot('narrow');
+        if (relationships) {
+          await click(button('Open sidebar tool'));
+          await menu('Data Explorer');
+          const actions = button('Actions for native-fixture.csv');
+          await waitFor(actions);
+          await click(actions);
+          await menu('Open preview');
+          await waitForText('Column profile');
+          await textButton('Relationships');
+          await waitForText('No saved matches');
+          await textButton('Discover matches');
+          const stateVisible = state => until(() => evaluate('document.querySelector("[role=dialog]")?.innerText.toLowerCase().includes(' + JSON.stringify(state) + ')'), state);
+          await stateVisible('candidate');
+          await textButton('Validate');
+          await waitForText('3 matching row pairs');
+          await textButton('Confirm');
+          await stateVisible('user confirmed');
+          await textButton('Reject');
+          await stateVisible('rejected');
+          await textButton('Clear decision');
+          await until(() => evaluate('document.querySelector("[role=dialog]")?.innerText.toLowerCase().includes("validated") && !document.body.innerText.includes("Clear decision")'), 'user decision cleared');
+          for (const width of [970, 1440]) {
+            resize(width, 760);
+            await until(() => evaluate('Math.abs(innerWidth - ' + width + ') < 50'), 'relationship window size');
+            assert.ok(await popupFits('[role=dialog]'));
+            const capture = await cdp('Page.captureScreenshot', { format: 'png' });
+            fs.writeFileSync(path.join(os.tmpdir(), 'dataforge-relationships-' + width + '.png'), Buffer.from(capture.data, 'base64'));
+          }
+          await click(button('Close relationships'));
+          console.log('Relationship discovery, validation, confirmation, rejection and clear passed.');
+        }
         console.log('Packaged WebView2 native Chat cold startup and saved conversation reopen passed at', normal, 'and', narrow, 'CSS px. No inference.');
       }
       console.log('Packaged native Chat status verified project ownership, workspace scope, and managed CLI sign-in.');
