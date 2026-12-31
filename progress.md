@@ -1,5 +1,17 @@
 # DataForge progress
 
+## Profile v2 categorical frequencies — 2026-12-31
+
+The optimized Rust test binary with `--test-threads=1 --quiet` passed 306 tests with 13 ignored. `npm.cmd run tauri:build -- --no-bundle --config <temporary-config>` passed with Vite output preservation enabled. Existing dead-code and large-chunk warnings remain.
+
+Project Context Index v1.1 now returns up to five category value/count/percent entries in `top_frequencies` on explicit profile reads. DuckDB keeps the existing `top_counts` for compatibility. Counts sort descending, ties by ascending key. Nulls remain separate. Percentages use non-null observations in the stated scope, including only scanned rows for a prefix. Registration reuses its existing scan and drops the frequency map above 64 keys or 64 UTF-8 bytes per key. Exact profiles withhold high-cardinality, oversized and potentially sensitive labels while retaining counts. Filtering is heuristic. No labels enter the automatic overview. The 12 KiB page and 256 KiB stored profile limits remain.
+
+Existing format 1 records become stale and require an explicit refresh. A successful refresh verifies the pinned revision and replaces the payload atomically. No source normalization, relationship changes or automatic rescan. To check an existing BigMart project, request a profile refresh and then ask for the original Item_Fat_Content frequencies without combining variants.
+
+PowerShell Import-Csv with ordinal comparison and the DuckDB test agreed on 8,523 non-null rows and zero nulls. Low Fat 5,089 (59.71%), Regular 2,889 (33.90%), LF 316 (3.71%), reg 117 (1.37%) and low fat 112 (1.31%). Case variation is observed. Abbreviation equivalence requires confirmation.
+
+From apps/desktop, `cargo test --release --locked --offline --manifest-path src-tauri/Cargo.toml --lib -- project_context native_actual_bigmart_chart_acceptance_without_inference --include-ignored --test-threads=1 --quiet` passed all 18 focused checks with the BigMart fixture paths set. Coverage includes ties, withheld labels, sampling, nulls, profile upgrade, stale preservation, overview exclusion and native tool retrieval. No live inference was used.
+
 ## Project Context Index v1.1 — 2026-12-31
 
 Final verification from apps/desktop

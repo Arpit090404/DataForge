@@ -866,7 +866,16 @@ mod tests {
         assert!(!profile["columns"].as_array().unwrap().is_empty());
         assert!(profile.to_string().len() <= 12 * 1024);
         assert!(profile.get("path").is_none() && profile.get("rows").is_none());
-        assert!(!profile.to_string().contains("Tier 1"));
+        let frequencies = |name: &str| profile["columns"].as_array().unwrap().iter()
+            .find(|c| c["name"] == name).unwrap()["top_frequencies"].clone();
+        assert!(frequencies("Outlet_Location_Type").as_array().unwrap().iter()
+            .any(|pair| pair["value"] == "Tier 1"));
+        if csv.is_some() {
+            let fat = frequencies("Item_Fat_Content");
+            assert_eq!(fat[0]["value"], "Low Fat");
+            assert_eq!(fat[0]["count"], 5089);
+            assert_eq!(fat[4]["value"], "low fat");
+        }
         assert!(invoke(&first, NOTEBOOKS, json!({})).unwrap()["notebooks"].as_array().unwrap().is_empty());
         let notebook = crate::notebook::create_in_connection(&conn, "Tier investigation").unwrap();
         let book = invoke(&first, NOTEBOOKS, json!({})).unwrap();

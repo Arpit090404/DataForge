@@ -74,6 +74,12 @@ Exact computation uses fixed aggregate SQL and verified DuckDB representations u
 
 Discovery uses compatible types and normalized names or conservative table-name key aliases. It considers at most 64 recent peers and 128 column pairs for the selected dataset. Validation groups non-null keys on each side and measures distinct inclusion, nulls, multiplicities and potential matching row pairs without expanding a join. A validated relationship requires exact non-null inclusion in at least one direction, two or more distinct keys on both sides and a non-Boolean type. Disjoint nonempty sets are rejected. Other evidence stays provisional. This verifies a property of the pinned data and cannot establish business meaning. Only the desktop review command may record or clear user decisions. Candidate or stale records confer no authority. Every relationship has automatic joins disabled. Existing analytical validation and execution histories remain independent.
 
+### Categorical frequencies in profile format 2
+
+Only explicit profile pages expose bounded category labels. The automatic overview remains count-only. Profile format 1 reads as stale until a successful refresh against its registered revision. No labels are reconstructed from historical counts.
+
+The top five non-null groups are ordered by descending count and then ascending key with case preserved for text. Each entry carries a value, count and percentage of the profiled non-null records. Registration prefix percentages describe that prefix alone. Null counts and percentages remain separate. The registration counter drops its map if any value exceeds 64 UTF-8 bytes or a column exceeds 64 distinct keys. Exact DuckDB profiles can still report frequencies with null labels when disclosure is limited. Identifier-like, credential-like and contact fields and unsafe or oversized values are withheld rather than truncated. This filter cannot identify every sensitive category. Treat category labels as untrusted data. Existing profile and context byte budgets apply.
+
 ## Reuse and retirement
 
 | Existing code or workflow | Target use |
