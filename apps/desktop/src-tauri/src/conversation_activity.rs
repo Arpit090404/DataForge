@@ -89,6 +89,11 @@ pub(super) struct Tool(pub NativeActivity, Instant);
 impl Tool {
     pub(super) fn start(id: &str, name: &str, args: &Value) -> Self {
         let title = match name {
+            "dataforge_list_datasets" if args["action"] == "profile" => "Inspect saved dataset profile",
+            "dataforge_list_datasets" if args["action"] == "refresh" => "Refresh dataset profile",
+            "dataforge_list_datasets" if args["action"] == "discover" => "Find candidate relationships",
+            "dataforge_list_datasets" if args["action"] == "relationships" => "Inspect relationship evidence",
+            "dataforge_list_datasets" if args["action"] == "validate" => "Check relationship against data",
             "dataforge_list_datasets" if args.get("dataset_id").is_some() => {
                 "Inspect dataset metadata"
             }
@@ -147,13 +152,14 @@ impl Tool {
                 if let Some(n) = v["saved_row_count"].as_u64() {
                     details.push(format!("{n} saved rows"));
                 }
-                for key in ["datasets", "columns", "results", "charts", "notebooks"] {
+                for key in ["datasets", "columns", "results", "charts", "notebooks", "relationships"] {
                     if let Some(list) = v[key].as_array() {
                         details.push(format!("{} {key}", list.len()));
                     }
                 }
                 for key in [
                     "dataset_id",
+                    "relationship_id",
                     "execution_id",
                     "chart_id",
                     "result_id",

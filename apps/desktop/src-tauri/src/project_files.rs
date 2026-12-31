@@ -380,7 +380,7 @@ impl Workspace {
         scope: &Scope,
         entry: EntryRef,
     ) -> Result<crate::Dataset> {
-        use std::io::{BufReader, Seek};
+        use std::io::Seek;
 
         self.verify_scope(scope)?;
         let _registry = registry_write()?;
@@ -405,12 +405,8 @@ impl Workspace {
             &canonical,
             || {
                 let mut reader = source;
-                let fingerprint =
-                    crate::hash_reader(BufReader::new(&mut reader), || live(project))?;
-                reader
-                    .rewind()
-                    .map_err(|_| files_error("filesystem_error"))?;
-                crate::scan_csv_reader(&mut reader, metadata.size, 1)?;
+                let (fingerprint, scan) =
+                    crate::registration_scan(&mut reader, metadata.size, || live(project))?;
                 reader
                     .rewind()
                     .map_err(|_| files_error("filesystem_error"))?;
@@ -420,7 +416,7 @@ impl Workspace {
                         .metadata()
                         .map_err(|_| files_error("filesystem_error"))?,
                 )?;
-                Ok((metadata.size, modified, fingerprint, schema))
+                Ok((metadata.size, modified, fingerprint, schema, scan))
             },
             || {
                 let guard = project.guard().map_err(|_| files_error("project_closed"))?;

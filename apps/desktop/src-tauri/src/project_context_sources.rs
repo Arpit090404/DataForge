@@ -11,12 +11,12 @@ const PAGE_BYTES: usize = 12 * 1024;
 const OVERVIEW_BYTES: usize = 1800;
 
 // Keep the source path local to the metadata check. Only explicit fields cross the tool boundary.
-struct Registration {
+pub(super) struct Registration {
     id: String,
     name: String,
-    fingerprint: String,
+    pub(super) fingerprint: String,
     size: u64,
-    status: &'static str,
+    pub(super) status: &'static str,
 }
 
 impl Registration {
@@ -57,7 +57,7 @@ impl Registration {
     }
 }
 
-fn registration(conn: &Connection, id: &str) -> Result<Option<Registration>> {
+pub(super) fn registration(conn: &Connection, id: &str) -> Result<Option<Registration>> {
     conn.query_row("SELECT * FROM datasets WHERE id=?1", [id], Registration::read)
         .optional().map_err(|_| storage_error())
 }
@@ -128,7 +128,7 @@ pub(super) fn page(conn: &Connection, dataset_id: Option<&str>, offset: i64) -> 
         },
     };
     let mut result = json!({"dataset":dataset.summary(false),"freshness_check":"metadata_only",
-        "schema_source":schema_source,"schema_scope":"registered_revision","profile_status":"not_persisted",
+        "schema_source":schema_source,"schema_scope":"registered_revision","profile_status":super::profiles::status(conn,id)?,
         "column_count":(!columns.is_empty()).then_some(columns.len()),"offset":offset,"next_offset":null});
     let mut remaining = PAGE_BYTES.checked_sub(result.to_string().len() + 64).ok_or_else(storage_error)?;
     let mut visible = Vec::new();

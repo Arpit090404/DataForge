@@ -15,6 +15,9 @@ const MAX_RESULT_BYTES: usize = 1024 * 1024;
 const MAX_FILTER_NODES: usize = 24;
 const QUERY_DEADLINE: Duration = Duration::from_secs(30);
 
+#[path = "analytics_context.rs"]
+pub(crate) mod context;
+
 #[derive(Clone, Default)]
 pub(super) struct AnalyticsControl {
     running: Arc<Mutex<Option<Running>>>,
