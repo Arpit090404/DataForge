@@ -190,7 +190,7 @@ pub struct ProjectState {
     files: Arc<Result<project_files::Workspace>>,
 }
 #[derive(Debug, Serialize)]
-pub struct ColumnProfile { name: String, data_type: String, null_count: u64, distinct_count: usize, distinct_exact: bool, min: Option<f64>, max: Option<f64>, mean: Option<f64>, median: Option<f64> }
+pub struct ColumnProfile { #[serde(skip)] frequencies: analytics::context::PreviewFrequencies, name: String, data_type: String, null_count: u64, distinct_count: usize, distinct_exact: bool, min: Option<f64>, max: Option<f64>, mean: Option<f64>, median: Option<f64> }
 #[derive(Debug, Serialize)]
 pub struct Inspection { dataset: Dataset, columns: Vec<ColumnProfile>, rows: Vec<Vec<Option<String>>>, row_count: Option<u64>, row_count_exact: bool, preview_truncated: bool, scanned_rows: u64 }
 
@@ -383,12 +383,13 @@ fn unregister_source_inner(project: &Path, dataset_id: &str) -> Result<()> {
     Ok(())
 }
 
-struct ProfileWork { name: String, nulls: u64, distinct: HashSet<String>, distinct_capped: bool,
+struct ProfileWork { frequencies: analytics::context::PreviewFrequencies, name: String, nulls: u64, distinct: HashSet<String>, distinct_capped: bool,
     all_int: bool, all_number: bool, all_bool: bool, numeric_count: u64, sum: f64, min: f64, max: f64, numbers: Vec<f64> }
 impl ProfileWork {
-    fn new(name: String) -> Self { Self { name, nulls: 0, distinct: HashSet::new(), distinct_capped: false,
+    fn new(name: String) -> Self { Self { frequencies: Default::default(), name, nulls: 0, distinct: HashSet::new(), distinct_capped: false,
         all_int: true, all_number: true, all_bool: true, numeric_count: 0, sum: 0.0, min: f64::INFINITY, max: f64::NEG_INFINITY, numbers: Vec::new() } }
     fn add(&mut self, value: &str) {
+        self.frequencies.observe(value);
         let value = value.trim();
         if value.is_empty() { self.nulls += 1; return; }
         if self.distinct.len() < MAX_DISTINCT { self.distinct.insert(value.to_string()); }
@@ -414,7 +415,7 @@ impl ProfileWork {
             let value = self.sum / self.numeric_count as f64;
             value.is_finite().then_some(value)
         } else { None };
-        ColumnProfile { name: self.name,
+        ColumnProfile { frequencies:self.frequencies, name: self.name,
             data_type: if self.all_bool && !self.distinct.is_empty() { "boolean" }
                 else if self.all_int && numeric { "integer" }
                 else if numeric { "decimal" } else { "text" }.into(),

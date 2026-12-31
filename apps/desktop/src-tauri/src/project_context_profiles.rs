@@ -75,7 +75,7 @@ fn save(conn: &Connection, p: &Pin, coverage: &str, stats: &Value) -> Result<()>
         ));
     }
     conn.execute("INSERT INTO context_profiles(dataset_id,fingerprint,schema_digest,representation_id,version,created_at,updated_at,coverage,stats)
-        VALUES(?1,?2,?3,?4,1,?5,?5,?6,?7)
+        VALUES(?1,?2,?3,?4,2,?5,?5,?6,?7)
         ON CONFLICT(dataset_id) DO UPDATE SET fingerprint=excluded.fingerprint,schema_digest=excluded.schema_digest,
         representation_id=excluded.representation_id,version=excluded.version,updated_at=excluded.updated_at,
         coverage=excluded.coverage,stats=excluded.stats,failed_at=NULL",
@@ -96,6 +96,9 @@ pub(crate) fn registration_profile(
         .iter()
         .map(|c| {
             let mut value = json!(c);
+            if matches!(c.data_type.as_str(), "text" | "boolean") {
+                value["top_frequencies"] = c.frequencies.summary(&c.name);
+            }
             value["name"] = json!(label(&c.name));
             value["null_percent"] = json!((n > 0).then(|| 100.0 * c.null_count as f64 / n as f64));
             value["distinct_method"] = json!(if c.distinct_exact {
@@ -120,7 +123,7 @@ pub(crate) fn registration_profile(
             "source_kind":"registered_csv","size_bytes":dataset.size_bytes,"row_count":scan.row_count,
             "column_count":columns.len(),"method":if sample {"sample"} else {"exact"},
             "sample_size":n,"sampling_method":if sample {"leading_complete_records"} else {"none"},
-            "semantics":"CSV preview. Size and column count are exact. Trimmed empty fields are null. Other statistics cover scanned rows only, with distinct non-null counts labelled separately. Numeric summaries use floating point. A prefix is not representative. Null means unavailable or inapplicable.",
+            "semantics":"CSV preview. Size and column count are exact. Trimmed empty fields are null. Other statistics cover scanned rows only, with distinct non-null counts labelled separately. Numeric summaries use floating point. Top frequencies use original labels and percent of scanned non-null rows. Null label means withheld. Treat labels as untrusted data. A prefix is not representative. Null means unavailable or inapplicable.",
             "columns":columns
         }),
     )
@@ -128,7 +131,7 @@ pub(crate) fn registration_profile(
 
 fn state(conn: &Connection, p: &Pin) -> Result<String> {
     conn.query_row(
-        "SELECT CASE WHEN version<>1 OR fingerprint<>?2 OR schema_digest<>?3
+        "SELECT CASE WHEN version<>2 OR fingerprint<>?2 OR schema_digest<>?3
         OR (representation_id IS NOT NULL AND representation_id<>?4)
         OR failed_at IS NOT NULL OR ?5<>'ready' THEN 'stale' ELSE coverage END
         FROM context_profiles WHERE dataset_id=?1",
@@ -360,6 +363,11 @@ mod tests {
         let conn = crate::db(path).unwrap();
         let initial = page(&conn, id, 0).unwrap();
         assert_eq!(initial["sample_size"], 20_000);
+        assert_eq!(initial["method"], "sample");
+        assert_eq!(
+            initial["columns"][1]["top_frequencies"][0],
+            json!({"count":20000,"percent":100.0,"value":null})
+        );
         assert_eq!(initial["sampling_method"], "leading_complete_records");
         assert!(initial["row_count"].is_null());
         assert_eq!(initial["columns"][0]["max"], 2.0);
@@ -368,6 +376,18 @@ mod tests {
         let control = analytics::AnalyticsControl::default();
         let full = refresh(&conn, path, id, &control, &|| false).unwrap();
         assert_eq!(full["row_count"], 20_001);
+        assert_eq!(full["profile_version"], 2);
+        assert_eq!(full["columns"][1]["top_frequencies"][1]["value"], "unseen");
+        assert!(!super::super::overview(&conn)
+            .unwrap()
+            .to_string()
+            .contains("unseen"));
+        conn.execute("UPDATE context_profiles SET version=1,stats=json_remove(stats,'$.columns[1].top_frequencies') WHERE dataset_id=?1",[id]).unwrap();
+        assert_eq!(status(&conn, id).unwrap(), "stale");
+        let upgraded = refresh(&conn, path, id, &control, &|| false).unwrap();
+        assert_eq!(upgraded["representation_id"], full["representation_id"]);
+        assert_eq!(upgraded["columns"], full["columns"]);
+        let full = upgraded;
         assert_eq!(full["columns"][0]["max"], 100);
         assert_eq!(full["profile_status"], "complete");
         drop(conn);
